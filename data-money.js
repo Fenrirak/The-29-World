@@ -383,7 +383,7 @@ async function _flushTxnSink(classCode, sink) {
         const snap = await t.get(classRef);
         if (!snap.exists) return false;
         const live = snap.data();
-        _autoAppendTxns(live, entries);
+        _autoAppendTxns(live, entries, t, classRef);
         t.update(classRef, { txns: live.txns });
         return true;
       });
@@ -1987,10 +1987,77 @@ function _autoTxnId(a, todayKey, suffix) {
 // Appends already-built log entries to a class doc's `txns` (newest first,
 // capped) — same shape logTxn() produces, but done inside the caller's
 // own transaction.
-function _autoAppendTxns(liveCls, entries) {
-  const merged = entries.concat(liveCls.txns || []);
-  if (merged.length > MAX_STORED_TXNS) merged.length = MAX_STORED_TXNS;
-  liveCls.txns = merged;
+const budgetLedgerTypes = new Set((
+  "wage life-allowance mortgage property-rent property-rent-receive property-rent-pay transport-expense " +
+  "card-purchase automation card-interest card-fee loan-repayment card-payment term-deposit-early term-deposit-mature " +
+  "stock-sell stock-close kiwisaver-out kiwisaver-refund account-close interest stock-dividend insurance-claim " +
+  "side-hustle truck-drive bonus quiz-reward cash-interest welcome store-sell vehicle-sell p2p-sell property-sell " +
+  "transfer event life-grant big-event fine store-buy account-fee card-cashback p2p-buy vehicle-buy truck-licence-buy " +
+  "property-buy mortgage-extra property-occupancy insurance-signup-fee gambling-buyin gambling-cashout " +
+  "savings-deposit term-deposit-open stock-buy kiwisaver-in savings-withdraw"
+).split(" "));
+
+const budgetDateFormatter = new Intl.DateTimeFormat("sv-SE", {
+  timeZone: "Pacific/Auckland", year: "numeric", month: "2-digit", day: "2-digit"
+});
+
+function budgetLedgerMonday(now) {
+  const day = new Date(budgetDateFormatter.format(now) + "T00:00:00Z");
+  day.setUTCDate(day.getUTCDate() - (day.getUTCDay() + 6) % 7);
+  return day.toISOString().slice(0, 10);
+}
+
+function budgetLedgerExpiry(week) {
+  const next = Date.parse(week + "T00:00:00Z") + 7 * 86400000;
+  const summer = next - 13 * 3600000;
+  return budgetDateFormatter.format(summer) === new Date(next).toISOString().slice(0, 10)
+    ? summer : next - 12 * 3600000;
+}
+
+// Persist overflow in the SAME transaction that evicts it. The newest class row
+// identifies its archive snapshot. An older client cannot accidentally carry its
+// predecessor's completeness claim forward when it prepends an unmarked row.
+function appendBudgetLedger(t, classRef, cls, entries, now = typeof trustedNow === "function" ? trustedNow() : new Date(), limit = 250) {
+  const old = cls.txns || [];
+  if (!entries.length) return old;
+  const merged = entries.concat(old);
+  if (merged.length < limit) return merged;
+  const week = budgetLedgerMonday(now);
+  const previous = old[0]?.budgetHistory;
+  const oldest = budgetTsMs(old[old.length - 1]);
+  const complete = old.length < limit || (Number.isFinite(oldest) && budgetDateFormatter.format(oldest) < week)
+    || (previous?.week === week && previous.complete === true);
+  const rows = [];
+  for (const entry of merged.slice(limit)) {
+    const ms = budgetTsMs(entry);
+    if (!Number.isFinite(ms) || !budgetLedgerTypes.has(entry.type) || budgetLedgerMonday(ms) !== week) continue;
+    const row = { id: reportEntryKey(entry) };
+    for (const field of ["ts","type","from","to","amount","note","scheduled","cat","surprise","feeKind",
+      "kiwi","principal","costBasisSold","realizedGain","cashDir"]) {
+      if (entry[field] !== undefined) row[field] = entry[field];
+    }
+    rows.push(row);
+  }
+  const marker = { week, complete, last: previous?.week === week ? previous.last || null : null, blocks: [] };
+  for (let i = 0; i < rows.length; i += 40) {
+    const ref = classRef.firestore.collection("budgetHistory").doc();
+    const previousBlock = marker.last;
+    marker.blocks.push(ref.id);
+    marker.last = ref.id;
+    t.set(ref, { classCode: classRef.id, run: cls.createdAt || 0, week,
+      previous: previousBlock, expiresAt: budgetLedgerExpiry(week), rows: rows.slice(i, i + 40) });
+  }
+  const kept = merged.slice(0, limit);
+  if (old[0]?.budgetHistory && entries.length < limit) {
+    kept[entries.length] = { ...old[0] };
+    delete kept[entries.length].budgetHistory;
+  }
+  kept[0] = { ...kept[0], budgetHistory: marker };
+  return kept;
+}
+
+function _autoAppendTxns(liveCls, entries, t, classRef) {
+  liveCls.txns = appendBudgetLedger(t, classRef, liveCls, entries);
 }
 // The post-commit half of logTxn(): feed each committed entry into the
 // rolling per-student report totals. Called exactly once per entry, only
@@ -2086,7 +2153,7 @@ async function processAutomations(classCode) {
           if (ends.from !== mainL) entries.push(mk("", { type: "savings-withdraw", to: who, amount: amt, note: label }));
           if (ends.to !== mainL) entries.push(mk(entries.length ? "d" : "", { type: "savings-deposit", from: who, amount: amt, note: label }));
           if (mv.fee > 0) entries.push(mk("fee", { type: "account-fee", from: who, amount: mv.fee, note: `Withdrawal fee: ${mv.feeName}` }));
-          _autoAppendTxns(liveCls, entries);
+          _autoAppendTxns(liveCls, entries, t, classRef);
           t.update(classRef, { automations: liveCls.automations, txns: liveCls.txns });
           return { status: "ran", entries };
         });
@@ -2115,7 +2182,7 @@ async function processAutomations(classCode) {
             }));
           });
           g.liveAuto.lastRun = todayKey;
-          _autoAppendTxns(liveCls, entries);
+          _autoAppendTxns(liveCls, entries, t, classRef);
           t.update(classRef, { automations: liveCls.automations, txns: liveCls.txns });
           return { status: "ran", entries };
         });
@@ -2164,7 +2231,7 @@ async function processAutomations(classCode) {
           });
           const entries = [entry];
           if (feeEntry) entries.push(Object.assign({ id: _autoTxnId(a, todayKey, "fee"), date: nowStr(), ts: Date.now() }, feeEntry));
-          _autoAppendTxns(liveCls, entries);
+          _autoAppendTxns(liveCls, entries, t, classRef);
           t.update(classRef, { automations: liveCls.automations, txns: liveCls.txns });
           return { status: "ran", entries };
         });
@@ -2776,7 +2843,7 @@ async function resetClass(classCode, teacherUsername) {
       Object.assign(fresh, { createdAt: closedAt, listings: [], teacherNotices: [], lastTermDepositCheckDay: null, netWorthLogWeek: null });
       const entries = names.map(to => ({ id: uid("t"), type: "welcome", to, amount: welcome,
         note: "Welcome grant (class restarted)", date: nowStr(), ts: closedAt }));
-      fresh.txns = entries.slice(0, MAX_STORED_TXNS);
+      fresh.txns = appendBudgetLedger(t, classRef, fresh, entries, new Date(closedAt));
       snaps.forEach((snap, i) => {
         const student = snap.exists && snap.data();
         if (!student || student.role !== "student" || student.classCode !== classCode) throw new Error("Roster changed");
@@ -3668,7 +3735,7 @@ function addClassificationToBucket(bucket, c) {
 function nzMonthKey(d = trustedNow()) {
   return d.toLocaleDateString("sv-SE", { timeZone: "Pacific/Auckland" }).slice(0, 7);
 }
-if (typeof module !== "undefined") module.exports = { reportAccountingView };
+if (typeof module !== "undefined") module.exports = { reportAccountingView, appendBudgetLedger, budgetLedgerMonday };
 
 // Applies one txn's effect (if any) to a single student's rolling report
 // totals. Safe to call for any (txn, username) pair, including ones the
@@ -3881,9 +3948,10 @@ function budgetRound(n) {
   return Number.isFinite(v) ? Math.round((v + Math.sign(v) * Number.EPSILON) * 100) / 100 : 0;
 }
 // All budget history uses the same NZ week and excludes future/invalid records.
-function budgetTransactions(cls, username, startKey, endKey = nzDateKey()) {
+// Merge archived rows and any legacy student copy with the current class ledger.
+function budgetTransactions(cls, username, startKey, endKey = nzDateKey(), copy) {
   const seen = new Set();
-  return (cls.txns || []).filter(t => {
+  const keep = t => {
     if (!t || !txnBelongsTo(t, username) || t.ts === null || t.ts === undefined) return false;
     const ms = Number(t.ts);
     if (!Number.isFinite(ms) || !Number.isFinite(new Date(ms).getTime())) return false;
@@ -3891,8 +3959,83 @@ function budgetTransactions(cls, username, startKey, endKey = nzDateKey()) {
     if (key < startKey || key > endKey || (t.id && seen.has(t.id))) return false;
     if (t.id) seen.add(t.id);
     return true;
-  });
+  };
+  const kept = (cls.txns || []).filter(keep);
+  if (!copy || !copy.length) return kept;
+  const inLog = new Set((cls.txns || []).filter(Boolean).map(reportEntryKey));
+  const more = copy.filter(t => t && !inLog.has(reportEntryKey(t)) && keep(t));
+  if (!more.length) return kept; // nothing to add: exactly what the shared log alone gives
+  return kept.concat(more).sort((a, b) => budgetTsMs(b) - budgetTsMs(a)); // newest first, like the shared log
 }
+
+// Read legacy weekly copies during the transition to the class archive.
+function budgetTsMs(t) {
+  const ms = t && t.ts !== null && t.ts !== undefined ? Number(t.ts) : NaN;
+  return Number.isFinite(ms) && Number.isFinite(new Date(ms).getTime()) ? ms : NaN;
+}
+
+// How far back the shared class log is certain to hold every record. It is newest-first and only ever loses its
+// OLDEST records, so its last entry marks the boundary (one wrongly-clocked record elsewhere can't hide a gap).
+function budgetLogCoverage(log, weekStartKey) {
+  const list = Array.isArray(log) ? log : [];
+  let oldest = NaN;
+  for (let i = list.length - 1; i >= 0 && !Number.isFinite(oldest); i--) oldest = budgetTsMs(list[i]);
+  const complete = list.length < MAX_STORED_TXNS || (Number.isFinite(oldest) && nzDateKey(new Date(oldest)) < weekStartKey);
+  return { complete, oldestTs: Number.isFinite(oldest) ? oldest : null };
+}
+
+// The student's saved copy for THIS week, or null (none yet, or it is last week's).
+function budgetWeekCopyOf(user, weekStartKey = budgetWeekStartKey()) {
+  const w = user && user.reportAccounting && user.reportAccounting.week;
+  return w && w.wk === weekStartKey && Array.isArray(w.txns) ? w : null;
+}
+
+// A prior snapshot covers the gap only if the two class logs overlap.
+function budgetCoverageFrom(coverage, log, copy) {
+  if (coverage.complete) return 0;
+  if (copy && copy.head && Number.isFinite(copy.from) && copy.from >= 0 &&
+      log.some(t => t && reportEntryKey(t) === copy.head)) return copy.from;
+  return coverage.oldestTs || Date.now();
+}
+
+// Read from the server after obtaining the class snapshot. A concurrent append
+// can put the same row in both results; budgetTransactions deduplicates by ID.
+let budgetArchiveCache = null;
+async function classWithBudgetHistory(cls, code) {
+  const week = budgetWeekStartKey();
+  if (!cls || budgetLogCoverage(cls.txns, week).complete) return cls;
+  const marker = cls.txns?.[0]?.budgetHistory;
+  if (marker?.week === week && marker.complete && !marker.last) return cls;
+  const run = cls.createdAt || 0;
+  const key = JSON.stringify([code, run, week, marker?.last]);
+  try {
+    if (!marker?.last || key !== budgetArchiveCache?.key) {
+      const snapshot = await fdb.collection("budgetHistory").where("classCode", "==", code)
+        .where("week", "==", week).where("run", "==", run).get({ source: "server" });
+      // Follow the exact class snapshot's blocks. A second writer may have
+      // committed more activity while the server was answering this query.
+      const blocks = new Map(snapshot.docs.map(d => [d.id, d.data()]));
+      const rows = [], visited = new Set();
+      let id = marker?.last;
+      while (id && blocks.has(id) && !visited.has(id)) {
+        visited.add(id);
+        const block = blocks.get(id);
+        rows.push(...block.rows);
+        id = block.previous;
+      }
+      const verified = !!marker?.last && id === null;
+      const archive = { week, last: marker?.last, verified,
+        rows: marker?.complete ? rows : [...blocks.values()].flatMap(b => b.rows) };
+      if (archive.verified) budgetArchiveCache = { key, archive };
+      return { ...cls, budgetArchive: archive };
+    }
+    return { ...cls, budgetArchive: budgetArchiveCache.archive };
+  } catch (error) {
+    console.warn("Weekly budget history could not be loaded", error);
+    return cls;
+  }
+}
+
 // "Monday".."Sunday" for a date key.
 function budgetDayWord(dayKey) { return DAY_FULL[DAY_NAMES[new Date(dateKeyToUTC(dayKey)).getUTCDay()]] || ""; }
 
@@ -4754,7 +4897,16 @@ function budgetCashForecast(cls, user, items, week, other, card, saveTarget, sav
 
 /* ---------------- Everything the page needs, in one pass ---------------- */
 function buildBudgetView(cls, user, username) {
-  const records = budgetTransactions(cls, username, budgetWeekStartKey());
+  const weekStart = budgetWeekStartKey();
+  // New records come from the live ledger and its weekly overflow. A legacy
+  // student copy can still contribute retained records during the upgrade.
+  const logCover = budgetLogCoverage(cls.txns, weekStart);
+  const weekCopy = logCover.complete ? null : budgetWeekCopyOf(user, weekStart);
+  const archive = cls.budgetArchive?.week === weekStart ? cls.budgetArchive : null;
+  const marker = cls.txns?.[0]?.budgetHistory;
+  const archiveComplete = marker?.week === weekStart && marker.complete === true &&
+    (!marker.last || (archive?.verified && archive.last === marker.last));
+  const records = budgetTransactions(cls, username, weekStart, undefined, [...(archive?.rows || []), ...(weekCopy?.txns || [])]);
   const sched = budgetWeekItems(cls, user, username, records);
   const { weekStartKey, todayKey } = sched;
   const actual = budgetWeekActuals(cls, username, weekStartKey, records);
@@ -4763,8 +4915,8 @@ function buildBudgetView(cls, user, username) {
   const items = sched.items;
   actual.assumedSaving = budgetRound(items.filter(i => i.custom && i.dir === "save" && i.status === "done").reduce((total, i) => total + i.amount, 0));
   actual.saved = budgetRound(actual.saved + actual.assumedSaving);
-  const historyIncomplete = (cls.txns || []).length >= MAX_STORED_TXNS && !(cls.txns || []).some(t =>
-    t && Number.isFinite(new Date(Number(t.ts)).getTime()) && t.ts !== null && t.ts !== undefined && nzDateKey(new Date(Number(t.ts))) < weekStartKey);
+  // Incomplete only when the shared log has lost part of the week AND the student's own copy can't fill the gap.
+  const historyIncomplete = !archiveComplete && budgetCoverageFrom(logCover, cls.txns || [], weekCopy) !== 0;
   const plan = normalizeBudgetPlan(user.budget);
   const counted = i => BUDGET_COUNTED.includes(i.status);
   const sum = list => budgetRound(list.reduce((s, i) => s + i.amount, 0));
@@ -6305,7 +6457,7 @@ async function processOverdrafts(classCode) {
         const fields = { creditHistory: user.creditHistory };
         if (logs.length) {
           const entries = logs.map(log => Object.assign({ id: uid("t"), from: s.username, date: nowStr(), ts: trustedNow().getTime() }, log));
-          _autoAppendTxns(liveCls, entries);
+          _autoAppendTxns(liveCls, entries, t, classRef);
           fields.balance = user.balance;
           fields.savings = user.savings || 0;
           if (Array.isArray(user.bankAccounts)) fields.bankAccounts = user.bankAccounts;

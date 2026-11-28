@@ -2150,6 +2150,13 @@ async function deleteClassPermanently(teacherUsername, classCode) {
   try {
     await classesCol().doc(classCode).update({ cvDeletionPending: true });
     const closingClass = (await classesCol().doc(classCode).get({ source: "server" })).data();
+    const history = fdb.collection("budgetHistory");
+    const { docs } = await history.where("classCode", "==", classCode).get({ source: "server" });
+    for (let i = 0; i < docs.length; i += 200) {
+      const batch = fdb.batch();
+      docs.slice(i, i + 200).forEach(doc => batch.delete(history.doc(doc.id)));
+      await batch.commit();
+    }
     await deleteCareerSubmissions(classCode);
     // Family links first, while the student docs that name them still exist.
     await Promise.all((closingClass.students || []).map(u => _deleteParentViewFor(u)));
@@ -2284,8 +2291,7 @@ function t29EnrollStudent(t, db, classCode, cls, identity) {
   t.set(db.collection("users").doc(username), user);
 
   cls.students.push(username);
-  cls.txns.unshift({ id: uid("t"), type: "welcome", to: username, amount: welcome, note: welcome > 0 ? "Welcome grant" : "Joined the class", date: nowStr(), ts: Date.now() });
-  if (cls.txns.length > MAX_STORED_TXNS) cls.txns.length = MAX_STORED_TXNS;
+  cls.txns = appendBudgetLedger(t, db.collection("classes").doc(classCode), cls, [{ id: uid("t"), type: "welcome", to: username, amount: welcome, note: welcome > 0 ? "Welcome grant" : "Joined the class", date: nowStr(), ts: Date.now() }]);
   t.update(db.collection("classes").doc(classCode), { students: cls.students, txns: cls.txns });
 }
 
@@ -3173,8 +3179,7 @@ async function logTxn(classCode, txn, opts) {
     const snap = await t.get(classRef);
     if (!snap.exists) return false;
     const cls = snap.data();
-    cls.txns.unshift(built);
-    if (cls.txns.length > MAX_STORED_TXNS) cls.txns.length = MAX_STORED_TXNS;
+    cls.txns = appendBudgetLedger(t, classRef, cls, [built]);
     t.update(classRef, { txns: cls.txns });
     return true;
   });

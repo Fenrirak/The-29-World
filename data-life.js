@@ -64,7 +64,6 @@ function jobHire(cls, job, student, username, agreedAmount) {
     type: "student-loan", to: username, amount,
     note: `Student loan for ${job.title} training. ${fmtMoney(amount)} borrowed at 0% interest.`
   });
-  _autoAppendTxns(cls, [loanEntry]);
   return { update, loanEntry };
 }
 
@@ -227,6 +226,7 @@ async function approveApplication(classCode, appId) {
     if (!user || user.classCode !== classCode) throw new Error("The student is no longer in this class.");
     const { update, loanEntry } = jobHire(cls, job, user, app.studentUser, app.studentLoanAmount || 0);
     app.status = "approved";
+    if (loanEntry) _autoAppendTxns(cls, [loanEntry], t, classRef);
     t.update(classRef, { jobApplications: cls.jobApplications, ...(loanEntry ? { txns: cls.txns } : {}) });
     if (update) t.update(userRef, update);
     return { studentUser: app.studentUser, job, loanEntry };

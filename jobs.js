@@ -1191,6 +1191,7 @@ async function applyForJob_data(classCode, jobId, studentUser, letter, cv, offer
     apps.push({ id: appId, jobId, studentUser, coverLetter: letter, cvAttached: true, studentLoanAmount: amount,
       status: auto ? "approved" : "pending", auto, date: nowStr() });
     t.set(careerSubmissionRef(classCode, appId), { classCode, studentUser, jobId, cv, submittedAt: nowStr() });
+    if (hire?.loanEntry) _autoAppendTxns(cls, [hire.loanEntry], t, classRef);
     t.update(classRef, { jobApplications: apps, ...(hire?.loanEntry ? { txns: cls.txns } : {}) });
     if (hire?.update) t.update(userRef, hire.update);
     return { auto, jobTitle: job.title, loanEntry: hire?.loanEntry };

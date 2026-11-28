@@ -96,7 +96,8 @@ async function render(fresh = false) {
   const request = ++budgetRenderRequest;
   const [me, cls] = await Promise.all([
     fresh ? getUser(CURRENT.username, { fresh: true }) : getUserCached(CURRENT.username),
-    fresh ? getClass(CURRENT.classCode) : getClassCached(CURRENT.classCode)
+    (fresh ? getClass(CURRENT.classCode) : getClassCached(CURRENT.classCode))
+      .then(cls => classWithBudgetHistory(cls, CURRENT.classCode))
   ]);
   if (request !== budgetRenderRequest) return;
   paintBudgetCrises(cls);

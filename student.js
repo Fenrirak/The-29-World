@@ -225,7 +225,9 @@ async function render() {
     : "No job assigned";
 
   renderGoals(me);
-  try { renderTodo(Object.assign({ username: CURRENT.username }, me), cls); } catch (e) { console.warn("To-do list failed:", e); }
+  try {
+    renderTodo(Object.assign({ username: CURRENT.username }, me), await classWithBudgetHistory(cls, CURRENT.classCode));
+  } catch (e) { console.warn("To-do list failed:", e); }
 
   const lockReasons = await getModuleLockReasons(me.username, me.classCode);
   const lockedModules = Object.keys(lockReasons);

@@ -146,6 +146,8 @@ function _wrapQueryRef(ref) {
 function _wrapDocRef(realRef, db) {
   return {
     _ref: realRef,
+    id: realRef.id,
+    get firestore() { return _makeFdb(db); },
     async get(opts) {
       const snap = (opts && opts.source === "server")
         ? await getDocFromServer(realRef)
@@ -173,7 +175,7 @@ function _wrapCollectionRef(name, db = _db) {
   const realCol = collection(db, name);
   return {
     ..._wrapQueryRef(realCol),
-    doc(id) { return _wrapDocRef(doc(realCol, id), db); },
+    doc(id) { return _wrapDocRef(id === undefined ? doc(realCol) : doc(realCol, id), db); },
     // Class ownership/co-teacher queries use one filter; no chaining is needed.
     where(field, op, value) {
       const q = query(realCol, where(field, op, value));

@@ -116,8 +116,9 @@ async function settleDividend(db, classRef, userRef, id, today, now, reportUpdat
       plan.cents = plan.nextCents ?? plan.cents;
       delete plan.nextCents;
     } else delete cls.dividendPlans[id];
+    const append = typeof module !== "undefined" ? require("./data-money.js").appendBudgetLedger : appendBudgetLedger;
     t.update(classRef, { ...issuerUpdate, companies: cls.companies, dividendPlans: cls.dividendPlans, dividendRegisters: registers,
-      dividendsActive: Object.keys(cls.dividendPlans).length > 0, txns: entries.concat(cls.txns || []).slice(0, 250) });
+      dividendsActive: Object.keys(cls.dividendPlans).length > 0, txns: append(t, classRef, cls, entries, now) });
   });
 }
 
