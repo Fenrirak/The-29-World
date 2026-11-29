@@ -30,7 +30,7 @@
    Callers must use `await`.
 ====================================================================== */
 
-const SESSION_KEY = "anw_session"; // session stays in localStorage — it's fine for this to be per-device
+const SESSION_KEY = "anw_session";
 const MAX_STORED_TXNS = 250; // keep class docs from growing forever
 // `automations` (student-set-up recurring payments, see addAutomation/
 // addSavingsAutomation below) lives on the shared /classes/{code} doc and
@@ -777,9 +777,8 @@ function initials(name) {
 }
 
 /* ---------------- Session ---------------- */
-// Session (which username is logged in on THIS device) stays in
-// localStorage on purpose — there's no reason to sync who's logged in
-// on a given browser across devices.
+// This record tells the app which profile to load. Firebase Auth controls
+// who is signed in. A teacher's tab-only login uses sessionStorage for both.
 //
 // Each user doc carries a `sessionVersion` counter (starts at 0). The
 // session stored on a device remembers which version it was created
@@ -790,17 +789,24 @@ function initials(name) {
 // on every page load — and gets logged out automatically. The device
 // that actually changed the password re-stamps its own session with the
 // new version immediately, so it stays logged in.
-function setSession(username, sessionVersion) {
+function setSession(username, sessionVersion, { teacherUid, keepSignedIn } = {}) {
+  const tab = _parseSession(sessionStorage);
+  const prev = tab || _parseSession(localStorage);
   // A different person signing in: forget the remembered role (it only drives first-paint defaults,
   // e.g. the teacher side menu) until requireLogin() confirms the new one.
-  try {
-    const prev = JSON.parse(localStorage.getItem(SESSION_KEY) || "null");
-    if (!prev || prev.username !== username) localStorage.removeItem("t29-role");
-  } catch (e) { /* ignore */ }
-  localStorage.setItem(SESSION_KEY, JSON.stringify({ username, sv: sessionVersion || 0 }));
+  if (prev?.username === username) {
+    // Changing the password re-stamps the session without changing its scope.
+    if (teacherUid === undefined) teacherUid = prev.teacherUid;
+    keepSignedIn ??= !tab;
+  } else {
+    localStorage.removeItem("t29-role");
+  }
+  const storage = keepSignedIn === false ? sessionStorage : localStorage;
+  storage.setItem(SESSION_KEY, JSON.stringify({ username, sv: sessionVersion || 0, teacherUid }));
+  if (storage === localStorage) sessionStorage.removeItem(SESSION_KEY);
 }
-function _parseSession() {
-  const raw = localStorage.getItem(SESSION_KEY);
+function _parseSession(storage) {
+  const raw = storage.getItem(SESSION_KEY);
   if (!raw) return null;
   try {
     const parsed = JSON.parse(raw);
@@ -812,8 +818,20 @@ function _parseSession() {
   return { username: raw, sv: 0 };
 }
 async function getSessionUser() {
-  const sess = _parseSession();
+  let storage = sessionStorage.getItem(SESSION_KEY) ? sessionStorage : localStorage;
+  let sess = _parseSession(storage);
   if (!sess) return null;
+  await window.T29_AUTH_READY;
+  const auth = firebase.auth();
+  const uid = auth.currentUser?.uid;
+  // A browser-wide login can replace a tab-only Firebase session. In that
+  // case, select the profile that belongs to the restored Firebase identity.
+  if (storage === sessionStorage && sess.teacherUid !== uid) {
+    sessionStorage.removeItem(SESSION_KEY);
+    storage = localStorage;
+    sess = _parseSession(storage);
+  }
+  if (!uid || !sess || (sess.teacherUid && sess.teacherUid !== uid)) return null;
   // requireLogin() (below) runs at the top of every page, before render()
   // asks for the same current-user doc again — using the cached fetch here
   // means that second ask is a cache hit instead of a second, fully
@@ -837,34 +855,36 @@ async function getSessionUser() {
     // uncaught here, which crashed the entire page instead of just
     // sending them back to log in again. Any other unexpected read
     // failure gets the same graceful treatment, rather than a blank page.
-    clearSession();
+    clearSession(storage);
     return null;
   }
-  if (!u) { clearSession(); return null; }
-  if (u.role === "applicant") { clearSession(); return null; }
+  if (!u || u.authUid !== auth.currentUser?.uid || u.role === "applicant") {
+    clearSession(storage);
+    return null;
+  }
   if (u.role === "teacher" && T29_REQUIRE_TEACHER_MFA) {
     try {
-      if (!u.teacherMfaReady || !await window.t29TeacherMfa.hasSecondFactor(u.authUid)) {
-        clearSession();
+      if (!sess.teacherUid || !u.teacherMfaReady || !await window.t29TeacherMfa.hasSecondFactor(u.authUid)) {
+        clearSession(storage);
         return null;
       }
     } catch (e) {
       if (t29IsConnectionError(e)) _t29SessionConnectionFailed = true;
-      else clearSession();
+      else clearSession(storage);
       return null;
     }
   }
   if ((u.sessionVersion || 0) !== (sess.sv || 0)) {
     // Password was changed (here or elsewhere) since this device's
     // session was created — treat this device as logged out too.
-    clearSession();
+    clearSession(storage);
     return null;
   }
   // Student view (see the end of this file): a teacher using the app as a student is handed back as one.
   return t29SvViewOf(u);
 }
-function clearSession() {
-  localStorage.removeItem(SESSION_KEY);
+function clearSession(storage = sessionStorage.getItem(SESSION_KEY) ? sessionStorage : localStorage) {
+  storage.removeItem(SESSION_KEY);
   try { localStorage.removeItem("t29-role"); } catch (e) { /* ignore */ }
 }
 
@@ -1429,9 +1449,9 @@ function defaultClassData(code, className, teacherUsername) {
 // a plain Firestore field. See firebase-init.js for t29AuthEmail() and
 // firestore.rules for how /uidIndex maps the resulting Auth uid back to
 // this app's own username.
-// When the future authentication backend supports TOTP, enable it there first,
-// then turn on BOTH this flag and teacherMfaRequired() in firestore.rules.
-// Release both together and update the sign-in help and policy.
+// TODO for the developer or AI: when you confirm the move to Cloud Functions,
+// enable teacher MFA as part of that rollout. Follow README.md, including TOTP
+// configuration, callable authorization, and teacherMfaRequired() in firestore.rules.
 const T29_REQUIRE_TEACHER_MFA = false;
 const T29_EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 async function createTeacherAndClass(name, username, password, className, extra) {
@@ -1474,6 +1494,7 @@ async function createTeacherAndClass(name, username, password, className, extra)
 
   let cred;
   try {
+    await t29PrepareSignIn(false);
     cred = await firebase.auth().createUserWithEmailAndPassword(T29_REQUIRE_TEACHER_MFA ? email : t29AuthEmail(username), password);
   } catch (e) {
     if (e.code === "auth/email-already-in-use") return { ok: false, error: "This login is already in use. Try logging in or choose another username." };
@@ -1505,8 +1526,8 @@ async function createTeacherAndClass(name, username, password, className, extra)
   }
 
   const security = await t29FinishTeacherMfa(username, cred.user, password);
-  if (!security.ok) return { ok: false, setupPending: true, error: "Your account was created. Log in with your email to finish setting it up. " + security.error };
-  setSession(username, 0);
+  const session = security.ok ? await t29SaveLoginSession(user) : security;
+  if (!session.ok) return { ...session, setupPending: true, error: "Your account was created. Log in with your email to finish setting it up. " + session.error };
   if (classMode === "join") {
     // The new teacher identity must be committed before the existing
     // co-teacher join rule can check it. A failed/used code leaves a usable
@@ -2308,6 +2329,7 @@ async function createStudentAccount(name, username, password, classCode) {
 
   let cred;
   try {
+    await t29PrepareSignIn(true);
     cred = await firebase.auth().createUserWithEmailAndPassword(t29AuthEmail(username), password);
   } catch (e) {
     return { ok: false, error: t29AuthErrorMessage(e) };
@@ -2567,8 +2589,8 @@ function t29DeviceLockedMessage(msLeft) {
   const m = Math.max(1, Math.ceil((msLeft || T29_LOCK_MS) / 60000));
   return `A password was entered incorrectly ${T29_LOCK_MAX} times, so this browser can't log in to any 29 World™ account for another ${m} minute${m === 1 ? "" : "s"}. Devices that are already signed in can keep being used.`;
 }
-async function login(username, password) {
-  if (String(username).includes("@")) return t29LoginByEmail(String(username).trim().toLowerCase(), password);
+async function login(username, password, { keepSignedIn = false } = {}) {
+  if (String(username).includes("@")) return t29LoginByEmail(String(username).trim().toLowerCase(), password, keepSignedIn);
   const devUntil = t29DeviceLockUntil();
   if (devUntil) return { ok: false, locked: true, deviceLocked: true, lockedUntil: devUntil, error: t29DeviceLockedMessage(devUntil - Date.now()) };
   const lock = await t29LoginLockStatus(username);
@@ -2576,7 +2598,7 @@ async function login(username, password) {
     t29UserLockSet(username, lock.lockedUntil);
     return { ok: false, locked: true, lockedUntil: lock.lockedUntil, error: t29LockedMessage(lock.msLeft) };
   }
-  const res = await t29LoginCore(username, password);
+  const res = await t29LoginCore(username, password, keepSignedIn);
   if (res.ok) {
     await t29ClearLoginAttempts(username, lock);
     return res;
@@ -2598,11 +2620,12 @@ async function login(username, password) {
 
 // Firebase checks the teacher's email, password and enrolled factor. /uidIndex
 // links that Firebase identity to a teacher profile.
-async function t29LoginByEmail(email, password) {
+async function t29LoginByEmail(email, password, keepSignedIn) {
   const devUntil = t29DeviceLockUntil();
   if (devUntil) return { ok: false, locked: true, deviceLocked: true, lockedUntil: devUntil, error: t29DeviceLockedMessage(devUntil - Date.now()) };
   const bad = { ok: false, badCredentials: true, error: "Incorrect email or password." };
   try {
+    await t29PrepareSignIn(false);
     await firebase.auth().signInWithEmailAndPassword(email, password);
   } catch (e) {
     return t29SignInStepFailure(e) || bad;
@@ -2617,14 +2640,47 @@ async function t29LoginByEmail(email, password) {
     await firebase.auth().signOut().catch(() => {});
     return bad;
   }
-  setSession(username, u.sessionVersion || 0);
-  return { ok: true, user: u };
+  return t29SaveLoginSession(u, keepSignedIn);
+}
+
+async function t29PrepareSignIn(keepSignedIn) {
+  if (!T29_REQUIRE_TEACHER_MFA) return;
+  await window.T29_AUTH_READY;
+  await firebase.auth().setKeepSignedIn(keepSignedIn);
+}
+
+async function t29SaveLoginSession(user, keepSignedIn) {
+  let signInEmail;
+  if (T29_REQUIRE_TEACHER_MFA) {
+    const auth = firebase.auth();
+    const teacher = user.role === "teacher";
+    const persist = !teacher || keepSignedIn === true;
+    try {
+      // Firebase verifies the sign-in before the checkbox can affect where
+      // the session is stored.
+      if (auth.currentUser?.uid !== user.authUid) throw new Error("Sign-in changed.");
+      if (persist) await auth.setKeepSignedIn(true);
+      if (auth.currentUser?.uid !== user.authUid) throw new Error("Sign-in changed.");
+      if (user.role !== "applicant") {
+        setSession(user.username, user.sessionVersion, { teacherUid: teacher ? user.authUid : null, keepSignedIn: persist });
+      }
+      if (teacher) signInEmail = auth.currentUser.email;
+    } catch (e) {
+      if (auth.currentUser?.uid === user.authUid) await auth.signOut().catch(() => {});
+      return { ok: false, error: "Couldn't save your sign-in. Check that your browser allows site storage, then try again." };
+    }
+  } else if (user.role !== "applicant") {
+    setSession(user.username, user.sessionVersion);
+  }
+  if (user.role === "applicant") { clearSession(); return { ok: true, applicant: user }; }
+  return { ok: true, user, signInEmail };
 }
 
 function t29SignInStepFailure(e) {
   const code = String(e?.code || "");
   if (code === "auth/network-request-failed" || code === "auth/too-many-requests") return { ok: false, error: t29AuthErrorMessage(e) };
   if (code === "t29/mfa-cancelled") return { ok: false, error: "Verification cancelled. Log in again when you're ready." };
+  if (code === "auth/web-storage-unsupported") return { ok: false, error: "Allow site storage in your browser, then try logging in again." };
   if (code === "t29/mfa-unavailable" || code === "auth/multi-factor-auth-required") {
     return { ok: false, error: "This account needs an authenticator app. Contact support for help signing in." };
   }
@@ -2642,24 +2698,30 @@ async function t29FinishTeacherMfa(username, user, password) {
     batch.delete(fdb.collection("recoveryCheck").doc(username));
     return batch.commit();
   };
+  let signInEmail = user.email;
   try {
     if (await mfa.hasSecondFactor(user.uid)) {
       await markReady();
     } else {
       const recovery = /@t29\.local$/i.test(user.email)
         ? await fdb.collection("teacherRecovery").doc(username).get({ source: "server" }) : null;
-      const email = await mfa.setUp({ uid: user.uid, password, recoveryEmail: recovery?.data()?.email, markReady });
+      signInEmail = await mfa.setUp({ uid: user.uid, password, recoveryEmail: recovery?.data()?.email, markReady });
       await auth.signOut();
-      const signedIn = await auth.signInWithEmailAndPassword(email, password);
+      const signedIn = await auth.signInWithEmailAndPassword(signInEmail, password);
       if (signedIn.user.uid !== user.uid || !await mfa.hasSecondFactor(user.uid)) {
         throw new Error("Teacher sign-in needs an authenticator code.");
       }
     }
     return { ok: true };
   } catch (e) {
-    clearSession();
-    await auth.signOut().catch(() => {});
-    return t29SignInStepFailure(e) || { ok: false, error: "Couldn't finish account security. Log in again to continue setup." };
+    if (auth.currentUser?.uid === user.uid) {
+      signInEmail = auth.currentUser.email || signInEmail;
+      await auth.signOut().catch(() => {});
+    }
+    clearSession(sessionStorage);
+    const failure = t29SignInStepFailure(e) || { ok: false, error: "Couldn't finish account security. Log in again to continue setup." };
+    if (signInEmail && !/@t29\.local$/i.test(signInEmail)) failure.signInEmail = signInEmail;
+    return failure;
   }
 }
 
@@ -2754,6 +2816,7 @@ async function t29CompleteRecovery(username, email, newPassword) {
   { const pwProblem = t29PasswordProblem(newPassword); if (pwProblem) return { ok: false, error: pwProblem }; }
   let cred;
   try {
+    await t29PrepareSignIn(false);
     cred = await firebase.auth().signInWithEmailLink(email, location.href);
   } catch (e) {
     return t29SignInStepFailure(e) || { ok: false, error: "That link has expired, was already used, or the email doesn't match. Go back and ask for a new link." };
@@ -2788,8 +2851,7 @@ async function t29CompleteRecovery(username, email, newPassword) {
   if (!security.ok) return { ok: false, setupPending: true, error: "Your password was saved. Log in with your recovery email to finish account setup. " + security.error };
   const u = await getUser(username).catch(() => null);
   if (!u) return { ok: false, error: "Something went wrong. Please try again." };
-  setSession(username, u.sessionVersion || 0);
-  return { ok: true, user: u };
+  return t29SaveLoginSession(u);
 }
 /* ---------------- Teacher deletes their own account ----------------
    Needs the teacher's password (re-checked first). Permanently deletes every class they own
@@ -2862,8 +2924,9 @@ async function t29DeleteTeacherAccount(username, password) {
    password, so nobody else can either. Until a legacy account logs in
    once, its old password is still on its /users doc, which classmates
    and the teacher can read like any other classmate's doc. */
-async function t29LoginCore(username, password) {
+async function t29LoginCore(username, password, keepSignedIn) {
   try {
+    await t29PrepareSignIn(false);
     await firebase.auth().signInWithEmailAndPassword(t29AuthEmail(username), password);
   } catch (e) {
     const interrupted = t29SignInStepFailure(e);
@@ -2916,9 +2979,7 @@ async function t29LoginCore(username, password) {
     await firebase.auth().signOut().catch(() => {});
     return { ok: false, error: "Incorrect username or password." };
   }
-  if (u.role === "applicant") { clearSession(); return { ok: true, applicant: u }; }
-  setSession(username, u.sessionVersion || 0);
-  return { ok: true, user: u };
+  return t29SaveLoginSession(u, keepSignedIn);
 }
 
 // One-time bridge for accounts created before this fix. See the comment

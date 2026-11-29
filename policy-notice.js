@@ -14,7 +14,7 @@
 
   var user = null;
   try {
-    var raw = localStorage.getItem("anw_session");
+    var raw = window.sessionStorage?.getItem("anw_session") || localStorage.getItem("anw_session");
     if (raw) { try { user = (JSON.parse(raw) || {}).username || null; } catch (e) { user = raw; } }
   } catch (e) { /* ignore */ }
   if (!user && !preview) return;

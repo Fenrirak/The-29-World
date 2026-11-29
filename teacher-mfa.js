@@ -5,7 +5,7 @@ function loadStyles() {
     stylesheet = new Promise(resolve => {
       const link = document.createElement("link");
       link.rel = "stylesheet";
-      link.href = new URL("teacher-mfa.css?v=add5c6a3", import.meta.url);
+      link.href = new URL("teacher-mfa.css?v=29fbd6b4", import.meta.url);
       link.onload = link.onerror = resolve;
       document.head.append(link);
     });
@@ -26,7 +26,7 @@ export function authenticatorError(error) {
     case "auth/user-token-expired": return "Please sign in again to continue.";
     case "t29/mfa-unavailable": return "This account needs an authenticator app. Contact support for help signing in.";
     case "auth/invalid-verification-code":
-    case "auth/invalid-totp-code": return "That code didn't work. Check the selected authenticator and try the latest code.";
+    case "auth/invalid-totp-code": return "That code didn't work. Try the current 29 World code in your authenticator app.";
     case "auth/code-expired":
     case "auth/session-expired":
     case "auth/invalid-multi-factor-session": return "This request expired. Start again for a fresh code or setup key.";
@@ -83,13 +83,20 @@ async function securityDialog(initialStep) {
     };
     const abort = () => { if (!busy) close(null, mfaError("mfa-cancelled", "Verification cancelled.")); };
     cancel.onclick = abort;
-    dialog.addEventListener("cancel", event => { event.preventDefault(); abort(); });
+    dialog.addEventListener("cancel", event => { event.preventDefault(); cancel.click(); });
 
     function show(step) {
       form.querySelector(".t29-security-step").textContent = step.label;
       form.querySelector("h2").textContent = step.title;
       form.querySelector(".t29-security-description").textContent = step.description;
       fields.innerHTML = step.fields || "";
+      const code = fields.querySelector("[name=code]");
+      code?.addEventListener("input", () => {
+        const digits = code.value.replace(/[^0-9]/g, "").slice(0, 6);
+        if (digits !== code.value) code.value = digits;
+        code.removeAttribute("aria-invalid");
+        error.textContent = "";
+      });
       status.textContent = error.textContent = "";
       submit.textContent = step.submit || "";
       submit.hidden = !step.submit;
@@ -108,7 +115,7 @@ async function securityDialog(initialStep) {
         catch (err) {
           error.textContent = err?.code === "t29/email-pending" ? err.message : authenticatorError(err);
           if (err?.code === "auth/invalid-verification-code" || err?.code === "auth/invalid-totp-code") {
-            const code = fields.querySelector("[name=code]");
+            code?.setAttribute("aria-invalid", "true");
             code?.focus();
             code?.select();
           }
@@ -135,7 +142,8 @@ async function securityDialog(initialStep) {
 const supportLink = `<a href="index.html#contact" target="_blank" rel="noopener">Contact support</a>`;
 const codeField = `<label for="t29-auth-code">Six-digit code</label>
   <input id="t29-auth-code" class="t29-security-code" name="code" inputmode="numeric" autocomplete="one-time-code"
-    type="text" pattern="[0-9]{6}" minlength="6" maxlength="6" placeholder="000000" required>`;
+    type="text" pattern="[0-9]{6}" minlength="6" spellcheck="false" aria-describedby="t29-code-hint" required>
+  <p class="t29-security-hint" id="t29-code-hint">Use the latest code shown in your app.</p>`;
 
 function readCode(fields) { return fields.querySelector("[name=code]").value; }
 
@@ -168,19 +176,21 @@ function enrollmentStep(uid, label, complete) {
     show({
       label,
       title: "Connect your authenticator",
-      description: "In your authenticator app, add a time-based account named 29 World using this setup key.",
-      fields: `<label for="t29-app-key">Setup key</label>
-        <div class="t29-security-key">
-          <input id="t29-app-key" type="text" spellcheck="false" autocomplete="off" readonly>
-          <button type="button" class="btn secondary" data-copy>Copy</button>
+      description: "Add 29 World to your authenticator app using the setup key, then enter the code it shows you.",
+      fields: `<div class="t29-security-setup">
+          <div class="t29-security-key">
+            <label for="t29-app-key">Setup key</label>
+            <button type="button" class="link-btn" aria-label="Copy setup key" data-copy>Copy key</button>
+          </div>
+          <textarea id="t29-app-key" rows="2" spellcheck="false" autocomplete="off" readonly></textarea>
+          <div class="t29-security-links">
+            <a data-app aria-label="Open authenticator app">Open app</a>
+            <button type="button" class="link-btn" data-refresh>Get a new key</button>
+          </div>
+          <p class="t29-security-hint">Choose Time-based if asked. Keep the key private.</p>
         </div>
-        <div class="t29-security-links">
-          <a data-app>Open authenticator app</a>
-          <button type="button" class="link-btn" data-refresh>Get a new key</button>
-        </div>
-        ${codeField}
-        <p class="t29-security-tip">Keep this setup key private. You can add a backup authenticator from Teacher Home.</p>`,
-      submit: "Confirm authenticator",
+        ${codeField}`,
+      submit: "Confirm setup",
       bind({ fields, action, status }) {
         const key = fields.querySelector("#t29-app-key");
         key.value = secret.key;
@@ -208,7 +218,7 @@ function enrollmentStep(uid, label, complete) {
   return {
     label,
     title: "Set up an authenticator app",
-    description: "An authenticator app generates a short code for each teacher sign-in. Keep access to the app so you can sign in again.",
+    description: "An authenticator app generates the code you’ll use with your password to log in.",
     fields: `<p class="t29-security-tip">Use an app such as Microsoft Authenticator, Google Authenticator or the authenticator your school provides.</p>`,
     submit: "Get setup key",
     run: generate
@@ -220,14 +230,10 @@ export function setUpAuthenticator({ uid, password, recoveryEmail, markReady }) 
   const state = auth.state(uid);
   const synthetic = /@t29\.local$/i.test(state.email);
   const proposedEmail = synthetic ? recoveryEmail : state.email;
-  const enrollment = enrollmentStep(uid, "Step 2 of 2 · Authenticator", close => close(auth.state(uid).email));
-  async function prepare(controls) {
-    await markReady();
-    controls.show(enrollment);
-  }
-  if (!synthetic && state.verified) {
-    return securityDialog({ ...enrollment, async run(controls) { await markReady(); await enrollment.run(controls); } });
-  }
+  const emailVerified = !synthetic && state.verified;
+  const enrollment = enrollmentStep(uid, emailVerified ? "Teacher account" : "Step 2 of 2 · Authenticator", close => close(auth.state(uid).email));
+  const setup = { ...enrollment, async run(controls) { await markReady(); await enrollment.run(controls); } };
+  if (emailVerified) return securityDialog(setup);
 
   return securityDialog({
     label: "Step 1 of 2 · Verify your email",
@@ -265,7 +271,7 @@ export function setUpAuthenticator({ uid, password, recoveryEmail, markReady }) 
             if (!["auth/invalid-credential", "auth/invalid-login-credentials", "auth/user-not-found", "auth/wrong-password"].includes(error.code)) throw error;
           }
           if (!verified) throw mfaError("email-pending", "The email isn't verified yet. Open the link first, then try again.");
-          await prepare(controls);
+          controls.show(setup);
         }
       });
     }

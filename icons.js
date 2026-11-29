@@ -196,7 +196,7 @@ function saveTopbarFit() {
     const nav = topbar ? topbar.querySelector("nav") : null;
     const root = document.documentElement;
     if (!nav || root.classList.contains("sidebar-nav")) return;
-    const sess = JSON.parse(localStorage.getItem("anw_session") || "null");
+    const sess = JSON.parse(sessionStorage.getItem("anw_session") || localStorage.getItem("anw_session") || "null");
     const u = sess && sess.username;
     if (!u) return;
     const k = window.innerWidth + (window.matchMedia("(orientation: portrait)").matches ? "p" : "l");

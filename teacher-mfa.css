@@ -9,7 +9,7 @@
   background: var(--card);
   border: 1px solid var(--line);
   border-radius: 24px;
-  box-shadow: 0 28px 90px #09132255;
+  box-shadow: 0 24px 72px #09132280;
 }
 
 .t29-security::backdrop { background: #101c36a6; backdrop-filter: blur(4px); }
@@ -18,20 +18,22 @@
 .t29-security-header h2 { margin: 0; line-height: 1.15; font-size: clamp(1.25rem, 4vw, 1.625rem); }
 .t29-security-icon {
   display: grid;
-  flex: 0 0 48px;
-  height: 48px;
+  flex: 0 0 50px;
+  height: 50px;
   place-items: center;
   color: var(--gold);
-  background: #162544;
+  background: linear-gradient(145deg, #263e65, #14213d);
   border-radius: 15px;
+  box-shadow: inset 0 0 0 1px #eac66940;
 }
-.t29-security-step { margin: 0 0 4px; font-size: .8rem; font-weight: 700; }
-.t29-security-description { margin: 17px 0 20px; overflow-wrap: anywhere; }
+.t29-security-step { margin: 0 0 4px; color: var(--muted); font-size: .8rem; font-weight: 750; }
+.t29-security-description { margin: 17px 0 20px; color: var(--muted); line-height: 1.5; overflow-wrap: anywhere; }
 .t29-security-fields { display: grid; gap: 8px; }
 .t29-security-fields label { margin: 0; font-weight: 750; color: var(--ink); }
-.t29-security-fields :is(input, select) {
+.t29-security-fields :is(input, select, textarea) {
   width: 100%;
   min-width: 0;
+  min-height: 44px;
   margin: 0 0 4px;
   padding: 11px 13px;
   border: 1px solid var(--line);
@@ -40,19 +42,39 @@
   background: var(--bg);
   font-size: 1rem;
 }
-.t29-security-fields :is(input, select):focus-visible,
+.t29-security-fields :is(input, select, textarea):focus-visible,
 .t29-security :is(a, button):focus-visible { outline: 2px solid var(--gold-dark); outline-offset: 2px; }
 .t29-security-fields .t29-security-code {
-  width: min(100%, 200px);
-  font: 700 1.35rem ui-monospace, Consolas, monospace;
-  letter-spacing: .24em;
-  text-indent: .24em;
+  width: min(100%, 222px);
+  min-height: 56px;
+  margin-bottom: 0;
+  font: 700 1.55rem ui-monospace, Consolas, monospace;
+  letter-spacing: .32em;
+  text-indent: .32em;
   text-align: center;
 }
-.t29-security-key { display: flex; align-items: stretch; gap: 8px; }
-.t29-security-key input { margin: 0; font-family: ui-monospace, Consolas, monospace; }
-.t29-security-links { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px; margin: 2px 0 8px; }
-.t29-security-links :is(a, button), .t29-security-tip a { font-weight: 700; color: var(--ink); text-underline-offset: 3px; }
+.t29-security-fields .t29-security-code[aria-invalid="true"] { border-color: #e46e59; }
+.t29-security-hint { margin: 0; color: var(--muted); font-size: .8rem; line-height: 1.45; }
+.t29-security-setup {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 8px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--bg);
+}
+.t29-security-key { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.t29-security-setup textarea {
+  margin: 0;
+  background: var(--card);
+  font: .875rem/1.4 ui-monospace, Consolas, monospace;
+  overflow-wrap: anywhere;
+  resize: none;
+}
+.t29-security-links { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; margin: 0; }
+.t29-security-key button, .t29-security-links :is(a, button) { display: inline-flex; align-items: center; min-height: 30px; font-size: .875rem; }
+.t29-security-key button, .t29-security-links :is(a, button), .t29-security-tip a { font-weight: 700; color: var(--ink); text-underline-offset: 3px; }
 .t29-security-links a, .t29-security-tip a { text-decoration: underline; }
 .t29-security-tip {
   margin: 6px 0 0;
@@ -61,6 +83,7 @@
   border-radius: 12px;
   background: var(--bg);
   font-size: .875rem;
+  line-height: 1.45;
 }
 .t29-security-summary { margin: 0 0 8px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; }
 .t29-security-summary dt { color: var(--muted); font-size: .8rem; font-weight: 700; }
@@ -69,19 +92,19 @@
 .t29-security-status, .t29-security-error { margin: 0; font-size: .875rem; }
 .t29-security-status:not(:empty), .t29-security-error:not(:empty) { margin-top: 12px; }
 .t29-security-error { color: var(--ink); border-inline-start: 3px solid #e46e59; padding-inline-start: 10px; }
-.t29-security-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 24px; }
-.t29-security-actions .btn { min-height: 44px; justify-content: center; text-align: center; }
+.t29-security-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line); }
+.t29-security-actions .btn { margin: 0; min-height: 44px; justify-content: center; text-align: center; }
 .t29-security-actions [hidden] { display: none; }
 
 @media (max-width: 400px) {
   .t29-security-form { padding: 18px; }
   .t29-security-description { margin: 12px 0 14px; }
   .t29-security-fields { gap: 6px; }
+  .t29-security-setup { gap: 5px; padding: 10px; }
   .t29-security-tip { margin-top: 2px; }
-  .t29-security-actions { margin-top: 16px; }
+  .t29-security-actions { margin-top: 12px; padding-top: 12px; }
 }
 
 @media (max-width: 355px) {
-  .t29-security-actions { flex-direction: column-reverse; }
-  .t29-security-actions .btn { width: 100%; }
+  .t29-security-actions .btn { padding-inline: 12px; font-size: .825rem; }
 }

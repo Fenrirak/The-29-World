@@ -13,7 +13,15 @@
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <meta name="theme-color" content="#1f2b44">
 <link rel="stylesheet" href="style.css?v=60775b11">
-<style>.auth-home{display:inline-flex;align-items:center;gap:6px;margin:0 0 14px;font-weight:700;font-size:var(--fs-md);color:var(--navy-700);text-decoration:none}.auth-home:hover,.auth-home:focus-visible{text-decoration:underline}html.dark-mode .auth-home{color:var(--heading-text)}</style>
+<style>
+.auth-home{display:inline-flex;align-items:center;gap:6px;margin:0 0 14px;font-weight:700;font-size:var(--fs-md);color:var(--navy-700);text-decoration:none}
+.auth-home:hover,.auth-home:focus-visible{text-decoration:underline}
+html.dark-mode .auth-home{color:var(--heading-text)}
+.remember-row.teacher-device{align-items:flex-start;gap:10px;margin:14px 0 16px;padding:12px;border:1px solid var(--line);border-radius:12px;background:var(--bg)}
+.teacher-device input[type="checkbox"]{margin:3px 0 0;accent-color:var(--gold-dark)}
+.teacher-device label{color:var(--ink);cursor:pointer;font-weight:700}
+.teacher-device .field-hint{margin:3px 0 0}
+</style>
 <link rel="preconnect" href="https://www.gstatic.com" crossorigin>
 <link rel="dns-prefetch" href="https://www.gstatic.com">
 <link rel="preconnect" href="https://firestore.googleapis.com" crossorigin>
@@ -53,12 +61,15 @@
       <form id="panel-teacher-login" onsubmit="return doLogin(event)">
         <label for="l-username">Username or sign-in email</label>
         <input id="l-username" required autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="Username or email">
-        <p class="field-hint">Use the username you signed up with. If you set up email sign-in, use that address.</p>
+        <p class="field-hint" id="l-username-hint">Use the username you signed up with. If you set up email sign-in, use that address.</p>
         <label for="l-password">Password</label>
         <input id="l-password" type="password" required autocomplete="current-password" placeholder="Password">
-        <div class="remember-row">
+        <div class="remember-row" id="teacher-remember">
           <input type="checkbox" id="l-remember">
-          <label for="l-remember">Remember my sign-in on this device</label>
+          <div>
+            <label for="l-remember">Remember my username or email on this device</label>
+            <p class="field-hint" id="l-remember-hint" hidden>Select this only on a device you use yourself. Otherwise, closing this tab ends your sign-in.</p>
+          </div>
         </div>
         <button class="btn gold" style="width:100%;justify-content:center;" type="submit">Log in</button>
         <p class="muted-small" style="text-align:center;margin:10px 0 0;"><button type="button" class="link-btn" onclick="showTeacherSpecial('forgot')">Forgot your password?</button> · <a href="help.html#login">Login help</a></p>
@@ -119,7 +130,7 @@
         <p class="field-hint" id="t-name-hint">This is how your students will see you, e.g. Ms Smith.</p>
         <label for="t-email">Recovery email (optional)</label>
         <input id="t-email" type="email" maxlength="254" autocomplete="email" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="you@example.com">
-        <p class="field-hint">Add an address you can access if you forget your password. Students cannot see it.</p>
+        <p class="field-hint" id="t-email-hint">Add an address you can access if you forget your password. Students cannot see it.</p>
         <label for="t-class-mode">Class setup</label>
         <select id="t-class-mode" onchange="updateTeacherClassSetup()">
           <option value="create">Create a new class</option>
@@ -156,7 +167,7 @@
         <p id="t-later-hint" class="field-hint hidden">You can create or join a class from My Classes whenever you're ready.</p>
         <label for="t-username">Choose a username</label>
         <input id="t-username" required autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="Choose a username">
-        <p class="field-hint">This is what you'll type to log in. Keep it simple, with no spaces.</p>
+        <p class="field-hint" id="t-username-hint">This is what you'll type to log in. Keep it simple, with no spaces.</p>
         <label for="t-password">Choose a password</label>
         <input id="t-password" type="password" required autocomplete="new-password" placeholder="Choose a password">
         <p class="field-hint">At least 6 characters, including a capital letter.</p>
@@ -249,10 +260,10 @@
      lets the HTML parse and paint immediately while these load in the
      background, in the same relative order, still finishing before
      DOMContentLoaded — matching how every other page already does it. -->
-<script type="module" src="firebase-init.js?v=747c840a"></script>
-<script defer src="icons.js?v=be447cba"></script>
+<script type="module" src="firebase-init.js?v=9fa0aa8d"></script>
+<script defer src="icons.js?v=434561ec"></script>
 <script defer src="offline.js?v=8a502ad4"></script>
-<script defer src="data-core.js?v=481c51cb"></script>
+<script defer src="data-core.js?v=6cd61682"></script>
 <script defer src="data-money.js?v=c697a703"></script>
 <script defer src="data-life.js?v=4a6c0d97"></script>
 <script defer src="data-property.js?v=9320144c"></script>
@@ -345,7 +356,7 @@ async function doReset(e) {
       document.getElementById("r-email").value,
       document.getElementById("r-password").value);
     if (!res.ok) {
-      if (res.setupPending) goToTeacherLogin(document.getElementById("r-email").value);
+      if (res.setupPending) goToTeacherLogin(res.signInEmail || document.getElementById("r-email").value);
       showMsg(res.error, false);
       return false;
     }
@@ -388,11 +399,14 @@ function getSafeReturnTo() {
 // pressed twice, and it's obvious something is happening on a slow
 // connection), and turns anything unexpected into a readable message
 // instead of the form silently doing nothing.
+let loginFormBusy = false;
 async function withBusyButton(form, busyText, fn) {
   const btn = form.querySelector('button[type="submit"]');
   const original = btn ? btn.innerHTML : null;
+  if (loginFormBusy || btn?.disabled) return false;
+  loginFormBusy = true;
+  form.setAttribute("aria-busy", "true");
   if (btn) {
-    if (btn.disabled) return false;
     btn.disabled = true;
     btn.innerHTML = `<span class="t29-spinner" aria-hidden="true"></span> ${busyText}`;
   }
@@ -406,6 +420,8 @@ async function withBusyButton(form, busyText, fn) {
       : "Something went wrong. Please try again.", false);
     return false;
   } finally {
+    loginFormBusy = false;
+    form.removeAttribute("aria-busy");
     if (btn) { btn.disabled = false; btn.innerHTML = original; }
   }
 }
@@ -446,7 +462,7 @@ function refreshLoginLock() {
         `Try again in ${Math.floor(left / 60000)}:${ss}.`;
     } else if (form.dataset.locked) {
       delete form.dataset.locked;
-      btn.disabled = false;
+      if (!form.hasAttribute("aria-busy")) btn.disabled = false;
       note.style.display = "none";
     }
   }
@@ -466,16 +482,18 @@ async function doLoginInner(e) {
   const password = document.getElementById(pField).value;
   const remember = document.getElementById(rField).checked;
 
-  const res = await login(username, password);
-  if (!res.ok) { showMsg(res.error, false); return false; }
+  const res = await login(username, password, { keepSignedIn: isTeacherForm && remember });
+  if (!res.ok) {
+    if (isTeacherForm && res.signInEmail) document.getElementById(uField).value = res.signInEmail;
+    showMsg(res.error, false);
+    return false;
+  }
 
-  // SECURITY FIX: this used to also save the plaintext password to
-  // localStorage for autofill. That's no longer needed — Firebase Auth
-  // already keeps the visitor signed in on this device on its own — so
-  // "remember" now only prefills the username field, never the password.
+  // Only the sign-in name is used for autofill. Firebase handles the session.
   const key = "anw_remember_" + (isTeacherForm ? "teacher" : "student");
   if (remember) {
-    localStorage.setItem(key, JSON.stringify({ username }));
+    const signInName = res.signInEmail || username;
+    localStorage.setItem(key, JSON.stringify({ username: signInName }));
   } else {
     localStorage.removeItem(key);
   }
@@ -493,12 +511,25 @@ function loadRememberedLogins() {
     try {
       const saved = JSON.parse(raw);
       const uField = role === "teacher" ? "l-username" : "sl-username";
-      const pField = role === "teacher" ? "l-password" : "sl-password";
       const rField = role === "teacher" ? "l-remember" : "sl-remember";
       document.getElementById(uField).value = (saved.username || "").replace(/@t29\.local$/i, "");
-      document.getElementById(rField).checked = true;
+      // An old autofill preference is separate from consent to stay signed in.
+      document.getElementById(rField).checked = role === "student" || !T29_REQUIRE_TEACHER_MFA;
     } catch (e) { /* ignore corrupt storage */ }
   });
+}
+
+function showTeacherMfaFields() {
+  if (!T29_REQUIRE_TEACHER_MFA) return;
+  document.getElementById("l-username-hint").textContent = "Use your sign-in email if you have one. When you log in, you'll verify with an authenticator app.";
+  document.querySelector('label[for="l-remember"]').textContent = "Keep me signed in on this device";
+  document.getElementById("teacher-remember").classList.add("teacher-device");
+  document.getElementById("l-remember").setAttribute("aria-describedby", "l-remember-hint");
+  document.getElementById("l-remember-hint").hidden = false;
+  document.querySelector('label[for="t-email"]').textContent = "Sign-in email";
+  document.getElementById("t-email").required = true;
+  document.getElementById("t-email-hint").textContent = "Use an address you can open. You'll verify it and connect an authenticator app before opening your class.";
+  document.getElementById("t-username-hint").textContent = "Choose a username for your class account, with no spaces. You'll log in with your email.";
 }
 
 async function doTeacherSignup(e) {
@@ -537,7 +568,7 @@ async function doTeacherSignupInner(e) {
   if (!res.ok) {
     if (res.setupPending) {
       if (typeof t29RecordPolicyAck === "function") t29RecordPolicyAck(username);
-      goToTeacherLogin(email);
+      goToTeacherLogin(res.signInEmail || email);
     }
     showMsg(res.error, false);
     return false;
@@ -554,7 +585,6 @@ async function doTeacherSignupInner(e) {
     }
   }
   if (res.joinError) alert("Your teacher account was created, but the class couldn't be opened. " + res.joinError + " You can try again from My Classes; you don't need to sign up again.");
-  setSession(username);
   window.location.href = getSafeReturnTo() || (res.code ? (classMode === "create" ? "teacher.html?welcome=1" : "teacher.html") : "teacher-home.html");
   return false;
 }
@@ -651,6 +681,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   paintIcons();
   updateTeacherClassSetup();
   enablePasswordToggles();
+  showTeacherMfaFields();
   loadRememberedLogins();
   refreshLoginLock();
   document.getElementById("t-title").addEventListener("change", updateTeacherNameHint);
@@ -666,6 +697,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   // If already logged in, skip straight to dashboard
   const u = await getSessionUser();
+  if (loginFormBusy) return;
   if (u) {
     sessionStorage.removeItem(joinStatusKey);
     location.replace(getSafeReturnTo() || (u.role === "teacher" ? "teacher-home.html" : "student.html"));

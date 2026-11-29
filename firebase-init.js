@@ -31,7 +31,8 @@ import {
   serverTimestamp, increment, deleteField, arrayUnion, arrayRemove
 } from "https://www.gstatic.com/firebasejs/13.1.0/firebase-firestore.js";
 import {
-  getAuth, initializeAuth, inMemoryPersistence, onAuthStateChanged, signOut, signInAnonymously,
+  getAuth, initializeAuth, inMemoryPersistence, browserLocalPersistence, browserSessionPersistence,
+  setPersistence, onAuthStateChanged, signOut, signInAnonymously,
   createUserWithEmailAndPassword, signInWithEmailAndPassword,
   EmailAuthProvider, reauthenticateWithCredential, updatePassword, deleteUser,
   sendSignInLinkToEmail, isSignInWithEmailLink, signInWithEmailLink, sendPasswordResetEmail,
@@ -376,7 +377,7 @@ const fdb = _makeFdb(_db);
    modular top-level functions of the same name — modular moved these off
    the User object itself, onto standalone functions. */
 
-const loadTeacherMfa = () => import(new URL("teacher-mfa.js?v=5bef299f", import.meta.url));
+const loadTeacherMfa = () => import(new URL("teacher-mfa.js?v=c229ab7c", import.meta.url));
 
 async function _t29WithMfa(action) {
   try { return await action(); }
@@ -404,7 +405,8 @@ window.t29TeacherMfa = {
   async manage() { return (await loadTeacherMfa()).manageAuthenticators(); },
   async hasSecondFactor(uid) {
     const token = await getIdTokenResult(_t29CurrentAuth(uid));
-    return token.claims.firebase?.sign_in_second_factor === TotpMultiFactorGenerator.FACTOR_ID;
+    return token.claims.email_verified === true
+      && token.claims.firebase?.sign_in_second_factor === TotpMultiFactorGenerator.FACTOR_ID;
   },
   state(uid) {
     const user = _t29CurrentAuth(uid);
@@ -459,6 +461,9 @@ function _wrapUser(u) {
 const authShim = {
   onAuthStateChanged(cb) {
     return onAuthStateChanged(_auth, (u) => cb(_wrapUser(u)));
+  },
+  setKeepSignedIn(keepSignedIn) {
+    return setPersistence(_auth, keepSignedIn ? browserLocalPersistence : browserSessionPersistence);
   },
   signOut() { return signOut(_auth); },
   async signInAnonymously() {

@@ -46,7 +46,7 @@
 <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/13.1.0/firebase-auth.js">
 <link rel="stylesheet" href="worksheets.css?v=76e10638">
 <script>/* modoff-boot: replay which modules the teacher switched off BEFORE first paint, so a hidden module never flashes into the top bar or the page and the bar never changes size afterwards (saved by t29SaveModOffBoot in data-core.js) */
-(function(){try{var h=document.documentElement,se=JSON.parse(localStorage.getItem('anw_session')||'null'),u=se&&se.username;if(!u)return;
+(function(){try{var h=document.documentElement,se=JSON.parse(sessionStorage.getItem('anw_session')||localStorage.getItem('anw_session')||'null'),u=se&&se.username;if(!u)return;
 var m=JSON.parse(localStorage.getItem('t29-mod-off-boot')||'null'),pg=(location.pathname.split('/').pop()||'').split('?')[0].replace(/\.html$/,'').toLowerCase(),
 here=/^(bank|budget|termdeposit|kiwisaver|loan|market|store|marketplace|jobs|transport|property|insurance|tax|bigevents|life)$/.test(pg=(pg==='events'?'bigevents':pg));
 if(m&&m.u===u&&Array.isArray(m.k)){for(var i=0;i<m.k.length;i++)h.classList.add('mod-off-'+m.k[i]);if(here&&m.k.indexOf(pg)>-1)h.classList.add('mod-off-here');}
@@ -88,7 +88,7 @@ else if(here){h.classList.add('mod-hold');setTimeout(function(){h.classList.remo
 <script>/* topbar-boot: replay last top-bar fit before first paint (see saveTopbarFit in icons.js) */
 (function(){try{var d=document,h=d.documentElement,tb=d.querySelector('.topbar'),nav=tb&&tb.querySelector('nav');
 if(!nav||h.classList.contains('sidebar-nav'))return;
-var se=JSON.parse(localStorage.getItem('anw_session')||'null'),u=se&&se.username;if(!u)return;
+var se=JSON.parse(sessionStorage.getItem('anw_session')||localStorage.getItem('anw_session')||'null'),u=se&&se.username;if(!u)return;
 var c=JSON.parse(localStorage.getItem('t29-topbar-fit')||'null');
 var e=c&&c.u===u&&c.f&&c.f[innerWidth+(matchMedia('(orientation: portrait)').matches?'p':'l')];if(!e)return;
 var k=e.c||[],i,t=['role-teacher','ks-on','casino-on'];
@@ -129,12 +129,12 @@ if(k.indexOf('role-teacher')>-1){var l=nav.querySelector('a[data-module="budget"
 <div class="ws-snack" id="wsSnack" role="status"></div>
 <input type="file" id="wsImportFile" accept="application/json,.json" aria-label="Choose a worksheet backup file to import" hidden>
 <style id="wsPageStyle"></style>
-<script type="module" src="firebase-init.js?v=747c840a"></script>
-<script defer src="icons.js?v=be447cba"></script>
+<script type="module" src="firebase-init.js?v=9fa0aa8d"></script>
+<script defer src="icons.js?v=434561ec"></script>
 <script defer src="settings-menu.js?v=441cc269"></script>
 <script defer src="shortcuts.js?v=280acadf"></script>
 <script defer src="offline.js?v=8a502ad4"></script>
-<script defer src="data-core.js?v=481c51cb"></script>
+<script defer src="data-core.js?v=6cd61682"></script>
 <script defer src="data-money.js?v=c697a703"></script>
 <script defer src="data-life.js?v=4a6c0d97"></script>
 <script defer src="data-property.js?v=9320144c"></script>
@@ -146,6 +146,6 @@ if(k.indexOf('role-teacher')>-1){var l=nav.querySelector('a[data-module="budget"
 <script defer src="worksheets-sync.js?v=a2ce4319"></script>
 <script defer src="worksheets.js?v=fc09c3f9"></script>
 <script defer src="policy-config.js?v=3784260a"></script>
-<script defer src="policy-notice.js?v=080174bb"></script>
+<script defer src="policy-notice.js?v=610f6ade"></script>
 </body>
 </html>
