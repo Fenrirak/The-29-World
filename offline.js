@@ -9,7 +9,7 @@
   if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost")) {
     window.addEventListener("load", function () {
       navigator.serviceWorker.getRegistration().then(function (reg) {
-        if (!reg) return navigator.serviceWorker.register("notif-sw.js?v=21f43c3d");
+        if (!reg) return navigator.serviceWorker.register("notif-sw.js?v=5678e676");
       }).catch(function () { /* the app works fine without it */ });
     });
   }

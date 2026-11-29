@@ -342,7 +342,7 @@ async function processJobPromotions(classCode) {
         const snap = await t.get(userRef);
         if (!snap.exists) return;
         const live = snap.data();
-        if (!live.jobId || !live.jobTierSince) return;
+        if (live.classCode !== classCode || live.jobId !== job.id || !live.jobTierSince) return;
         if (live.pendingPromotion) return; // race guard
         const liveIdx = live.jobTierId ? job.tiers.findIndex(ti => ti.id === live.jobTierId) : 0;
         const liveEff = liveIdx === -1 ? 0 : liveIdx;
@@ -3182,10 +3182,10 @@ const EVENT_SCHOOL_DAYS = 5;                // Monday to Friday
 // The school days still to come this NZ week — today too, while there's
 // still time left in its window — each as { dayKey, from, to }: the span of
 // real time an event on that day can happen in.
-function eventDaysLeftThisWeek() {
-  const now = trustedNow().getTime();
-  const todayKey = nzDateKey();
-  const todayIdx = (DAY_NAMES.indexOf(nzDayName()) + 6) % 7; // Mon = 0 ... Sun = 6
+function eventDaysLeftThisWeek(time) {
+  const now = time.getTime();
+  const todayKey = nzDateKey(time);
+  const todayIdx = (DAY_NAMES.indexOf(nzDayName(time)) + 6) % 7; // Mon = 0 ... Sun = 6
   const days = [];
   for (let i = todayIdx; i < EVENT_SCHOOL_DAYS; i++) {
     const dayKey = dateKeyPlusDays(todayKey, i - todayIdx);
@@ -3278,69 +3278,62 @@ async function forceWeeklyBigEvents(classCode) {
 
 async function processWeeklyBigEvents(classCode, opts) {
   const forceAll = !!(opts && opts.forceAll);
-  // Same as processWeeklyEvents: lastBigEventWeekRun is teacher-only, so
-  // a student's page can't claim the week — skip the refused round trip.
   if (!forceAll && t29SessionStudent()) return 0;
   const classRef = classesCol().doc(classCode);
-  const weekKey = isoWeekKey();
+  const time = trustedNow();
+  const weekKey = isoWeekKey(time);
   const cls = withNewModuleDefaults(await getClass(classCode));
-  if (!cls) return 0;
-  if (!forceAll && (cls.archived || cls.lastBigEventWeekRun === weekKey)) return 0;
-  // Nothing set up yet: leave the week unclaimed, so events the teacher
-  // adds later this week still get their chance.
-  const activeDefs = (cls.bigEventDefs || []).filter(e => e.active);
-  if (activeDefs.length === 0) return 0;
+  if (!cls || (!forceAll && (cls.archived || cls.lastBigEventWeekRun === weekKey))) return 0;
+  if (!(cls.bigEventDefs || []).some(e => e.active)) return 0;
 
-  let claimedRun = false;
-  await fdb.runTransaction(async (t) => {
-    claimedRun = false;
-    const snap = await t.get(classRef);
-    if (!snap.exists) return;
-    if (!forceAll && snap.data().lastBigEventWeekRun === weekKey) return;
-    t.update(classRef, { lastBigEventWeekRun: weekKey });
-    claimedRun = true;
-  });
-  if (!claimedRun) return 0;
-
+  const days = forceAll ? [] : eventDaysLeftThisWeek(time);
+  if (!forceAll && !days.length) return 0;
   const students = await getClassStudents(classCode, cls);
-  const days = eventDaysLeftThisWeek();
-  const now = trustedNow().getTime();
-  // Never more than one big event a week: anyone who already has this
-  // week's — on its way or already happened — is skipped.
-  const thisWeek = (cls.bigEventLog || []).filter(e => e.week === weekKey && e.status !== "skipped");
-  const newEntries = [];
-  const bringForward = new Set();
-  for (const student of students) {
-    const had = thisWeek.filter(e => e.studentUser === student.username);
-    if (had.length) {
-      if (forceAll) had.filter(e => e.status === "scheduled").forEach(e => bringForward.add(e.id));
-      continue;
-    }
-    let revealAt = now;
-    if (!forceAll) {
-      if (Math.random() >= BIG_EVENT_WEEKLY_CHANCE) continue;
-      if (!days.length) continue; // no school days left this week
-      revealAt = eventMomentIn(days[Math.floor(Math.random() * days.length)]);
-    }
-    // Only events the student has something at stake for (a job, a
-    // property, or a vehicle) — no "lost your job" event without a job.
-    const def = pickBigEventDef(cls, student, activeDefs);
-    if (!def) continue;
-    newEntries.push(bigEventEntry(cls, student.username, def, weekKey, revealAt));
-  }
-  if (newEntries.length === 0 && bringForward.size === 0) return 0;
+  const now = time.getTime();
 
-  await fdb.runTransaction(async (t) => {
+  // Save the schedule and completion marker together so a failed or interrupted
+  // run can be retried. Recalculate from the current log on transaction retries.
+  return fdb.runTransaction(async t => {
     const snap = await t.get(classRef);
-    if (!snap.exists) return;
+    if (!snap.exists) return 0;
     const liveCls = withNewModuleDefaults(snap.data());
-    let log = liveCls.bigEventLog || [];
+    if (!forceAll && (liveCls.archived || liveCls.lastBigEventWeekRun === weekKey)) return 0;
+    const activeDefs = (liveCls.bigEventDefs || []).filter(e => e.active);
+    if (!activeDefs.length) return 0;
+    const roster = new Set(liveCls.students);
+    // Never more than one big event a week: anyone who already has this
+    // week's — on its way or already happened — is skipped.
+    const thisWeek = (liveCls.bigEventLog || []).filter(e => e.week === weekKey && e.status !== "skipped");
+    const newEntries = [];
+    const bringForward = new Set();
+    for (const student of students) {
+      if (!roster.has(student.username)) continue;
+      const had = thisWeek.filter(e => e.studentUser === student.username);
+      if (had.length) {
+        if (forceAll) had.filter(e => e.status === "scheduled").forEach(e => bringForward.add(e.id));
+        continue;
+      }
+      let revealAt = now;
+      if (!forceAll) {
+        if (Math.random() >= BIG_EVENT_WEEKLY_CHANCE) continue;
+        revealAt = eventMomentIn(days[Math.floor(Math.random() * days.length)]);
+      }
+      // Only events the student has something at stake for (a job, a
+      // property, or a vehicle) — no "lost your job" event without a job.
+      const def = pickBigEventDef(liveCls, student, activeDefs);
+      if (!def) continue;
+      newEntries.push(bigEventEntry(liveCls, student.username, def, weekKey, revealAt));
+    }
+
+    const log = liveCls.bigEventLog || [];
     log.forEach(e => { if (bringForward.has(e.id) && e.status === "scheduled") e.revealAt = now; });
-    log = log.concat(newEntries);
-    if (log.length > 300) log = log.slice(-300);
-    t.update(classRef, { bigEventLog: log });
+    const count = newEntries.length + bringForward.size;
+    t.update(classRef, {
+      lastBigEventWeekRun: weekKey,
+      ...(count ? { bigEventLog: log.concat(newEntries).slice(-300) } : {})
+    });
+    return count;
   });
-  return newEntries.length + bringForward.size;
 }
 
 // Brings a scheduled big event to life once its moment has come (see
@@ -3746,86 +3739,77 @@ function weeklyEventEntry(cls, username, ev, weekKey, dayKey, revealAt, manual) 
 }
 
 async function processWeeklyEvents(classCode, opts) {
-  const manual = !!(opts && opts.ignoreAlreadyHad); // true only for "Run this week's events now"
+  const manual = !!(opts && opts.ignoreAlreadyHad); // "Run this week's events now"
   if (!manual && t29SessionStudent()) return 0;
   const classRef = classesCol().doc(classCode);
-  const weekKey = isoWeekKey();
+  const time = trustedNow();
+  const weekKey = isoWeekKey(time);
   const cls = withNewModuleDefaults(await getClass(classCode));
-  if (!cls) return 0;
-  if (cls.archived && !manual) return 0;
-  if (!manual && cls.lastEventWeekRun === weekKey) return 0;
-  // Nothing set up yet: leave the week unclaimed, so events the teacher
-  // adds later this week still get handed out.
-  const activeDefs = (cls.eventDefs || []).filter(e => e.active);
-  if (activeDefs.length === 0) return 0;
+  if (!cls || (!manual && (cls.archived || cls.lastEventWeekRun === weekKey))) return 0;
+  if (!(cls.eventDefs || []).some(e => e.active)) return 0;
 
-  if (!manual) {
-    let claimed = false;
-    await fdb.runTransaction(async (t) => {
-      claimed = false;
-      const snap = await t.get(classRef);
-      if (!snap.exists) return;
-      if (snap.data().lastEventWeekRun === weekKey) return;
-      t.update(classRef, { lastEventWeekRun: weekKey });
-      claimed = true;
-    });
-    if (!claimed) return 0;
-  }
-
+  const days = manual ? [] : eventDaysLeftThisWeek(time);
+  if (!manual && !days.length) return 0;
   const students = await getClassStudents(classCode, cls);
-  const eventLog = cls.eventLog || [];
-  const days = manual ? [] : eventDaysLeftThisWeek();
-  const now = trustedNow().getTime();
-  const todayKey = nzDateKey();
-  const newLogEntries = [];
+  const now = time.getTime();
+  const todayKey = nzDateKey(time);
 
-  for (const student of students) {
-    const mine = eventLog.filter(l => l.studentUser === student.username);
-    let slots;
-    if (manual) {
-      slots = [{ dayKey: todayKey, revealAt: now + Math.floor(Math.random() * MANUAL_EVENT_MAX_DELAY_MS) }];
-    } else {
-      // Events this student already has this week (e.g. from earlier in
-      // the week, before this was set up) count towards the 2-5, and the
-      // days they fell on aren't used again.
-      const thisWeek = mine.filter(l => l.week === weekKey && !l.manual && l.status !== "skipped");
-      const usedDays = new Set(thisWeek.map(l => l.day));
-      const want = WEEKLY_EVENTS_MIN + Math.floor(Math.random() * (WEEKLY_EVENTS_MAX - WEEKLY_EVENTS_MIN + 1));
-      slots = eventShuffled(days.filter(d => !usedDays.has(d.dayKey)))
-        .slice(0, Math.max(0, want - thisWeek.length))
-        .map(d => ({ dayKey: d.dayKey, revealAt: eventMomentIn(d) }))
-        .sort((a, b) => a.revealAt - b.revealAt);
-    }
-
-    const already = new Set(mine.map(l => l.eventId));
-    // The event a student was given most recently is never given again
-    // straight after, even if it's "repeatable" — repeatable just means it
-    // can come back round later. A manual run overrides this (and the
-    // "can't repeat" rule), otherwise a class with only one active event
-    // would get nothing at all on an explicit "run now".
-    let lastEventId = mine.length ? mine[mine.length - 1].eventId : null;
-    for (const slot of slots) {
-      const pool = activeDefs.filter(e => (manual || (e.id !== lastEventId && (e.repeatable || !already.has(e.id))))
-        && weeklyEventFitsStudent(cls, student.username, e, student));
-      if (pool.length === 0) break;
-      const ev = pool[Math.floor(Math.random() * pool.length)];
-      already.add(ev.id);
-      lastEventId = ev.id;
-      newLogEntries.push(weeklyEventEntry(cls, student.username, ev, weekKey, slot.dayKey, slot.revealAt, manual));
-    }
-  }
-  if (newLogEntries.length === 0) return 0;
-
-  await fdb.runTransaction(async (t) => {
+  return fdb.runTransaction(async t => {
     const snap = await t.get(classRef);
-    if (!snap.exists) return;
+    if (!snap.exists) return 0;
     const liveCls = withNewModuleDefaults(snap.data());
-    liveCls.eventLog = (liveCls.eventLog || []).concat(newLogEntries);
-    if (liveCls.eventLog.length > 500) liveCls.eventLog = liveCls.eventLog.slice(-500);
-    t.update(classRef, { eventLog: liveCls.eventLog });
-  });
+    if (!manual && (liveCls.archived || liveCls.lastEventWeekRun === weekKey)) return 0;
+    const activeDefs = (liveCls.eventDefs || []).filter(e => e.active);
+    if (!activeDefs.length) return 0;
+    const roster = new Set(liveCls.students);
+    const eventLog = liveCls.eventLog || [];
+    const newLogEntries = [];
 
-  return newLogEntries.length;
+    for (const student of students) {
+      if (!roster.has(student.username)) continue;
+      const mine = eventLog.filter(l => l.studentUser === student.username);
+      let slots;
+      if (manual) {
+        slots = [{ dayKey: todayKey, revealAt: now + Math.floor(Math.random() * MANUAL_EVENT_MAX_DELAY_MS) }];
+      } else {
+        // Events this student already has this week (e.g. from earlier in
+        // the week, before this was set up) count towards the 2-5, and the
+        // days they fell on aren't used again.
+        const thisWeek = mine.filter(l => l.week === weekKey && !l.manual && l.status !== "skipped");
+        const usedDays = new Set(thisWeek.map(l => l.day));
+        const want = WEEKLY_EVENTS_MIN + Math.floor(Math.random() * (WEEKLY_EVENTS_MAX - WEEKLY_EVENTS_MIN + 1));
+        slots = eventShuffled(days.filter(d => !usedDays.has(d.dayKey)))
+          .slice(0, Math.max(0, want - thisWeek.length))
+          .map(d => ({ dayKey: d.dayKey, revealAt: eventMomentIn(d) }))
+          .sort((a, b) => a.revealAt - b.revealAt);
+      }
+
+      const already = new Set(mine.map(l => l.eventId));
+      // The event a student was given most recently is never given again
+      // straight after, even if it's "repeatable" — repeatable just means it
+      // can come back round later. A manual run overrides this (and the
+      // "can't repeat" rule), otherwise a class with only one active event
+      // would get nothing at all on an explicit "run now".
+      let lastEventId = mine.length ? mine[mine.length - 1].eventId : null;
+      for (const slot of slots) {
+        const pool = activeDefs.filter(e => (manual || (e.id !== lastEventId && (e.repeatable || !already.has(e.id))))
+          && weeklyEventFitsStudent(liveCls, student.username, e, student));
+        if (pool.length === 0) break;
+        const ev = pool[Math.floor(Math.random() * pool.length)];
+        already.add(ev.id);
+        lastEventId = ev.id;
+        newLogEntries.push(weeklyEventEntry(liveCls, student.username, ev, weekKey, slot.dayKey, slot.revealAt, manual));
+      }
+    }
+
+    if (!manual || newLogEntries.length) {
+      t.update(classRef, {
+        ...(!manual ? { lastEventWeekRun: weekKey } : {}),
+        ...(newLogEntries.length ? { eventLog: eventLog.concat(newLogEntries).slice(-500) } : {})
+      });
+    }
+    return newLogEntries.length;
+  });
 }
 
 // Whether the vehicle/home a planned weekly event was going to hit is still

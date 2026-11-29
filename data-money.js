@@ -1440,9 +1440,9 @@ async function takeLoan(username, classCode, amount) {
 async function repayLoan(username, loanId, amount) {
   amount = cleanAmount(amount);
   const userRef = usersCol().doc(username);
-  let paid = 0, fullyPaid = false;
+  let result;
   try {
-    await fdb.runTransaction(async (t) => {
+    result = await fdb.runTransaction(async (t) => {
       const snap = await t.get(userRef);
       if (!snap.exists) throw new Error("NOT_FOUND");
       const user = snap.data();
@@ -1452,14 +1452,16 @@ async function repayLoan(username, loanId, amount) {
       if (!loan) throw new Error("NOT_FOUND");
       if (user.balance < amount) throw new Error("BROKE");
       if (amount > loan.owed) throw new Error("TOO_MUCH");
-      paid = Math.min(amount, loan.owed);
+      const paid = amount;
       loan.owed = Math.round((loan.owed - paid) * 100) / 100;
       // paidDate lets report cards judge on-time vs late repayment against
       // dueDate — loans repaid before this field existed simply have no
       // paidDate, and report cards show those as "unknown" rather than
       // guessing.
-      if (loan.owed <= 0) { loan.owed = 0; loan.status = "paid"; loan.paidDate = nzDateKey(); fullyPaid = true; }
+      const fullyPaid = loan.owed <= 0;
+      if (fullyPaid) { loan.owed = 0; loan.status = "paid"; loan.paidDate = nzDateKey(); }
       t.update(userRef, { balance: Math.round((user.balance - amount) * 100) / 100, loans });
+      return { paid, fullyPaid };
     });
   } catch (e) {
     if (e.message === "BAD_AMOUNT") return { ok: false, error: "Enter an amount greater than zero." };
@@ -1468,6 +1470,7 @@ async function repayLoan(username, loanId, amount) {
     if (e.message === "TOO_MUCH") return { ok: false, error: "That's more than you owe on this loan. Enter an amount up to what's left." };
     return { ok: false, error: "Something went wrong. Please try again." };
   }
+  const { paid, fullyPaid } = result;
   const user = await getUser(username);
   if (user) await logTxn(user.classCode, { type: "loan-repayment", from: username, amount: paid, note: fullyPaid ? "Loan fully repaid" : "Loan repayment" });
   return { ok: true, fullyPaid };
@@ -2416,65 +2419,31 @@ async function withdrawTermDepositEarly(username, depositId) {
   return { ok: true };
 }
 async function processTermDeposits(classCode) {
-  // This job runs on EVERY page load, on every page in the app (it's one
-  // of the 8 background jobs in each page's init()) — but a student's
-  // term deposits only ever mature once, on one specific day. Without a
-  // guard, every single page load did a full batched read of every
-  // student in the class (getClassStudents = 1 Firestore read PER
-  // STUDENT) just to check maturity dates, even on the ~29 days out of 30
-  // nothing was due. processWeeklyEvents/processWeeklyBigEvents right
-  // below already use a "claim today/this week via transaction" guard for
-  // exactly this reason — this brings processTermDeposits in line with
-  // them: skip the student read entirely once today's already been
-  // checked, and use a transaction to claim the day so two tabs loading
-  // at once can't both think they're first and double-process.
-  //
-  // The claim step is wrapped in try/catch: this function is called from
-  // a Promise.all() with 7 other jobs on every single page, with nothing
-  // upstream catching a rejection — so if this write ever fails for any
-  // reason (permission rule, transient network issue, etc.), it must not
-  // throw, or it takes the ENTIRE page load down with it. On failure it
-  // falls back to the original always-check behavior for that one load
-  // rather than skipping the check, so a deposit maturing never silently
-  // stops working even if the optimization itself can't run.
   const todayKey = nzDateKey();
-  // BUGFIX: a student's account can only pay out its OWN deposits (writing
-  // a classmate's balance is refused by firestore.rules), but the day-claim
-  // below is class-wide — so whichever student opened the site first each
-  // day claimed the whole class, paid out only themselves, and every other
-  // student's matured deposit sat unpaid until a later day's first visitor
-  // happened to be them (or the teacher). A student now just checks their
-  // own deposits, every load (one doc they've already read), and leaves
-  // the class-wide claim and sweep to a teacher's session.
+  const cls = await getClassCached(classCode);
+  if (!cls || cls.archived) return 0;
   const selfOnly = t29SessionStudent();
   if (selfOnly) {
-    const cls = await getClassCached(classCode);
-    if (!cls || cls.archived) return 0;
     const me = await getUserCached(selfOnly);
     if (!me || !(me.termDeposits || []).some(d => d.matureDate <= todayKey)) return 0;
-    return _matureTermDepositsFor(classCode, [me], todayKey);
+    return (await _matureTermDepositsFor(classCode, [me], todayKey)).matured;
   }
-  let claimed = false;
-  try {
-    const classRef = classesCol().doc(classCode);
-    const cls = await getClassCached(classCode);
-    if (!cls || cls.archived) return 0;
-    if (cls.lastTermDepositCheckDay === todayKey) return 0;
-    await fdb.runTransaction(async (t) => {
-      claimed = false; // reset every attempt: this callback can be retried
-      const snap = await t.get(classRef);
-      if (!snap.exists) return;
-      const liveCls = snap.data();
-      if (liveCls.lastTermDepositCheckDay === todayKey) return;
-      t.update(classRef, { lastTermDepositCheckDay: todayKey });
-      claimed = true;
-    });
-    if (!claimed) return 0;
-  } catch (e) {
-    console.warn("processTermDeposits: day-guard failed, falling back to a full check", e);
-  }
+  if (cls.lastTermDepositCheckDay >= todayKey) return 0;
 
-  return _matureTermDepositsFor(classCode, await getClassStudents(classCode), todayKey);
+  // A failed roster read, interrupted sweep or failed payout must leave the day
+  // open for another attempt. Each deposit is removed in the payout transaction,
+  // so overlapping sweeps can safely check the same student.
+  const students = await getClassStudents(classCode, cls);
+  const { matured, failed } = await _matureTermDepositsFor(classCode, students, todayKey);
+  if (!failed) {
+    const classRef = classesCol().doc(classCode);
+    await fdb.runTransaction(async t => {
+      const live = (await t.get(classRef)).data();
+      if (!live || live.archived || live.lastTermDepositCheckDay >= todayKey) return;
+      t.update(classRef, { lastTermDepositCheckDay: todayKey });
+    });
+  }
+  return matured;
 }
 
 function termDepositPayout(d) {
@@ -2484,7 +2453,7 @@ function termDepositPayout(d) {
   return Math.round(d.amount * Math.pow(1 + d.plan.rate / 100, weeks) * 100) / 100;
 }
 async function _matureTermDepositsFor(classCode, students, todayKey) {
-  let matured = 0;
+  let matured = 0, failed = false;
   for (const student of students) {
     const deposits = student.termDeposits || [];
     const due = deposits.filter(d => d.matureDate <= todayKey);
@@ -2519,13 +2488,17 @@ async function _matureTermDepositsFor(classCode, students, todayKey) {
         const remaining = liveDeposits.filter(d => d.matureDate > todayKey);
         t.update(userRef, { balance: Math.round(bal * 100) / 100, termDeposits: remaining });
       });
-    } catch (e) { continue; }
+    } catch (e) {
+      failed = true;
+      console.warn("Term deposit payout failed:", e);
+      continue;
+    }
     for (const n of notes) {
       await logTxn(classCode, { type: "term-deposit-mature", to: student.username, amount: n.amount, principal: n.principal, interest: n.interest, note: n.note });
     }
     if (notes.length) matured += notes.length;
   }
-  return matured;
+  return { matured, failed };
 }
 
 /* ===================== Auto interest ===================== */
@@ -4662,7 +4635,7 @@ function budgetValidateEdits(view, user, draft, scope) {
     if (!(c.amount > 0) || c.amount > BUDGET_MAX_ITEM) errors.push(`${nm} needs an amount between $0.01 and ${fmtMoney(BUDGET_MAX_ITEM)}.`);
     if (!(c.day >= 0 && c.day <= 6)) { errors.push(`${nm} needs a day of the week.`); return; }
     const k = `${c.dir}|${c.label.toLowerCase()}|${c.day}`;
-    if (seen.has(k)) errors.push(`${nm} on ${dayName(c.day)} is already in your plan as ${seen.get(k)} (${dirWord(c.dir)}). Change its name, day or type, or remove one of them.`);
+    if (seen.has(k)) errors.push(`${nm} on ${budgetDayWord(dateKeyPlusDays(view.weekStartKey, c.day))} is already in your plan as ${seen.get(k)} (${dirWord(c.dir)}). Change its name, day or type, or remove one of them.`);
     else seen.set(k, "another item you added");
   });
   // 3. Saving for this week AND future weeks

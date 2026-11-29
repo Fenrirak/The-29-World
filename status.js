@@ -193,6 +193,8 @@
 
   /* ---- Running the checks ---- */
   let running = false;
+  let recheckOnFinish = false;
+  let connectionVersion = 0;
   let lastRun = 0;
   let firstDone = false;
 
@@ -205,12 +207,14 @@
   async function run() {
     if (running) return;
     running = true;
+    const version = connectionVersion;
     setBusy(true);
     if (!firstDone) summary.setAttribute("aria-busy", "true");
     try {
       if (navigator.onLine === false) { showOffline(); return; }
       const results = await Promise.all(services.map(checkService));
       /* If the connection dropped while checking, don't blame the services. */
+      if (version !== connectionVersion) return;
       if (navigator.onLine === false) { showOffline(); return; }
       const states = {};
       results.forEach(r => {
@@ -232,17 +236,29 @@
       checkedEl.textContent = "Last checked at " +
         new Date(lastRun).toLocaleTimeString([], { hour: "numeric", minute: "2-digit", second: "2-digit" }) + ".";
     } catch (err) {
-      setSummary("offline", "The checks couldn’t run", "Reload this page and try again.");
+      if (version === connectionVersion) setSummary("offline", "The checks couldn’t run", "Reload this page and try again.");
     } finally {
       running = false;
       setBusy(false);
       summary.removeAttribute("aria-busy");
+      if (recheckOnFinish) {
+        recheckOnFinish = false;
+        run();
+      }
     }
   }
 
   refreshBtn.addEventListener("click", run);
-  window.addEventListener("online", run);
-  window.addEventListener("offline", () => { if (!running) showOffline(); });
+  window.addEventListener("online", () => {
+    connectionVersion++;
+    if (running) recheckOnFinish = true;
+    else run();
+  });
+  window.addEventListener("offline", () => {
+    connectionVersion++;
+    recheckOnFinish = false;
+    showOffline();
+  });
   window.addEventListener("pageshow", e => { if (e.persisted) run(); });
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden && Date.now() - lastRun >= REFRESH_MS) run();

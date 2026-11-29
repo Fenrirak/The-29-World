@@ -753,8 +753,11 @@ async function renderTeacherGamblingRecent(cls) {
 }
 
 async function saveGamblingConfig(msgElId) {
-  await saveGamblingSettings(CURRENT.classCode, {
-    enabled: document.getElementById("gEnabled").checked,
+  const enabledBox = document.getElementById("gEnabled");
+  const saveButtons = ["saveSettingsBtn", "acctSaveSettingsBtn"].map(id => document.getElementById(id));
+  if (saveButtons.some(button => button.disabled)) return;
+  const settings = {
+    enabled: enabledBox.checked,
     minBet: document.getElementById("gMin").value,
     maxBet: document.getElementById("gMax").value,
     dailyBuyInLimit: document.getElementById("gDailyBuyIn").value,
@@ -766,9 +769,23 @@ async function saveGamblingConfig(msgElId) {
     corner: document.getElementById("pCorner").value,
     sixLine: document.getElementById("pSixLine").value,
     oddEven: document.getElementById("pOddEven").value
-  });
-  document.getElementById(msgElId).innerHTML = `<div class="success-msg">Saved!</div>`;
-  await render();
+  };
+  const message = document.getElementById(msgElId);
+  saveButtons.forEach(button => { button.disabled = true; });
+  try {
+    if (!settings.enabled && casinoOnFor(await getClass(CURRENT.classCode)) && !await confirmModuleSwitchOff("gambling")) {
+      enabledBox.checked = true;
+      return;
+    }
+    await saveGamblingSettings(CURRENT.classCode, settings);
+    paintTeacherModuleSwitch("gambling", settings.enabled);
+    message.innerHTML = `<div class="success-msg">Saved!</div>`;
+    await render();
+  } catch (e) {
+    message.innerHTML = `<div class="error-msg">Couldn't save gambling settings. Please try again.</div>`;
+  } finally {
+    saveButtons.forEach(button => { button.disabled = false; });
+  }
 }
 
 /* ===================== Blackjack state/logic ===================== */

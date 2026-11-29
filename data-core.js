@@ -869,35 +869,15 @@ function clearSession() {
 }
 
 /* ---------------- Daily time limit (teacher-settable, per student) ----
-   Design goal: enforcing/tracking this must not add any extra Firestore
-   READS beyond what every page already does. It works entirely off of
-   two fields already present on the user doc that requireLogin() fetches
-   on every single page load anyway:
-     dailyLimitMinutes — denormalized copy of the class setting (kept in
-       sync by setStudentTimeLimit() below, and copied onto new students
-       in createStudentAccount). 0/null = no limit.
-     timeSpentTodaySec / timeSpentDate — how much active time this
-       student has used today, and which day (NZ date key, same "what day
-       is it" convention as pay day / interest / mortgages elsewhere in
-       this file — see nzDateKey()) that count is for.
+   The first limit check uses the user doc that requireLogin() already fetched.
+   dailyLimitMinutes holds the class setting for this student. The existing
+   timeSpentTodaySec/timeSpentDate fields hold the current NZ day's usage.
 
-   WRITES are the only cost, and they're kept cheap on purpose:
-     - Nothing is written at all for classes that don't set a limit.
-     - While a student is on the site, elapsed active seconds (tab must be
-       visible AND focused — a background or unfocused tab doesn't count,
-       since the ask was specifically time spent directly on the site)
-       accumulate in a plain JS variable. Only every ~10s of *active* time
-       does that get flushed to Firestore, as a single
-       FieldValue.increment() — a blind write, not a read-modify-write.
-       10s (not something larger like 30s) is deliberate: this app is a
-       multi-page site (Bank/Jobs/Market/etc are all separate page loads,
-       not one SPA), so a student bouncing between pages every few seconds
-       would otherwise lose most of their active time to never-flushed
-       seconds from short-lived pages.
-     - The tab being hidden, or the page unloading, forces an extra flush
-       so a closed tab doesn't lose more than a few seconds of credit —
-       though browsers don't guarantee an in-flight write started during
-       unload actually completes, so this is best-effort, not a guarantee.
+   Only visible, focused tabs count active seconds. In a class with a limit,
+   the tracker saves roughly every ten active seconds, on the first active
+   tick of a new day, and best-effort when the tab goes into the background.
+   Each flush uses a transaction so tabs can add to the same day without
+   overwriting each other's usage or changing a newer date back to yesterday.
 
    Known limitation: the day boundary and "how much time has been used"
    are both computed from data the client controls (the device clock feeds
@@ -912,10 +892,9 @@ function clearSession() {
 // device's local date) so every student's daily reset lines up with the
 // same "day" the rest of the app already uses for pay day/interest/etc,
 // regardless of which timezone a given device happens to be set to.
-function timeLimitStatus(u) {
+function timeLimitStatus(u, today = nzDateKey()) {
   const limitMin = u && u.dailyLimitMinutes;
   if (!limitMin || limitMin <= 0) return { limited: false };
-  const today = nzDateKey();
   const spentSec = (u.timeSpentDate === today) ? (u.timeSpentTodaySec || 0) : 0;
   // Bonus minutes a teacher has granted for today only (see
   // requestTimeExemption/decideTimeExemption) — stacks on top of the
@@ -939,77 +918,78 @@ function timeExemptionState(u) {
 
 let _timeTrackingStarted = false;
 function startTimeTracking(u) {
-  if (_timeTrackingStarted) return; // one tracker per page load, guaranteed
-  if (u && u._studentView) return; // a teacher in student view isn't on the clock
-  const status = timeLimitStatus(u);
-  if (!status.limited) return; // no limit set for this class — do nothing, zero cost
+  if (_timeTrackingStarted || u?._studentView) return;
+  const key = nzDateKey();
+  const status = timeLimitStatus(u, key);
+  if (!status.limited) return;
   _timeTrackingStarted = true;
 
-  const username = u.username;
-  const dateAtLoad = nzDateKey();
-  let flushedIsFirst = u.timeSpentDate !== dateAtLoad; // crossed the day boundary since this was last recorded — first flush must overwrite, not increment
-  let sessionAccumSec = 0; // active seconds counted this page view, not yet flushed
-  let unflushedSec = 0; // active seconds counted since the last flush
-  const FLUSH_EVERY_SEC = 10;
-
-  // Flushes are chained through a single promise so overlapping triggers
-  // (the tick timer, visibilitychange, pagehide, and the final lockout
-  // flush can all fire close together) always run one at a time instead
-  // of racing — otherwise two flushes could both see the stale-day flag
-  // still set and both send an overwrite, with the second stomping the
-  // first's already-applied delta.
+  const userRef = usersCol().doc(u.username);
+  let profile = u;
+  let day = { key, status, pending: 0, sending: 0, queued: false, needsSync: false };
   let flushChain = Promise.resolve();
-  function flush(finalBeforeLock) {
-    flushChain = flushChain.then(() => doFlush(finalBeforeLock));
-    return flushChain;
-  }
-  async function doFlush(finalBeforeLock) {
-    if (unflushedSec <= 0 && !finalBeforeLock) return;
-    const delta = unflushedSec;
-    unflushedSec = 0;
-    try {
-      if (flushedIsFirst) {
-        // Day rolled over since this was last written — overwrite rather
-        // than increment onto a stale prior-day value. Only cleared once
-        // the write actually succeeds, so a failed attempt correctly
-        // retries as an overwrite next time instead of silently falling
-        // back to incrementing onto the still-stale count.
-        await usersCol().doc(username).update({ timeSpentTodaySec: delta, timeSpentDate: dateAtLoad });
-        flushedIsFirst = false;
-      } else if (delta > 0) {
-        await usersCol().doc(username).update({
-          timeSpentTodaySec: firebase.firestore.FieldValue.increment(delta),
-          timeSpentDate: dateAtLoad
-        });
-      }
-    } catch (e) {
-      // Best-effort — a missed flush just means a few seconds of slack;
-      // never let this break the page.
-      unflushedSec += delta;
+  let locked = false;
+
+  function currentDay() {
+    const key = nzDateKey();
+    if (key !== day.key) {
+      // The document stores one day. Old buffered seconds must never be
+      // added to the new allowance, even if a flush was still in flight.
+      day = { key, status: timeLimitStatus(profile, key), pending: 0, sending: 0, queued: false, needsSync: true };
     }
+    return day;
   }
 
-  function lockOut() {
-    clearInterval(tickTimer);
-    flush(true).finally(() => { window.location.href = "timeup.html"; });
+  function flush() {
+    const active = currentDay();
+    if (locked || !active.pending || active.queued) return;
+    active.queued = true;
+    flushChain = flushChain.then(async () => {
+      active.queued = false;
+      if (locked || active !== currentDay() || !active.pending) return;
+      const delta = active.pending;
+      active.pending = 0;
+      active.sending = delta;
+      try {
+        const saved = await fdb.runTransaction(async t => {
+          const snap = await t.get(userRef);
+          const live = snap.data();
+          if (!live || nzDateKey() !== active.key || live.timeSpentDate > active.key) return null;
+          const status = timeLimitStatus(live, active.key);
+          if (!status.limited) return live;
+          const usage = { timeSpentDate: active.key, timeSpentTodaySec: status.spentSec + delta };
+          t.update(userRef, usage);
+          return { ...live, ...usage };
+        });
+        if (!saved || active !== currentDay()) return;
+        profile = saved;
+        active.status = timeLimitStatus(saved, active.key);
+        active.needsSync = false;
+        if (active.status.reached) {
+          locked = true;
+          clearInterval(tickTimer);
+          window.location.href = "timeup.html";
+        }
+      } catch (e) {
+        if (active === currentDay()) active.pending += delta;
+      } finally {
+        active.sending = 0;
+      }
+    });
   }
 
   const tickTimer = setInterval(() => {
-    // Require the tab to be both visible AND the focused window — an
-    // open-but-backgrounded tab (student alt-tabbed to something else)
-    // shouldn't count as "time spent directly on the website".
     if (document.visibilityState !== "visible" || !document.hasFocus()) return;
-    sessionAccumSec++;
-    unflushedSec++;
-    if (status.spentSec + sessionAccumSec >= status.limitSec) { lockOut(); return; }
-    if (unflushedSec >= FLUSH_EVERY_SEC) flush(false);
+    const active = currentDay();
+    if (!active.status.limited) return;
+    const estimated = active.status.spentSec + active.pending + active.sending;
+    if (estimated < active.status.limitSec) active.pending++;
+    if (active.pending >= 10 || estimated + 1 >= active.status.limitSec || (active.needsSync && !active.sending)) flush();
   }, 1000);
 
-  // Best-effort extra flushes so closing/backgrounding the tab doesn't
-  // waste more than a few unflushed seconds of a student's daily budget.
-  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") flush(false); });
-  window.addEventListener("pagehide", () => flush(false));
-  window.addEventListener("blur", () => flush(false));
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") flush(); });
+  window.addEventListener("pagehide", flush);
+  window.addEventListener("blur", flush);
 }
 
 /* ---------------- Presence: "last opened" + "online now" (students -> teacher) ----
@@ -2011,9 +1991,12 @@ async function setClassArchived(classCode, archived) {
    activity is more than 3 calendar months ago is archived, with a flag so
    it can say it was archived automatically. Reopening it restarts the clock. */
 const T29_TOUCH_EVERY_MS = 6 * 60 * 60 * 1000;
-function t29InactiveCutoffMs(now) {
-  const d = new Date(now || Date.now());
+function t29InactiveCutoffMs(now = Date.now()) {
+  const d = new Date(now);
+  const day = d.getDate();
   d.setMonth(d.getMonth() - 3);
+  // Clamp to the target month's last day when it has fewer days.
+  if (d.getDate() < day) d.setDate(0);
   return d.getTime();
 }
 async function t29TouchClassActivity(u) {
@@ -4804,6 +4787,39 @@ async function setModuleEnabled(classCode, key, enabled) {
   }
   return { ok: true };
 }
+const T29_MODULE_OFF_DETAILS = {
+  bank: "Bank balances and scheduled payments stay in place. Automatic payments and credit card interest or fees can still be processed while the Bank page is hidden.",
+  termdeposit: "Existing term deposits can still mature and pay out. Students lose access to the early withdrawal form while the page is hidden.",
+  kiwisaver: "Existing KiwiSaver accounts and balances are kept. Contributions and fund returns can continue if KiwiSaver is enabled in its settings.",
+  loan: "Existing loans remain due on their original dates. Weekly compounding interest can continue, and loans can become overdue while students cannot make manual repayments.",
+  jobs: "Students keep their jobs and scheduled wages can continue. The Jobs page will be hidden, including job applications and side-hustle check-ins.",
+  property: "Students keep their properties and tenancies. Rent and mortgage due dates still apply, and students lose access to the payment forms on the Property page.",
+  transport: "Students keep their vehicles. Transport expenses can still become due, and students lose access to the Transport payment form.",
+  gambling: "Students can still cash out their existing gambling balance by opening the Gambling page directly. They cannot buy in or place bets."
+};
+
+function confirmModuleSwitchOff(key) {
+  const name = T29_MODULES[key];
+  const access = key === "gambling"
+    ? "Gambling will disappear from students' menus. Their balances and activity history will be kept."
+    : `${name} will be hidden from students until you switch it back on. Their existing data will be kept.`;
+  const detail = T29_MODULE_OFF_DETAILS[key] || "Any scheduled activity that runs outside this page can still continue.";
+  return t29Confirm(`Switch off ${name} for this class?\n\n${access}\n\n${detail}`, {
+    confirmText: "Switch off", cancelText: "Keep on", danger: true
+  });
+}
+
+function paintTeacherModuleSwitch(key, on) {
+  const cb = document.getElementById("modSwitchBox");
+  const note = document.getElementById("modSwitchNote");
+  if (!cb || !note) return;
+  cb.checked = on;
+  const name = T29_MODULES[key];
+  note.textContent = on
+    ? `Switch this off to hide ${name} from students' top bar and side bar. Teachers always see it.`
+    : `${name} is hidden from students' top bar and side bar. Anyone who opens the page sees that it is switched off.`;
+}
+
 // Teacher: the on/off switch at the top of a module page.
 async function mountModuleSwitch(u) {
   const key = moduleKeyOfPage();
@@ -4822,27 +4838,24 @@ async function mountModuleSwitch(u) {
     <p class="muted-small" id="modSwitchNote" style="margin:6px 0 0;"></p>`;
   const h1 = main.querySelector("h1");
   if (h1 && h1.parentNode === main) h1.after(box); else main.prepend(box);
-  const cb = box.querySelector("#modSwitchBox"), note = box.querySelector("#modSwitchNote");
-  const show = on => {
-    cb.checked = on;
-    note.textContent = on
-      ? `Switch this off to hide ${name} from students' top bar and side bar. Teachers always see it.`
-      : `${name} is hidden from students' top bar and side bar. Anyone who opens the page sees that it is switched off.`;
-  };
-  show(!moduleIsOff(cls, key));
+  const cb = box.querySelector("#modSwitchBox");
+  paintTeacherModuleSwitch(key, !moduleIsOff(cls, key));
   cb.addEventListener("change", async () => {
     const on = cb.checked;
+    cb.checked = !on;
     cb.disabled = true;
     try {
+      if (!on && !await confirmModuleSwitchOff(key)) return;
       await setModuleEnabled(u.classCode, key, on);
-      show(on);
+      paintTeacherModuleSwitch(key, on);
       const g = document.getElementById("gEnabled");
       if (key === "gambling" && g) g.checked = on;
     } catch (e) {
-      show(!on);
       if (typeof t29Toast === "function") t29Toast("Couldn't change that. Please try again.", { type: "error" });
+    } finally {
+      cb.disabled = false;
+      if (!on) cb.focus();
     }
-    cb.disabled = false;
   });
 }
 

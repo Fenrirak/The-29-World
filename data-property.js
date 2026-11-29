@@ -1173,12 +1173,14 @@ async function setPropertyOccupancy(username, classCode, propId, occupancy) {
 async function processPropertyRent(classCode) {
   const cls = withNewModuleDefaults(await getClass(classCode));
   if (!cls || cls.archived) return 0;
-  const todayName = nzDayName();
-  const weekKey = isoWeekKey();
-  const todayKey = nzDateKey();
+  const time = trustedNow();
+  const todayName = nzDayName(time);
+  const weekKey = isoWeekKey(time);
+  const todayKey = nzDateKey(time);
+  const selfOnly = t29SessionStudent();
   let ran = 0;
   for (const prop of cls.properties) {
-    if (!prop.owner || prop.occupancy !== "rented") continue;
+    if (!prop.owner || prop.occupancy !== "rented" || (selfOnly && prop.owner !== selfOnly)) continue;
     if (!(prop.rentPerWeek > 0)) continue;
     if ((prop.rentDay || "Fri") !== todayName) continue;
     if (prop.rentLastWeekPaid === weekKey) continue;
@@ -1205,7 +1207,9 @@ async function processPropertyRent(classCode) {
         if (!classSnap.exists) return null;
         const liveCls = withNewModuleDefaults(classSnap.data());
         const liveProp = liveCls.properties.find(p => p.id === prop.id);
-        if (!liveProp || !liveProp.owner || liveProp.occupancy !== "rented") return null;
+        if (liveCls.archived || !liveProp?.owner || liveProp.occupancy !== "rented") return null;
+        if (selfOnly && liveProp.owner !== selfOnly) return null;
+        if ((liveProp.rentDay || "Fri") !== todayName || !(liveProp.rentPerWeek > 0)) return null;
         if (liveProp.rentLastWeekPaid === weekKey) return null;
         if (liveProp.rentLastPaidDate === todayKey) return null;
         const ownerRef = usersCol().doc(liveProp.owner);

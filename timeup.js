@@ -21,7 +21,7 @@ async function init() {
   if (!timeLimitStatus(u).reached) {
     // Limit no longer applies (teacher removed it, or a new day started) —
     // send them straight back in instead of leaving them stuck here.
-    window.location.href = "student.html";
+    window.location.replace("student.html");
     return;
   }
 
@@ -35,26 +35,30 @@ async function init() {
   // that is re-checked against the document we already hold, once a minute, with no read at all.
   let latest = u;
   const recheck = () => {
-    if (!timeLimitStatus(latest).reached) { window.location.href = "student.html"; return; }
+    if (timeLimitStatus(latest).reached) return true;
+    window.location.replace("student.html");
+    return false;
   };
-  setInterval(recheck, 60000);
-  let fallbackTimer = null;
-  const startFallbackPoll = () => {
-    if (fallbackTimer) return;
-    fallbackTimer = setInterval(async () => {
-      const fresh = await getUserCached(CURRENT.username);
-      if (!fresh) return;
-      latest = fresh;
-      if (!timeLimitStatus(fresh).reached) { window.location.href = "student.html"; return; }
-      renderExemptionBox(fresh);
-    }, 15000);
-  };
-  t29WatchDoc("users", CURRENT.username, (fresh, info) => {
-    if (info && info.error) { startFallbackPoll(); return; } // listener unavailable: the old 15s check
+  const applyUpdate = fresh => {
     if (!fresh) return;
     latest = fresh;
-    if (!timeLimitStatus(fresh).reached) { window.location.href = "student.html"; return; }
-    renderExemptionBox(fresh);
+    if (recheck()) renderExemptionBox(latest);
+  };
+  setInterval(recheck, 60000);
+  window.addEventListener("pageshow", recheck);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) recheck(); });
+
+  let fallbackTimer = null;
+  t29WatchDoc("users", CURRENT.username, (fresh, info) => {
+    if (info && info.error) {
+      if (!fallbackTimer) {
+        fallbackTimer = setInterval(() => {
+          getUser(CURRENT.username).then(applyUpdate).catch(() => {});
+        }, 15000);
+      }
+      return;
+    }
+    applyUpdate(fresh);
   });
 }
 

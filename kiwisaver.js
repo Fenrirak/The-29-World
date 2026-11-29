@@ -437,16 +437,29 @@ function ksPreviewRange(k) {
 async function ksSaveSettings(e) {
   e.preventDefault();
   const btn = document.getElementById("ksSaveBtn");
+  if (btn.disabled) return false;
   btn.disabled = true;
   try {
+    const enabledBox = document.getElementById("ksOn");
+    const enabled = enabledBox.checked;
+    if (!enabled && kiwiSaverSettings(await getClass(CURRENT.classCode)).enabled) {
+      const keepOn = !await t29Confirm(
+        "Switch off KiwiSaver contributions and fund returns?\n\nStudents keep their existing KiwiSaver balances and history. Students with accounts can still view their balances if the KiwiSaver page is available. New enrolments, contributions and fund returns pause while this setting is off.",
+        { confirmText: "Switch off", cancelText: "Keep on", danger: true }
+      );
+      if (keepOn) {
+        enabledBox.checked = true;
+        return false;
+      }
+    }
     const funds = {};
     KS_FUND_ORDER.forEach(k => { funds[k] = { avg: document.getElementById("ksAvg-" + k).value, swing: document.getElementById("ksSwing-" + k).value }; });
     const res = await saveKiwiSaverSettings(CURRENT.classCode, {
-      enabled: document.getElementById("ksOn").checked, govt: document.getElementById("ksGovt").checked, funds,
+      enabled, govt: document.getElementById("ksGovt").checked, funds,
       firstHomeWeeks: document.getElementById("ksHomeWeeks").value, firstHomeKeep: document.getElementById("ksHomeKeep").value
     });
     if (!res.ok) { ksMsg("ksSaveMsg", `<div class="error-msg">${escapeHtml(res.error)}</div>`); return false; }
-    delete document.getElementById("ksOn").closest("form").dataset.dirty;
+    delete enabledBox.closest("form").dataset.dirty;
     await render();
     ksMsg("ksSaveMsg", `<div class="success-msg">Saved.</div>`);
   } finally { btn.disabled = false; }

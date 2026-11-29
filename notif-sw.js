@@ -126,22 +126,23 @@ async function staleWhileRevalidate(e, req) {
   if (hit) { e.waitUntil(update.catch(() => {})); return hit; }
   return update;
 }
-async function pageFirstNetwork(req) {
+async function pageFirstNetwork(e) {
+  const req = e.request;
   const cache = await caches.open(CACHE);
   const key = pageKey(req.url);
   const hit = await cache.match(key);
-  const net = fetch(req).then(res => {
-    if (res.ok && res.type === "basic") cache.put(key, res.clone()).catch(() => {});
-    return res;
-  });
+  const net = fetch(req);
+  // Keep the worker alive to refresh the saved copy even after serving it.
+  e.waitUntil(net.then(res => putOk(cache, key, res)).catch(() => {}));
   if (!hit) {
     return net.catch(async () => (await cache.match(pageKey(OFFLINE_URL))) || Response.error());
   }
   // Have a saved copy: use the network if it answers quickly, otherwise the saved copy.
+  let timer;
   return Promise.race([
     net.then(res => (res.status >= 500 ? hit : res)),
-    new Promise(r => setTimeout(() => r(hit), NAV_TIMEOUT_MS))
-  ]).catch(() => hit);
+    new Promise(r => { timer = setTimeout(() => r(hit), NAV_TIMEOUT_MS); })
+  ]).catch(() => hit).finally(() => clearTimeout(timer));
 }
 
 self.addEventListener("fetch", e => {
@@ -152,7 +153,7 @@ self.addEventListener("fetch", e => {
   const isSdk = url.origin === "https://www.gstatic.com" && url.pathname.startsWith("/firebasejs/");
   if (!sameOrigin && !isSdk) return;                 // Firestore, Auth, App Check, etc: untouched
   if (sameOrigin && /\/notif-sw\.js$/.test(url.pathname)) return;
-  if (req.mode === "navigate") { e.respondWith(pageFirstNetwork(req)); return; }
+  if (req.mode === "navigate") { e.respondWith(pageFirstNetwork(e)); return; }
   if (isSdk || url.searchParams.has("v")) { e.respondWith(cacheFirst(req)); return; }
   e.respondWith(staleWhileRevalidate(e, req));
 });
