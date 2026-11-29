@@ -166,7 +166,7 @@ html.sidebar-nav .sb-hamburger.has-unread::after{
     padding: 11px 14px;
   }
   html.sidebar-nav .anw-balance-widget .anw-bw-label{ font-size: var(--fs-xs); }
-  html.sidebar-nav .anw-balance-widget .anw-bw-value{ font-size: 1.35rem; }
+  html.sidebar-nav .anw-balance-widget .anw-bw-value{ font-size: var(--fs-2xl); }
 }
 /* Narrower desktops: the top-right spot lands on the first row of cards, so use the compact pill in the
    bottom-left of the content area instead. */
@@ -177,7 +177,7 @@ html.sidebar-nav .sb-hamburger.has-unread::after{
     padding: 7px 13px; border-radius: var(--sw-m);
     display: flex; align-items: center; gap: 8px;
   }
-  html.sidebar-nav .anw-balance-widget .anw-bw-value{ font-size: 1.1rem; margin-top: 0; }
+  html.sidebar-nav .anw-balance-widget .anw-bw-value{ font-size: var(--fs-xl); margin-top: 0; }
 }
 
 /* --------------------------------------------------------------------
@@ -272,7 +272,7 @@ html.sidebar-nav .sb-hamburger.has-unread::after{
     width: 100%;
     justify-content: flex-start;
     padding: 12px;
-    font-size: 1rem;
+    font-size: var(--fs-base);
     min-height: 0;
   }
   html.sidebar-nav .topbar nav a .nav-label{ display: inline !important; }

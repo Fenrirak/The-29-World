@@ -377,7 +377,7 @@ const fdb = _makeFdb(_db);
    modular top-level functions of the same name — modular moved these off
    the User object itself, onto standalone functions. */
 
-const loadTeacherMfa = () => import(new URL("teacher-mfa.js?v=c229ab7c", import.meta.url));
+const loadTeacherMfa = () => import(new URL("teacher-mfa.js?v=67b34360", import.meta.url));
 
 async function _t29WithMfa(action) {
   try { return await action(); }

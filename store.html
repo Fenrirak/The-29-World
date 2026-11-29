@@ -23,7 +23,7 @@
     var s = document.createElement('script'); s.src = js;
     document.head.appendChild(s);
   }
-  loadIfOn('t29-sidebar-nav', 'sidebar-nav', 'sidebar-nav.css?v=ef049c15', 'sidebar-nav.js?v=e152f46c');
+  loadIfOn('t29-sidebar-nav', 'sidebar-nav', 'sidebar-nav.css?v=0ecd2884', 'sidebar-nav.js?v=e152f46c');
 })();
 </script>
 <title>Store | 29 World™</title>
@@ -32,22 +32,22 @@
 <link rel="manifest" href="manifest.json">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <meta name="theme-color" content="#1f2b44">
-<link rel="stylesheet" href="style.css?v=99f34c83">
+<link rel="stylesheet" href="style.css?v=dfe51366">
 <style>
 /* ---- Teacher: arrange the store ---- */
 .sort-bar{margin-bottom:18px}
 .sort-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:6px}
-.sort-title{display:inline-flex;align-items:center;gap:8px;font-weight:700;font-size:1.1rem}
+.sort-title{display:inline-flex;align-items:center;gap:8px;font-weight:700;font-size:var(--fs-xl)}
 .sort-status{font-size:var(--fs-md);opacity:.75;min-height:1em}
 .sort-status.ok{color:#2e9d6a;opacity:1}
 .sort-status.err{color:#d8563f;opacity:1}
 .sort-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:10px}
-.sort-row-label{font-size:var(--fs-xs);font-weight:700;text-transform:uppercase;letter-spacing:.07em;opacity:.6;min-width:74px}
+.sort-row-label{font-size:var(--fs-xs);font-weight:700;text-transform:uppercase;letter-spacing:var(--ls-caps);opacity:.6;min-width:74px}
 .sort-chip{width:auto;margin:0;font:inherit;font-size:var(--fs-md);font-weight:600;color:inherit;background:transparent;border:1.5px solid rgba(128,128,128,.4);border-radius:var(--sw-m);padding:7px 14px;min-height:38px;cursor:pointer;transition:background .18s,border-color .18s,transform .18s,box-shadow .18s}
 .sort-chip:hover{border-color:var(--gold);transform:translateY(-1px)}
 .sort-chip.active{background:var(--gold);border-color:var(--gold);color:#1f2b44;box-shadow:var(--shadow-btn)}
 .sort-chip:focus-visible,.rc-btn:focus-visible,.rc-grip:focus-visible{outline:3px solid rgba(232,184,75,.6);outline-offset:2px}
-.sort-hint{margin:12px 0 0;line-height:1.45}
+.sort-hint{margin:12px 0 0;line-height:var(--lh-body)}
 .sort-keep{margin-top:10px}
 .store-left{display:flex;gap:12px;align-items:flex-start;min-width:0;flex:1}
 .store-info{min-width:0;flex:1}
@@ -72,8 +72,8 @@ body.store-dragging{user-select:none;-webkit-user-select:none;cursor:grabbing}
 .inv-head:focus-visible{outline:3px solid rgba(232,184,75,.6);outline-offset:-3px}
 .inv-head.static{cursor:default}.inv-head.static:hover{background:transparent}
 .inv-text{display:flex;flex-direction:column;min-width:0}
-.inv-title{font-weight:700;font-size:1.1rem;line-height:1.2}
-.inv-sub{font-size:var(--fs-md);opacity:.7;line-height:1.3}
+.inv-title{font-weight:700;font-size:var(--fs-xl);line-height:var(--lh-tight)}
+.inv-sub{font-size:var(--fs-md);opacity:.7;line-height:var(--lh-snug)}
 .inv-preview{display:flex;flex-wrap:nowrap;gap:6px;margin-left:auto;min-width:0;overflow:hidden;justify-content:flex-end}
 .inv-preview .badge{white-space:nowrap}
 .inv-chev{flex-shrink:0;display:inline-flex;opacity:.7;transition:transform .22s}
@@ -84,9 +84,9 @@ body.store-dragging{user-select:none;-webkit-user-select:none;cursor:grabbing}
 .inv-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:12px;margin-top:14px}
 .inv-tile{display:flex;flex-direction:column;gap:5px;padding:12px 14px;border:1.5px solid rgba(128,128,128,.3);border-radius:var(--r-5);background:rgba(128,128,128,.05);transition:border-color .18s,transform .18s,box-shadow .18s}
 .inv-top{display:flex;align-items:flex-start;justify-content:space-between;gap:8px}
-.inv-name{font-weight:700;line-height:1.25;word-break:break-word}
+.inv-name{font-weight:700;line-height:var(--lh-snug);word-break:break-word}
 .inv-qty{flex-shrink:0;min-width:36px;height:26px;padding:0 10px;border-radius:var(--sw-s);background:#2e9d6a;color:#fff;font-weight:600;font-size:var(--fs-md);display:inline-flex;align-items:center;justify-content:center}
-.inv-meta{font-size:var(--fs-sm);opacity:.75;line-height:1.35}
+.inv-meta{font-size:var(--fs-sm);opacity:.75;line-height:var(--lh-normal)}
 .inv-acts{display:flex;flex-wrap:wrap;gap:6px;margin-top:auto;padding-top:8px}
 .inv-acts .btn{width:auto;margin:0}
 #itemList > .store-card.inv-flash{animation:invFlash 1.5s ease}
@@ -219,12 +219,12 @@ if(k.indexOf('role-teacher')>-1){var l=nav.querySelector('a[data-module="budget"
   <div class="site-footer-copy">© 2026 29 World™. All rights reserved.</div>
 </footer>
 
-<script type="module" src="firebase-init.js?v=9fa0aa8d"></script>
+<script type="module" src="firebase-init.js?v=098497e9"></script>
 <script defer src="icons.js?v=434561ec"></script>
-<script defer src="settings-menu.js?v=441cc269"></script>
+<script defer src="settings-menu.js?v=142c957c"></script>
 <script defer src="shortcuts.js?v=280acadf"></script>
 <script defer src="offline.js?v=8a502ad4"></script>
-<script defer src="data-core.js?v=6cd61682"></script>
+<script defer src="data-core.js?v=e21cb954"></script>
 <script defer src="data-money.js?v=c697a703"></script>
 <script defer src="data-life.js?v=4a6c0d97"></script>
 <script defer src="data-property.js?v=9320144c"></script>

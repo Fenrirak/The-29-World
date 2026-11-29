@@ -4,8 +4,8 @@
   background: var(--card);
 }
 .dividend-heading, .dividend-actions { display: flex; align-items: center; justify-content: space-between; gap: .75rem; flex-wrap: wrap; }
-.dividend-heading span, .dividend-panel dt, .dividend-rate small { font-size: .9rem; font-weight: normal; }
-.dividend-panel .dividend-rate { font-size: 1.6rem; font-weight: bold; margin: .4rem 0; }
+.dividend-heading span, .dividend-panel dt, .dividend-rate small { font-size: var(--fs-md); font-weight: 400; }
+.dividend-panel .dividend-rate { font-size: var(--fs-3xl); font-weight: 700; margin: .4rem 0; }
 .issuer-dividend { border-inline-start: 1px solid var(--line); }
 .issuer-dividend > summary { cursor: pointer; list-style: none; justify-content: flex-start; }
 .issuer-dividend > summary::-webkit-details-marker { display: none; }
@@ -14,7 +14,7 @@
 .issuer-dividend > summary span { margin-inline-start: auto; }
 .issuer-dividend[open] > summary { margin-bottom: .25rem; }
 .dividend-dates { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,9rem),1fr)); gap: .75rem; margin: 1rem 0; }
-.dividend-panel dd { margin: .2rem 0 0; font-weight: bold; }
+.dividend-panel dd { margin: .2rem 0 0; font-weight: 700; }
 .dividend-actions { justify-content: flex-end; margin-top: 1.25rem; }
 #dividendForm input, #dividendForm select { width: 100%; min-width: 0; }
 #dividendForm h2 { margin-top: 0; }
@@ -23,7 +23,7 @@
   padding: clamp(16px, 3vw, 24px);
   border: 1px solid var(--line);
   border-radius: 14px;
-  background: var(--surface, transparent);
+  background: transparent;
 }
 .real-market h2, .real-market .set-row { margin: 0; }
 .real-market .set-row { align-items: center; gap: 16px; }
@@ -34,7 +34,7 @@
 .real-dialog-header { flex-wrap: wrap; gap: 8px; }
 .real-dialog-footer { position: sticky; bottom: -24px; background: var(--card); padding: 8px 0 12px; }
 #realChoices { margin-top: 12px; }
-#realChoices h3 { font-size: 1rem; margin: 14px 0 5px; }
+#realChoices h3 { font-size: var(--fs-base); margin: 14px 0 5px; }
 .real-choice { display: flex; align-items: start; gap: 10px; padding: 10px; margin: 4px 0; border: 1px solid var(--line); border-radius: var(--r-2); }
 .real-choice[hidden] { display: none; }
 .real-choice:has(input:checked) { border-color: var(--gold-dark); }
