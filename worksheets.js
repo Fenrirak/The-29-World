@@ -274,7 +274,6 @@
         (S.mode === "preview" ? `<label class="ws-check"><span class="lg-switch"><input type="checkbox" data-act="toggle-ans" ${S.showAnswers ? "checked" : ""}><span class="lg-switch-track"><span class="lg-switch-thumb"></span></span></span><span>Show answers</span></label>` : "") +
         `<span class="ws-pill">${origin}</span>` +
         `<span class="ws-status${S.statusWarn ? " warn" : ""}" id="wsStatus" role="status" aria-live="polite">${e(S.status)}</span>` +
-        `<button type="button" class="ws-pin${S.pinned ? " on" : ""}" data-act="pin" aria-pressed="${S.pinned}" aria-label="Pin toolbar to the top" title="${S.pinned ? "Unpin: let the toolbar scroll away" : "Pin the toolbar to the top"}">${typeof icon === "function" ? icon("pin", 16) : ""}</button>` +
       `</div>` +
       `<div class="ws-tb-right">` +
         `<button type="button" class="btn small secondary${S.syncInfo?.error ? "" : " hidden"}" data-act="sync-retry">Retry sync</button>` +
@@ -282,6 +281,7 @@
         `<button type="button" class="btn small secondary" data-act="pop" data-pop="more" aria-expanded="${S.pop === "more"}" aria-controls="wsPanel">More</button>` +
         `<button type="button" class="btn small secondary" data-act="print-key">Print answer key</button>` +
         `<button type="button" class="btn small gold" data-act="print">Print worksheet</button>` +
+        `<button type="button" class="ws-pin${S.pinned ? " on" : ""}" data-act="pin" aria-pressed="${S.pinned}" aria-label="Pin toolbar to the top" title="${S.pinned ? "Unpin: let the toolbar scroll away" : "Pin the toolbar to the top"}">${typeof icon === "function" ? icon("pin", 16) : ""}</button>` +
       `</div>` +
       `<div class="ws-panel" id="wsPanel"${S.pop ? "" : " hidden"}>` +
         `<div class="ws-panel-body" data-panel="layout" role="group" aria-label="Layout options"${S.pop === "layout" ? "" : " hidden"}>` +

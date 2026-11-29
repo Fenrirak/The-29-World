@@ -1393,6 +1393,23 @@ html.dark-mode .be-lock-banner{background:rgba(204,74,52,0.16);color:#ffb9ab;bor
   position:relative;
 }
 .notif-row:last-child{border-bottom:none;}
+/* Swipe to delete (touch): the row slides over a red strip whose width follows the finger (see notifInitSwipe). */
+.notif-swipe{position:relative;overflow:hidden;touch-action:pan-y;border-bottom:1px solid var(--line);}
+.notif-swipe:last-child{border-bottom:none;}
+.notif-swipe > .notif-row,.notif-swipe > .notif-row:last-child{border-bottom:none;}
+.notif-swipe > .notif-row{will-change:transform;}
+.notif-swipe.dragging{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;}
+.notif-swipe:not(.dragging):not(.leaving) > .notif-row{transition:transform .2s ease;}
+.notif-swipe:not(.dragging):not(.leaving) > .notif-swipe-bg{transition:width .2s ease;}
+.notif-swipe.leaving > .notif-row{transition:transform .17s ease-in;}
+.notif-swipe.leaving > .notif-swipe-bg{transition:width .17s ease-in;}
+.notif-swipe.collapse{transition:height .19s ease,opacity .19s ease;opacity:0;border-bottom-width:0;}
+.notif-swipe-bg{position:absolute;top:0;bottom:0;right:0;width:0;display:flex;align-items:center;justify-content:center;gap:7px;overflow:hidden;white-space:nowrap;background:var(--coral-fill-dark);color:#fff;font-size:var(--fs-sm);font-weight:700;pointer-events:none;}
+.notif-swipe-bg.from-left{right:auto;left:0;}
+.notif-swipe-bg span:last-child{opacity:0;transition:opacity .12s;}
+.notif-swipe-bg.show-label span:last-child{opacity:1;}
+.notif-swipe-bg .icon{flex:none;}
+@media (prefers-reduced-motion:reduce){.notif-swipe > .notif-row,.notif-swipe > .notif-swipe-bg,.notif-swipe.collapse{transition:none !important;}}
 a.notif-row:hover{background:#f6f8fc;}
 .notif-row.unread{background:#fbfaf3;}
 a.notif-row.unread:hover{background:#f7f3e6;}

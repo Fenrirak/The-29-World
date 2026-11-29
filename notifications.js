@@ -873,6 +873,77 @@ function notifDismissFromBell(ev, btn) {
   if (typeof refreshTodo === "function") refreshTodo();
 }
 
+/* ---- Swipe to delete (phones and tablets) ----
+   Drag a bell row sideways: a red "Delete" strip opens behind it. Let go past ~40% of the
+   width (or flick it) and the row slides away and is dismissed; otherwise it springs back.
+   Touch and pen only, so a mouse can still select text and click links; vertical drags still scroll.
+   "Delete" here means the same as the X on a student's row: hidden on this device (notifTodoDismiss).
+   Teachers use it too, so the class's request inbox itself is never touched. */
+let NOTIF_SWIPE_ACTIVE = false, NOTIF_SWIPE_PENDING = false, NOTIF_SWIPE_CLICK_BLOCK = 0;
+function notifSwipePaint(s, dx) {
+  s.row.style.transform = dx ? "translate3d(" + dx + "px,0,0)" : "";
+  s.bg.style.width = Math.abs(dx) + "px";
+  s.bg.classList.toggle("from-left", dx > 0);
+  s.bg.classList.toggle("show-label", Math.abs(dx) > 70);
+}
+function notifSwipeEnd() {
+  NOTIF_SWIPE_ACTIVE = false;
+  if (NOTIF_SWIPE_PENDING) { NOTIF_SWIPE_PENDING = false; notifRenderList(); }
+}
+function notifSwipeOut(s) {
+  const w = s.wrap.offsetWidth, dir = s.dx < 0 ? -1 : 1;
+  const finish = () => { NOTIF_SWIPE_ACTIVE = false; NOTIF_SWIPE_PENDING = false; notifTodoDismiss(NOTIF_USER, s.id); if (typeof refreshTodo === "function") refreshTodo(); };
+  s.wrap.classList.add("leaving");
+  notifSwipePaint(s, dir * w);
+  if (window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches) return finish();
+  setTimeout(() => {
+    s.wrap.style.height = s.wrap.offsetHeight + "px";
+    void s.wrap.offsetHeight;
+    s.wrap.classList.add("collapse");
+    s.wrap.style.height = "0px";
+    setTimeout(finish, 190);
+  }, 170);
+}
+function notifInitSwipe(list) {
+  let s = null;
+  list.addEventListener("pointerdown", ev => {
+    if (ev.pointerType === "mouse" || !ev.isPrimary || NOTIF_SWIPE_ACTIVE) return;
+    const wrap = ev.target.closest && ev.target.closest(".notif-swipe");
+    if (!wrap) return;
+    s = { wrap, row: wrap.querySelector(".notif-row"), bg: wrap.querySelector(".notif-swipe-bg"), id: wrap.getAttribute("data-nid"),
+      x: ev.clientX, y: ev.clientY, dx: 0, t: Date.now(), drag: false, pid: ev.pointerId };
+  });
+  list.addEventListener("pointermove", ev => {
+    if (!s || ev.pointerId !== s.pid) return;
+    const dx = ev.clientX - s.x, dy = ev.clientY - s.y;
+    if (!s.drag) {
+      if (Math.abs(dy) > 8 && Math.abs(dy) >= Math.abs(dx)) { s = null; return; } // it's a scroll, not a swipe
+      if (Math.abs(dx) < 10) return;
+      s.drag = true; NOTIF_SWIPE_ACTIVE = true; s.wrap.classList.add("dragging");
+      try { list.setPointerCapture(ev.pointerId); } catch (e) {}
+    }
+    s.dx = dx;
+    notifSwipePaint(s, dx);
+  });
+  const release = (ev, cancelled) => {
+    if (!s || ev.pointerId !== s.pid) return;
+    const cur = s; s = null;
+    if (!cur.drag) return;
+    NOTIF_SWIPE_CLICK_BLOCK = Date.now();
+    cur.wrap.classList.remove("dragging");
+    const dist = Math.abs(cur.dx), speed = dist / Math.max(1, Date.now() - cur.t);
+    if (!cancelled && (dist > cur.wrap.offsetWidth * 0.4 || (dist > 60 && speed > 0.5))) return notifSwipeOut(cur);
+    notifSwipePaint(cur, 0); // spring back
+    setTimeout(notifSwipeEnd, 200);
+  };
+  list.addEventListener("pointerup", ev => release(ev, false));
+  list.addEventListener("pointercancel", ev => release(ev, true));
+  // The tap that ends a drag must not open the notification underneath.
+  list.addEventListener("click", ev => {
+    if (Date.now() - NOTIF_SWIPE_CLICK_BLOCK < 400) { ev.preventDefault(); ev.stopPropagation(); }
+  }, true);
+}
+
 function buildNotifications(me, cls, opts) {
   let items = [].concat(
     notifLoanItems(me),
@@ -1418,6 +1489,8 @@ function notifUpdateBadge() {
 function notifRenderList() {
   const list = document.getElementById("notifList");
   if (!list) return;
+  if (NOTIF_SWIPE_ACTIVE) { NOTIF_SWIPE_PENDING = true; return; } // a swipe is mid-gesture: redraw when it ends
+  if (!list._t29Swipe) { list._t29Swipe = true; notifInitSwipe(list); }
   const lastRead = notifGetLastRead(NOTIF_USER);
   if (!NOTIF_ITEMS.length) {
     if (NOTIF_IS_TEACHER) {
@@ -1439,7 +1512,7 @@ function notifRenderList() {
     const clickable = !!(n.href || n.onClick);
     const tag = clickable ? "a" : "div";
     const href = n.href ? ` href="${escapeHtml(n.href)}"` : (n.onClick ? ` href="#" onclick="notifClose();${n.onClick};return false;"` : "");
-    return `<${tag}${href} class="notif-row${unread ? " unread" : ""}${n.action ? " action" : ""}${n.urgent ? " urgent" : ""}">
+    const rowHtml = `<${tag}${href} class="notif-row${unread ? " unread" : ""}${n.action ? " action" : ""}${n.urgent ? " urgent" : ""}">
       <span class="notif-ic ${escapeHtml(n.tone)}">${notifIconFor(n.icon, 15)}</span>
       <span class="notif-body">
         <span class="notif-title">${escapeHtml(n.title)}</span>
@@ -1448,6 +1521,8 @@ function notifRenderList() {
       </span>
       ${!NOTIF_IS_TEACHER && !/^lock-/.test(n.id) ? `<button type="button" class="notif-dismiss" data-nid="${escapeHtml(n.id)}" aria-label="Dismiss: ${escapeHtml(n.title)}" title="Dismiss" onclick="notifDismissFromBell(event,this)">&times;</button>` : ""}
     </${tag}>`;
+    // Everything except the password-lock notice can be swiped away (touch screens; see notifInitSwipe).
+    return /^lock-/.test(n.id) ? rowHtml : `<div class="notif-swipe" data-nid="${escapeHtml(n.id)}"><span class="notif-swipe-bg" aria-hidden="true">${notifIconFor("trash", 16)}<span>Delete</span></span>${rowHtml}</div>`;
   }).join("");
 
   const moreRow = remaining > 0
@@ -1484,7 +1559,8 @@ async function notifRefreshTeacher(username, classCode) {
   const localRead = notifGetLocalRead(username);
   if (localRead > NOTIF_REMOTE_READ) notifPushRemoteRead(username, localRead);
   if (NOTIF_INBOX === null) return; // the listener's first snapshot hasn't arrived yet
-  NOTIF_ITEMS = (await notifTeacherQuizItems(classCode)).concat(notifTeacherInboxItems(NOTIF_INBOX));
+  NOTIF_ITEMS = (await notifTeacherQuizItems(classCode)).concat(notifTeacherInboxItems(NOTIF_INBOX))
+    .filter(n => !notifTodoIsDismissed(username, n.id));
   NOTIF_BUILT_AT = trustedNow().getTime();
   notifPaint();
   notifDeviceAlertNew();
