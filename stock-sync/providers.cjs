@@ -6,7 +6,9 @@ async function request(url, options = {}) {
     const res = await fetch(url, { ...options, signal: AbortSignal.timeout(25000) });
     if (res.ok) return res;
     if (attempt === 2 || (res.status !== 429 && res.status < 500)) {
-      throw new Error(new URL(url).hostname + " returned " + res.status);
+      const error = new Error(new URL(url).hostname + " returned " + res.status);
+      error.status = res.status;
+      throw error;
     }
     const wait = Number(res.headers.get("retry-after")) || 5;
     await delay(Math.min(60, Math.max(2, wait)) * 1000);
