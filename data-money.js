@@ -1991,7 +1991,7 @@ function _autoTxnId(a, todayKey, suffix) {
 // capped) — same shape logTxn() produces, but done inside the caller's
 // own transaction.
 const budgetLedgerTypes = new Set((
-  "wage life-allowance mortgage property-rent property-rent-receive property-rent-pay transport-expense " +
+  "wage life-allowance mortgage home-contribution property-rent property-rent-receive property-rent-pay transport-expense " +
   "card-purchase automation card-interest card-fee loan-repayment card-payment term-deposit-early term-deposit-mature " +
   "stock-sell stock-close kiwisaver-out kiwisaver-refund account-close interest stock-dividend insurance-claim " +
   "side-hustle truck-drive bonus quiz-reward cash-interest welcome store-sell vehicle-sell p2p-sell property-sell " +
@@ -2975,7 +2975,8 @@ const REPORT_SPENT_TYPES = {
   // as the one-off purchases above, since from the student's point of
   // view it's all money going out on getting around.
   "transport-expense": "Transport",
-  "property-buy": "Housing", "mortgage": "Housing", "mortgage-extra": "Housing", "property-rent-pay": "Housing", "insurance-buy": "Insurance",
+  "property-buy": "Housing", "mortgage": "Housing", "mortgage-extra": "Housing", "property-rent-pay": "Housing",
+  "home-contribution": "Housing", "insurance-buy": "Insurance",
   "insurance-signup-fee": "Insurance", "loan-repayment": "Loan repayments",
   "loan-interest": "Loan interest", fine: "Fines",
   // Card spending counts when it is spent (not when the bill is paid), so
@@ -4186,6 +4187,15 @@ function budgetWeekItems(cls, user, username, records) {
   });
 
   /* ---- Bills ---- */
+  const contribution = homeContributionOf(cls, username);
+  const friday = dayOf("Fri");
+  const housingStart = Math.max(Number(user.joinedAt) || 0, Number(cls.createdAt) || 0);
+  if (contribution > 0 && (!housingStart || nzDateKey(new Date(housingStart)) <= friday)) {
+    const paid = user.homeContributionLastPaid === friday;
+    items.push({ key: "home-contribution", dir: "out", icon: "house", label: "Living at home contribution",
+      amount: contribution, dayKey: friday, status: !paid && friday < todayKey ? "overdue" : budgetStatus(friday, todayKey, paid),
+      where: "Property", note: paid ? "Paid" : "Charged automatically from Friday through Sunday when you visit and have enough cash" });
+  }
   (cls.properties || []).forEach(p => {
     if (p.owner !== username || !p.mortgage || !(p.mortgage.weeksLeft > 0)) return;
     const forced = cls.mortgageForceDueWeek === weekKey;
@@ -4347,6 +4357,7 @@ function budgetReconcileItems(cls, user, username, items, startKey, records = bu
     : i.key.startsWith("allowance-daily") ? "daily" : i.key.startsWith("mortgage-") ? "mortgage"
     : i.key.startsWith("rent-in-") ? "rent-in" : i.key.startsWith("sublet-in-") ? "sublet-in"
     : i.key.startsWith("rent-") ? "rent-out" : i.key === "transport" ? "transport"
+    : i.key === "home-contribution" ? "home-contribution"
     : i.key.startsWith("auto-in-") ? "auto-in" : i.key.startsWith("auto-") ? "auto-out" : "";
   const groups = new Map();
   records.forEach(t => {
@@ -4358,6 +4369,7 @@ function budgetReconcileItems(cls, user, username, items, startKey, records = bu
       case "property-rent": group = "rent-in"; break;
       case "property-rent-receive": group = "sublet-in"; break;
       case "property-rent-pay": group = "rent-out"; break;
+      case "home-contribution": group = "home-contribution"; break;
       case "transport-expense": group = "transport"; break;
       case "card-purchase": if (t.scheduled || /^Weekly transport expenses/.test(t.note || "")) group = "transport"; break;
       case "automation": group = t.to === username ? "auto-in" : "auto-out"; break;
@@ -4380,7 +4392,7 @@ function budgetReconcileItems(cls, user, username, items, startKey, records = bu
       } else if (group === "mortgage" || group.includes("rent")) {
         const name = (t.note || "").split(": ").slice(1).join(": ").replace(/\. Paid off!$/, "").replace(/ \((school rental|credit card)\)$/, "");
         match = candidates.find(i => (i.label.split(": ").slice(1).join(": ") || i.label.replace("Rent from ", "")) === name);
-      } else if (group === "transport") {
+      } else if (group === "transport" || group === "home-contribution") {
         match = candidates[0]; // one charge per week, even when split between cash and card
       } else {
         match = candidates.find(i => i.dayKey === dayKey);
@@ -4400,7 +4412,7 @@ function budgetReconcileItems(cls, user, username, items, startKey, records = bu
   // The payment stamp also gets set when a teacher waives a bill. Without a
   // matching payment record, today's price is no evidence that cash moved.
   for (const item of items) {
-    if (item.status !== "done" || !["mortgage", "transport", "rent-out", "sublet-in"].includes(groupOf(item))) continue;
+    if (item.status !== "done" || !["mortgage", "transport", "rent-out", "sublet-in", "home-contribution"].includes(groupOf(item))) continue;
     item.status = "settled";
     item.amount = 0;
     item.note = "This week is settled. No payment amount appears in the available activity history.";
@@ -5120,7 +5132,7 @@ const TXN_MONEY_IN = new Set([
   "kiwisaver-out", "kiwisaver-refund"
 ]);
 const TXN_MONEY_OUT = new Set([
-  "fine", "insurance-buy", "store-buy", "mortgage", "mortgage-extra", "property-buy", "property-rent-pay", "vehicle-buy", "transport-expense",
+  "fine", "insurance-buy", "store-buy", "mortgage", "mortgage-extra", "property-buy", "property-rent-pay", "home-contribution", "vehicle-buy", "transport-expense",
   "term-deposit-open", "insurance-premium", "insurance-signup-fee", "savings-deposit", "loan-repayment", "loan-interest",
   "p2p-buy", "truck-licence-buy", "gambling-buyin", "stock-buy", "kiwisaver-in", "card-payment", "account-fee"
 ]);

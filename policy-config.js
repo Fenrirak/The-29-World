@@ -41,16 +41,16 @@
   "use strict";
 
   var POLICY = {
-    version: "1.9",
+    version: "1.10",
     agreementVersion: "1.8", // Version of the latest policy or terms change that requires agreement.
-    updated: "2026-11-29",
-    updatedLabel: "29 November 2026",
-    nextReviewBy: "2027-11-29",
+    updated: "2026-11-30",
+    updatedLabel: "30 November 2026",
+    nextReviewBy: "2027-11-30",
     // Plain-language summary shown in the IMPORTANT popup. Replace when agreementVersion changes.
     changes: [
       "Teachers and co-teachers use their username and password, or their sign-in email and password if they previously set up email sign-in.",
       "Optional recovery emails are used for password recovery.",
-      "Version 1.9 corrects the version and dates in Section 11 of the Privacy Policy."
+      "Version 1.10 improves the pages’ display and print colours."
     ]
   };
 

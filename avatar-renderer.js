@@ -1578,15 +1578,16 @@
     // clamped to 0.5 to 1.5 viewBox units), which removes the outermost anti-aliased fringe where stray dark pixels used to show.
     // The glow frame is cut with a mask, not a clip-path: a clip-path is anti-aliased per layer, so the edge pixels leak a little of
     // every layer underneath (the dark scene, clothes). A mask cuts the finished picture once, so the rim stays clean gold.
+    const glowColor = "#ffd23f";
     const glowEdge = look.fx === "glow" ? 50 - Math.min(1.5, Math.max(.5, 2 * 100 / size)) : 50;
     if (look.fx === "glow") {
       const ri = ctx.id("rm"), o = d => n2((glowEdge - d) / 50);
-      ctx.defs += `<radialGradient id="${ri}" cx="50" cy="50" r="50" gradientUnits="userSpaceOnUse"><stop offset="${o(3.5)}" stop-color="#ffd23f" stop-opacity="0"/><stop offset="${o(1.5)}" stop-color="#ffd23f" stop-opacity=".9"/><stop offset="${o(.75)}" stop-color="#ffd23f" stop-opacity="1"/></radialGradient>`;
+      ctx.defs += `<radialGradient id="${ri}" cx="50" cy="50" r="50" gradientUnits="userSpaceOnUse"><stop offset="${o(3.5)}" stop-color="${glowColor}" stop-opacity="0"/><stop offset="${o(1.5)}" stop-color="${glowColor}" stop-opacity=".9"/><stop offset="${o(.75)}" stop-color="${glowColor}" stop-opacity="1"/></radialGradient>`;
       s += `<rect x="-20" y="-20" width="140" height="140" fill="url(#${ri})"/>`;
     }
 
     const cid = ctx.id("cp");
-    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="${size}" height="${size}"${glowEdge < 50 ? ' style="border-radius:50%;background:#ffd23f"' : ""} role="img" aria-label="${opts.label ? String(opts.label).replace(/[<>&"]/g, "") : "Avatar"}"><defs>${look.fx === "glow" ? `<mask id="${cid}" maskUnits="userSpaceOnUse" x="0" y="0" width="100" height="100"><circle cx="50" cy="50" r="${n2(glowEdge)}" fill="#fff"/></mask>` : `<clipPath id="${cid}"><circle cx="50" cy="50" r="50"/></clipPath>`}${ctx.defs}${E.css()}${ctx.css ? `<style>${ctx.css}@media (prefers-reduced-motion:reduce){.t29sw{animation:none!important}}</style>` : ""}</defs><g ${look.fx === "glow" ? "mask" : "clip-path"}="url(#${cid})">${s}</g></svg>`;
+    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="${size}" height="${size}"${glowEdge < 50 ? ` style="border-radius:50%;background:${glowColor}"` : ""} role="img" aria-label="${opts.label ? String(opts.label).replace(/[<>&"]/g, "") : "Avatar"}"><defs>${look.fx === "glow" ? `<mask id="${cid}" maskUnits="userSpaceOnUse" x="0" y="0" width="100" height="100"><circle cx="50" cy="50" r="${n2(glowEdge)}" fill="#fff"/></mask>` : `<clipPath id="${cid}"><circle cx="50" cy="50" r="50"/></clipPath>`}${ctx.defs}${E.css()}${ctx.css ? `<style>${ctx.css}@media (prefers-reduced-motion:reduce){.t29sw{animation:none!important}}</style>` : ""}</defs><g ${look.fx === "glow" ? "mask" : "clip-path"}="url(#${cid})">${s}</g></svg>`;
   }
 
   G.T29AvatarCore = { CATS, DEFAULT_LOOK, NONE_IDS, RARITY, HAIRC, TOPC, SKINS, cleanLook, renderSvg };

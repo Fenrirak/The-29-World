@@ -77,25 +77,31 @@ async function openRealPicker(refreshAfterChange = false) {
   updateRealSelection();
   const results = await Promise.allSettled(REAL_STOCKS.map(s => fdb.collection("marketQuotes").doc(s.symbol).get()));
   if (request !== realRequest || !dialog.open) return;
+  let saved = 0;
   for (const [i, spec] of REAL_STOCKS.entries()) {
     const result = results[i];
     const q = result.status === "fulfilled" && listingQuote(spec.symbol, result.value.data());
     const note = realEl("realQuote-" + spec.symbol);
     delete note.dataset.listed;
     if (validRealQuote(q) && q.symbol === spec.symbol) {
+      const isSaved = q === startingQuotes.get(spec.symbol);
+      if (isSaved) saved++;
       realQuotes.set(spec.symbol, q);
       if (checked.has(spec.symbol)) note.closest("label").querySelector("input").checked = true;
       note.textContent = quotePrice(q.price) + " " + spec.currency + " · " + closeLabel(q.date) + " " + realDate(q.date)
         + " · " + (q.reportedUnits ?? q.totalShares).toLocaleString("en-NZ", {maximumFractionDigits: 6})
         + (spec.kind === "etf" ? " units" : " shares") + " as of " + realDate(q.sharesDate)
-        + (q === startingQuotes.get(spec.symbol) ? " · Saved quote from " + q.source : "");
+        + (isSaved ? " · Saved quote from " + q.source : "");
     } else {
       note.textContent = result.status === "rejected" ? "Quote could not be loaded." : "Waiting for a verified price and share or unit count.";
     }
   }
   const denied = results.some(r => r.status === "rejected" && r.reason?.code === "permission-denied");
+  const failed = results.some(r => r.status === "rejected");
   realEl("realDialogMsg").textContent = denied
     ? "Quote access was denied. Check that the latest Firestore rules are deployed."
+    : failed ? "Some closing prices could not be checked. Reopen this picker to try again."
+    : saved ? `Using saved closing prices for ${saved} of ${REAL_STOCKS.length} listings. Check the dates before adding them.`
     : realQuotes.size ? "" : "No verified closing prices are available yet. Check the stock refresh workflow.";
   updateRealSelection();
 }
@@ -410,7 +416,7 @@ function sparkline(history, splits) {
   const segments = pts.slice(1).map((p, i) => {
     const prev = pts[i];
     const up = p.y <= prev.y; // y is inverted (smaller y = higher price)
-    return `<line x1="${prev.x.toFixed(1)}" y1="${prev.y.toFixed(1)}" x2="${p.x.toFixed(1)}" y2="${p.y.toFixed(1)}" stroke="${up ? '#3fbf8f' : '#e8735f'}" stroke-width="2.5" stroke-linecap="round"/>`;
+    return `<line x1="${prev.x.toFixed(1)}" y1="${prev.y.toFixed(1)}" x2="${p.x.toFixed(1)}" y2="${p.y.toFixed(1)}" stroke="${up ? 'var(--pastel-mint-text)' : 'var(--pastel-coral-text)'}" stroke-width="2.5" stroke-linecap="round"/>`;
   }).join("");
   const marks = window.T29Split ? T29Split.marksSvg(history.length, splits, w, h) : "";
   const point = pts.length === 1 ? `<circle cx="${pts[0].x}" cy="${pts[0].y}" r="3" fill="currentColor"/>` : "";

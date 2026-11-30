@@ -62,20 +62,21 @@ function ccInjectThemeCss() {
   st.textContent = `
 .cc-themes{display:grid;grid-template-columns:repeat(auto-fill,minmax(132px,1fr));gap:12px;margin-top:6px}
 .cc-theme{appearance:none;background:none;border:0;padding:0;cursor:pointer;text-align:left;font:inherit;color:inherit}
-.cc-mini{position:relative;height:82px;border-radius:10px;padding:8px 9px;color:#fff;display:flex;flex-direction:column;justify-content:space-between;
+.cc-mini{position:relative;height:82px;border-radius:10px;padding:8px 9px;color:var(--on-fill);display:flex;flex-direction:column;justify-content:space-between;
   box-shadow:var(--shadow-btn);outline:3px solid transparent;outline-offset:2px;transition:transform .12s,outline-color .12s}
 .cc-theme:hover .cc-mini,.cc-theme:focus-visible .cc-mini{transform:translateY(-2px)}
-.cc-theme.on .cc-mini{outline-color:#f0b429}
+.cc-theme.on .cc-mini{outline-color:var(--gold)}
 .cc-mini-top{display:flex;justify-content:space-between;font-size:7px;letter-spacing:.14em;font-weight:800;opacity:.92}
-.cc-mini-chip{width:19px;height:14px;border-radius:3px;background:linear-gradient(135deg,#f3dc95,#c9a24a)}
+:root{--cc-chip-face:linear-gradient(135deg,#f3dc95,#c9a24a);--cc-theme-rainbow:linear-gradient(135deg,#4a7ae0,#9a86e6 25%,#e0586a 50%,#f2a65a 75%,#4fb8b0);}
+.cc-mini-chip{width:19px;height:14px;border-radius:3px;background:var(--cc-chip-face)}
 .cc-mini-bot{display:flex;justify-content:space-between;align-items:flex-end;gap:6px;font-size:8px;font-weight:800;text-transform:uppercase;line-height:1.1}
 .cc-mini-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .cc-mini-limit{white-space:nowrap}
-.cc-mini-tick{position:absolute;top:-7px;right:-7px;width:20px;height:20px;border-radius:50%;background:#f0b429;color:#1f2b44;
+.cc-mini-tick{position:absolute;top:-7px;right:-7px;width:20px;height:20px;border-radius:50%;background:var(--gold);color:var(--on-bright-gold);
   display:none;align-items:center;justify-content:center;box-shadow:var(--shadow-btn)}
 .cc-theme.on .cc-mini-tick{display:flex}
 .cc-theme-label{display:block;font-size:12px;font-weight:700;margin-top:7px}
-.cc-theme.random .cc-mini{background:repeating-linear-gradient(115deg,rgba(255,255,255,.07) 0,rgba(255,255,255,.07) 6px,rgba(255,255,255,0) 6px,rgba(255,255,255,0) 14px),linear-gradient(135deg,#4a7ae0,#9a86e6 25%,#e0586a 50%,#f2a65a 75%,#4fb8b0)}
+.cc-theme.random .cc-mini{background:repeating-linear-gradient(115deg,rgba(255,255,255,.07) 0,rgba(255,255,255,.07) 6px,rgba(255,255,255,0) 6px,rgba(255,255,255,0) 14px),var(--cc-theme-rainbow)}
 `;
   document.head.appendChild(st);
 }
@@ -166,7 +167,7 @@ function ccInjectLifetimeCss() {
 .cc-ltb ul:last-child{text-align:right}
 .cc-ltb li{padding:1px 0}
 .cc-ltb b{font-weight:800}
-.cc-ltb b.good{color:#177a5c}.cc-ltb b.bad{color:#b0402a}
+.cc-ltb b.good{color:var(--pastel-mint-text)}.cc-ltb b.bad{color:var(--pastel-coral-text)}
 .cc-ltb .none{opacity:.65}`;
   document.head.appendChild(st);
 }
@@ -518,7 +519,8 @@ function ccInjectCreditCss() {
 .cs-main{display:flex;flex-direction:column;align-items:center;text-align:center;gap:8px;justify-content:center}
 .cs-num{font-size:3.4rem;font-weight:900;line-height:1;color:var(--ink)}
 .cs-scale{width:100%;margin-top:10px;padding:0 10px;box-sizing:border-box}
-.cs-track{position:relative;height:12px;border-radius:99px;background:linear-gradient(90deg,#d9654b 0%,#e5873f 28%,#dede3c 58%,#4fb58a 84%,#2f9a72 100%)}
+:root{--cc-score-scale:linear-gradient(90deg,#d9654b 0%,#e5873f 28%,#dede3c 58%,#4fb58a 84%,#2f9a72 100%);}
+.cs-track{position:relative;height:12px;border-radius:99px;background:var(--cc-score-scale)}
 .cs-pin{position:absolute;top:50%;width:20px;height:20px;border-radius:50%;background:var(--card);border:4px solid var(--ink);transform:translate(-50%,-50%);box-shadow:0 1px 4px rgba(0,0,0,.35)}
 .cs-ends{display:flex;justify-content:space-between;font-size:var(--fs-sm);color:var(--muted);margin-top:8px;font-weight:700}
 .cs-sub{margin:4px 0 0;font-size:var(--fs-sm);color:var(--muted);line-height:1.4}
@@ -548,13 +550,16 @@ function ccInjectCreditCss() {
   document.head.appendChild(st);
 }
 
-function renderCreditScore(me, cls) {
+function renderCreditScore(me, cls, students) {
   const el = document.getElementById("creditScoreCard");
   if (!el) return;
   const tile = document.getElementById("creditStat");
-  el.classList.toggle("hidden", !!IS_TEACHER);
+  el.classList.remove("hidden");
   tile.classList.toggle("hidden", !!IS_TEACHER);
-  if (IS_TEACHER) return;
+  if (IS_TEACHER) {
+    ccRenderTeacherScores(el, cls, students);
+    return;
+  }
   ccInjectCreditCss();
   const r = creditScoreOf(cls, me), st = cardSettings(cls);
   tile.dataset.tone = r.band.tone;
@@ -655,6 +660,22 @@ async function changeArrangedOverdraft(button, limit) {
 
 
 /* ================= Teacher ================= */
+function ccRenderTeacherScores(el, cls, students) {
+  const rows = students.filter(s => s && s.role !== "teacher")
+    .map(s => ({ s, r: creditScoreOf(cls, s) }))
+    .sort((a, b) => a.r.score - b.r.score);
+  const heading = `<h2>Credit scores</h2>`;
+  if (!rows.length) {
+    el.innerHTML = `${heading}<p class="muted-small">No students have joined this class yet.</p>`;
+    return;
+  }
+  const avg = creditClassAverage(cls, students);
+  el.innerHTML = `${heading}
+    <p class="muted-small">Class average ${avg.avg} (${ccEsc(avg.band.label)}). Lowest first.</p>
+    <div class="table-scroll cc-tablewrap"><table class="stack-table"><thead><tr><th>Student</th><th>Score</th><th>Overdrawn now</th><th>Late payments</th></tr></thead><tbody>${rows.map(({ s, r }) =>
+      `<tr><td>${ccEsc(s.name)}</td><td><span class="badge ${r.band.tone}">${r.score} · ${ccEsc(r.band.label)}</span></td><td>${r.stats.oweNow > 0.004 ? `<span class="badge coral">${fmtMoney(r.stats.oweNow)}</span>` : "No"}</td><td>${r.stats.late || "None"}</td></tr>`).join("")}</tbody></table></div>`;
+}
+
 function ccRenderTeacher(cls, students) {
   ccInjectCreditCss();
   const el = document.getElementById("cardTeacherCard");
@@ -692,7 +713,7 @@ function ccRenderTeacher(cls, students) {
           <button class="btn small coral" onclick="ccDecline('${escapeJsAttr(s.username)}', '${escapeJsAttr(c.planId)}')">Decline</button></td></tr>`;
     }).join("")}</tbody></table></div>` : "";
 
-  const cardRows = active.length ? `<h3 class="cc-sub">${icon("users", 16)} Cards in use (${active.length})</h3>
+  const cardRows = active.length ? `<h3 class="cc-sub">Cards in use (${active.length})</h3>
     <div class="table-scroll cc-tablewrap"><table class="stack-table"><thead><tr><th>Student</th><th>Card</th><th>Owing</th><th>Unpaid statement</th><th>Due</th><th>Status</th></tr></thead><tbody>${active.map(({ s, c }) => {
       const p = cardPlanById(cls, c.planId), rem = cardStmtRemaining(c);
       let status = `<span class="badge mint">Clear</span>`, due = "—";
@@ -704,14 +725,6 @@ function ccRenderTeacher(cls, students) {
     }).join("")}</tbody></table></div>` : "";
 
   const decNum = (id, val) => `<input id="${id}" type="number" min="0" step="0.01" value="${val}" onchange="ccSaveSettings()">`;
-  const scoreRows = (() => {
-    const rows = students.filter(s => s && s.role !== "teacher").map(s => ({ s, r: creditScoreOf(cls, s) })).sort((a, b) => a.r.score - b.r.score);
-    if (!rows.length) return "";
-    const avg = creditClassAverage(cls, students);
-    return `<h3 class="cc-sub">Credit scores <span class="muted-small">Class average ${avg.avg} (${ccEsc(avg.band.label)}). Lowest first.</span></h3>
-    <div class="table-scroll cc-tablewrap"><table class="stack-table"><thead><tr><th>Student</th><th>Score</th><th>Overdrawn now</th><th>Late payments</th></tr></thead><tbody>${rows.map(({ s, r }) =>
-      `<tr><td>${ccEsc(s.name)}</td><td><span class="badge ${r.band.tone}">${r.score} · ${ccEsc(r.band.label)}</span></td><td>${r.stats.oweNow > 0.004 ? `<span class="badge coral">${fmtMoney(r.stats.oweNow)}</span>` : "No"}</td><td>${r.stats.late || "None"}</td></tr>`).join("")}</tbody></table></div>`;
-  })();
   const overdueN = active.filter(({ c }) => c.stmt && cardStmtRemaining(c) > 0.004 && daysBetweenKeys(today, c.stmt.dueKey) < 0).length;
   const penNum = (id, val, ph) => `<input id="${id}" type="number" min="0" step="1" value="${val}" ${ph ? `placeholder="${ph}"` : ""} onchange="ccSaveSettings()">`;
 
@@ -772,7 +785,7 @@ function ccRenderTeacher(cls, students) {
     ${archived.length ? `<p class="muted-small cc-archived">Retired: ${archived.map(p => `${ccEsc(p.name)} <a href="#" onclick="ccRestorePlan('${ccEsc(p.id)}');return false;">restore</a>`).join(" · ")}</p>` : ""}
     <div class="cc-form-wrap"><button class="btn gold small" onclick="ccEditPlan('')" id="ccNewBtn">+ Add a plan</button>
       <form class="cc-form hidden" id="ccPlanForm" onsubmit="return ccSavePlan(event)"></form></div>
-    ${pendRows}${cardRows}${scoreRows}`;
+    ${pendRows}${cardRows}`;
 }
 
 function ccRewardEditHtml(p) {

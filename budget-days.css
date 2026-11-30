@@ -1,4 +1,23 @@
 /* Day planner: a quiet header in reading mode, paper cards on tinted day trays in edit mode. */
+:root{
+
+  --bd-blue-15-a5:#12253b0c;
+  --bd-blue-15-a7:#12253b12;
+  --day-need:#396cbb;
+  --day-want:#9a5c0d;
+  --day-savings:#277651;
+  --day-income:#6b4da5;
+  --day-transfer:#51687e;
+}
+@media screen {
+  html.dark-mode{
+    --day-need:#98bfff;
+    --day-want:var(--pastel-gold-text);
+    --day-savings:var(--pastel-mint-text);
+    --day-income:var(--pastel-lilac-text);
+    --day-transfer:var(--day-need);
+  }
+}
 #budDaysWrap [hidden],.days-dialog [hidden]{display:none!important}
 .days-heading,.days-lane-head,.days-session,.days-dialog-actions,.days-read-note,.days-save-row,.days-scope{display:flex;align-items:center;gap:.65rem}
 .days-heading{padding:10px 16px;justify-content:space-between;flex-wrap:wrap}
@@ -35,7 +54,7 @@
 .days-plus::after{transform:rotate(90deg)}
 .days-card-wrap{position:relative;min-width:0}
 .days-card-wrap+.days-card-wrap{margin-top:7px}
-.days-card{width:100%;min-width:0;display:grid;grid-template-columns:18px minmax(0,1fr) auto;gap:8px;align-items:center;padding:10px 9px;text-align:left;position:relative;border:1px solid var(--line);border-radius:10px;background:var(--card);color:var(--ink);font:inherit;cursor:grab;user-select:none;box-shadow:0 1px 3px #12253b0c}
+.days-card{width:100%;min-width:0;display:grid;grid-template-columns:18px minmax(0,1fr) auto;gap:8px;align-items:center;padding:10px 9px;text-align:left;position:relative;border:1px solid var(--line);border-radius:10px;background:var(--card);color:var(--ink);font:inherit;cursor:grab;user-select:none;box-shadow:0 1px 3px var(--bd-blue-15-a5)}
 .days-card{min-height:62px;padding-right:32px}
 .days-minus{position:absolute;top:1px;right:1px;width:28px;height:28px;display:grid;place-items:center;padding:0;background:none;color:var(--muted);border:0;border-radius:50%;cursor:pointer}
 .days-minus::before,.days-minus::after{content:"";grid-area:1/1}
@@ -43,7 +62,7 @@
 .days-minus::after{width:8px;height:2px;border-radius:2px;background:currentColor}
 .days-minus:hover,.days-minus:focus-visible{color:var(--ink)}
 .days-minus:hover::before,.days-minus:focus-visible::before{border-color:currentColor}
-.days-card:hover{border-color:var(--sky-fill);box-shadow:0 2px 7px #12253b12}
+.days-card:hover{border-color:var(--sky-fill);box-shadow:0 2px 7px var(--bd-blue-15-a7)}
 .days-card-copy{display:grid;justify-items:start;gap:4px;min-width:0}
 .days-card strong{font-size:var(--fs-md);line-height:var(--lh-normal);overflow-wrap:anywhere}
 .days-card b{font-size:var(--fs-sm);font-variant-numeric:tabular-nums}
@@ -59,15 +78,11 @@
 .days-empty{width:100%;padding:16px 5px;border:1px dashed var(--line);border-radius:9px;background:transparent;color:var(--muted);font:inherit;font-size:var(--fs-sm);cursor:pointer}
 .days-empty:hover,.days-plus:hover,.days-close:hover{border-color:var(--sky-fill)}
 .days-removed{grid-column:1/-1;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
-[data-cat]{--accent:#396cbb}
-[data-cat=want]{--accent:#9a5c0d}
-[data-cat=savings]{--accent:#277651}
-[data-cat=income]{--accent:#6b4da5}
-[data-cat=move],[data-cat=unsave]{--accent:#51687e}
-.dark-mode [data-cat]{--accent:#98bfff}
-.dark-mode [data-cat=want]{--accent:#f6cf7e}
-.dark-mode [data-cat=savings]{--accent:#7be3b8}
-.dark-mode [data-cat=income]{--accent:#cabdf7}
+[data-cat]{--accent:var(--day-need)}
+[data-cat=want]{--accent:var(--day-want)}
+[data-cat=savings]{--accent:var(--day-savings)}
+[data-cat=income]{--accent:var(--day-income)}
+[data-cat=move],[data-cat=unsave]{--accent:var(--day-transfer)}
 .days-cat{display:inline-flex;width:fit-content;font-size:var(--fs-xs);font-weight:800;line-height:var(--lh-body);border-radius:5px;color:var(--accent);background:color-mix(in srgb,var(--accent) 10%,var(--card));padding:1px 6px}
 .days-dialog{position:fixed;inset:0;margin:auto;width:min(420px,calc(100% - 24px));max-height:calc(100dvh - 24px);overflow:auto;border:1px solid var(--line);border-radius:18px;background:var(--card);color:var(--ink);padding:22px;box-shadow:var(--shadow-xl)}
 .days-dialog::backdrop{background:rgba(15,24,44,.54)}

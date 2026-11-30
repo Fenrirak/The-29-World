@@ -277,7 +277,7 @@ function netWorthChartHTML(s, editable = false) {
     `<text x="${L - 8}" y="${(Y(v) + 4).toFixed(1)}" text-anchor="end" class="nw-axis">${nwShort(v, max - min)}</text>`).join("");
   const segs = pts.slice(1).map((p, i) => {
     const q = pts[i];
-    return `<line x1="${X(q.t).toFixed(1)}" y1="${Y(q.v).toFixed(1)}" x2="${X(p.t).toFixed(1)}" y2="${Y(p.v).toFixed(1)}" stroke="${p.v >= q.v ? "#3fbf8f" : "#e8735f"}" stroke-width="2.5" stroke-linecap="round"/>`;
+    return `<line x1="${X(q.t).toFixed(1)}" y1="${Y(q.v).toFixed(1)}" x2="${X(p.t).toFixed(1)}" y2="${Y(p.v).toFixed(1)}" stroke="${p.v >= q.v ? "var(--pastel-mint-text)" : "var(--pastel-coral-text)"}" stroke-width="2.5" stroke-linecap="round"/>`;
   }).join("");
   const dotLabel = p => {
     if (range === "all") {
@@ -288,7 +288,7 @@ function netWorthChartHTML(s, editable = false) {
   };
   const dots = pts.map(p => {
     const hollow = p.now;
-    return `<circle cx="${X(p.t).toFixed(1)}" cy="${Y(p.v).toFixed(1)}" r="${hollow ? 5 : 3.4}" fill="${hollow ? "var(--card, #fff)" : "currentColor"}" ${hollow ? 'stroke="currentColor" stroke-width="2.5"' : ""}><title>${dotLabel(p)}: ${fmtMoney(p.v)}</title></circle>`;
+    return `<circle cx="${X(p.t).toFixed(1)}" cy="${Y(p.v).toFixed(1)}" r="${hollow ? 5 : 3.4}" fill="${hollow ? "var(--card)" : "currentColor"}" ${hollow ? 'stroke="currentColor" stroke-width="2.5"' : ""}><title>${dotLabel(p)}: ${fmtMoney(p.v)}</title></circle>`;
   }).join("");
   const yearDiffers = new Date(t0).getFullYear() !== new Date(t1).getFullYear();
   const xlabels = `<text x="${L}" y="${H - 8}" text-anchor="start" class="nw-axis">${nwDay(t0, yearDiffers)}</text>` +
@@ -358,7 +358,7 @@ function rptInjectCss() {
   st.id = "rptResetCss";
   st.textContent = `.rpt-reset-cell{flex:0 0 auto;display:flex;align-items:center;gap:6px;min-width:84px;justify-content:flex-end}
 .rpt-reset-cell .btn,.rpt-sec-btn{padding:2px 9px;font-size:var(--fs-xs,12px)}
-.rpt-reset-tag{font-size:var(--fs-xs,12px);font-weight:700;color:#8a6414;white-space:nowrap}
+.rpt-reset-tag{font-size:var(--fs-xs,12px);font-weight:700;color:var(--pastel-gold-text);white-space:nowrap}
 .rpt-sec-btn{margin-left:10px;vertical-align:middle}
 .rpt-reqbox{border:1px solid rgba(128,128,128,.3);border-radius:10px;padding:10px 14px;margin:12px 0}
 .rpt-bar-label{overflow-wrap:anywhere}

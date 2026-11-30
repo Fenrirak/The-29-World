@@ -1358,7 +1358,7 @@ function renderBlackjackRound(r) {
         let html = `<div class="bj-seat-name">${icon("users", 14)} You (seat ${seat})</div>`;
         (r.hands || []).forEach((h, i) => {
           const active = r.phase === "playing" && r.activeSeat === seat && i === r.activeHandIndex;
-          html += `<div class="bj-hand-group" style="${active ? 'outline:2px dashed #ffd778;border-radius:8px;padding:4px;' : ''}">
+          html += `<div class="bj-hand-group" style="${active ? 'outline:2px dashed var(--bj-orange-74);border-radius:8px;padding:4px;' : ''}">
             <div class="bj-hand">${bjHandHtml(h.cards, 0, `human-${i}`)}</div>
             ${h.cards.length ? `<div class="bj-total">${fmtMoney(h.bet)}. Total: ${h.total}${h.doubled ? " (doubled)" : ""}</div>` : ""}
             ${h.status !== "playing" && r.results ? `<span class="bj-outcome ${bjOutcomeClass(r.results[i])}">${bjOutcomeLabel(r.results[i])}</span>` : ""}

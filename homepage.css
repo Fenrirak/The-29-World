@@ -1,4 +1,6 @@
 /* Homepage. style.css supplies the tokens, topbar, buttons, footer and dark mode. */
+:root{
+}
 :root { --gx: clamp(16px, 4vw, 32px); --hd: var(--heading-text, var(--navy-900)); }
 html { scroll-behavior: smooth; scroll-padding-top: 5rem; }
 .skip-link { position: absolute; left: 12px; top: 8px; z-index: 60; transform: translateY(-150%); padding: 8px 14px; background: var(--card); color: var(--ink); }
@@ -7,21 +9,21 @@ main.home-main { width: 100%; max-width: none; margin: 0; padding: 0; flex: 1; }
 .home-main a:focus-visible { outline: 3px solid var(--gold-dark); outline-offset: 4px; }
 .hero a:focus-visible { outline-color: var(--gold); }
 .home-nav { display: flex; gap: 4px; }
-.home-nav a { color: #fff; text-decoration: none; font-weight: 600; font-size: var(--fs-md); padding: 8px 14px; border-radius: var(--sw-m); }
+.home-nav a { color: var(--on-fill); text-decoration: none; font-weight: 600; font-size: var(--fs-md); padding: 8px 14px; border-radius: var(--sw-m); }
 .home-nav a:hover { background: rgba(255,255,255,.14); }
 
 /* Hero */
-.hero { position: relative; overflow: hidden; color: #fff; border-radius: 0 0 160px 0 / 0 0 64px 0;
+.hero { position: relative; overflow: hidden; color: var(--on-fill); border-radius: 0 0 160px 0 / 0 0 64px 0;
   background: radial-gradient(55% 75% at 90% 15%, rgba(232,184,75,.30), transparent 62%), radial-gradient(50% 70% at 0% 100%, rgba(91,141,239,.30), transparent 62%), linear-gradient(120deg, var(--navy-900), var(--navy-800) 60%, var(--navy-700)); }
 .hero-in { max-width: 1080px; margin: 0 auto; padding: clamp(36px, 7vw, 84px) var(--gx) clamp(56px, 8vw, 104px); display: grid; grid-template-columns: 1.05fr .95fr; gap: clamp(32px, 6vw, 72px); align-items: center; }
-.hero .hero-copy h1 { color: #fff; font-family: var(--font-head); font-size: clamp(2.4rem, 5.6vw, 4rem); line-height: 1.04; letter-spacing: -.025em; margin: 0 0 .45em; }
-.hero-lede { color: #fff; font-size: clamp(1.02rem, 1.6vw, 1.2rem); line-height: var(--lh-loose); max-width: 33rem; margin: 0; }
+.hero .hero-copy h1 { color: var(--on-fill); font-family: var(--font-head); font-size: clamp(2.4rem, 5.6vw, 4rem); line-height: 1.04; letter-spacing: -.025em; margin: 0 0 .45em; }
+.hero-lede { color: var(--on-fill); font-size: clamp(1.02rem, 1.6vw, 1.2rem); line-height: var(--lh-loose); max-width: 33rem; margin: 0; }
 .hero-cta { display: flex; flex-wrap: wrap; gap: 22px 28px; margin-top: 32px; }
 .hero-cta div { display: flex; flex-direction: column; gap: 10px; max-width: 15.5rem; }
 .hero-cta .btn { margin: 0; }
-.hero-cta small { color: #fff; font-size: var(--fs-md); line-height: var(--lh-body); }
-.btn.on-dark { background: rgba(255,255,255,.12); color: #fff; border: 1.5px solid rgba(255,255,255,.42); }
-.btn.on-dark:hover { background: #fff; color: var(--navy-900); }
+.hero-cta small { color: var(--on-fill); font-size: var(--fs-md); line-height: var(--lh-body); }
+.btn.on-dark { background: rgba(255,255,255,.12); color: var(--on-fill); border: 1.5px solid rgba(255,255,255,.42); }
+.btn.on-dark:hover { background: var(--white); color: var(--navy-900); }
 
 /* Payday slip: the one memorable element */
 .slip-wrap { justify-self: center; width: 100%; max-width: 430px; transform: rotate(1.6deg); filter: drop-shadow(0 24px 34px rgba(0,0,0,.4)); }
@@ -147,14 +149,14 @@ html.dark-mode .ledger .out dd { color: var(--coral); }
 .about p { margin: 14px 0 0; max-width: 46ch; color: var(--muted); font-size: var(--fs-base); line-height: var(--lh-loose); }
 .about .about-tag { margin-top: 6px; font-size: var(--fs-lg); }
 .about .about-links { margin: 0; }
-.contact { display: grid; grid-template-columns: 1.15fr .85fr; gap: clamp(24px, 5vw, 56px); align-items: center; color: #fff; padding: clamp(28px, 5vw, 56px); border-radius: var(--sw-l); box-shadow: var(--shadow-lg);
+.contact { display: grid; grid-template-columns: 1.15fr .85fr; gap: clamp(24px, 5vw, 56px); align-items: center; color: var(--on-fill); padding: clamp(28px, 5vw, 56px); border-radius: var(--sw-l); box-shadow: var(--shadow-lg);
   background: radial-gradient(50% 90% at 100% 0%, rgba(232,184,75,.28), transparent 65%), linear-gradient(120deg, var(--navy-900), var(--navy-800) 60%, var(--navy-700)); }
 .wrap .contact h2 { color: inherit; max-width: 20ch; }
 .contact p { margin: 0; color: inherit; line-height: var(--lh-loose); }
 .contact .contact-addr { margin-top: 14px; font-weight: 700; overflow-wrap: anywhere; }
 .contact-actions { display: flex; flex-direction: column; gap: 10px; }
 .contact-actions .btn { margin: 0; }
-.contact-actions .btn.on-dark { color: #fff; }
+.contact-actions .btn.on-dark { color: var(--on-fill); }
 .contact-actions .btn.on-dark:hover { color: var(--navy-900); }
 .contact-actions .contact-msg { min-height: 1.4em; font-size: var(--fs-md); text-align: center; }
 .contact-actions small { font-size: var(--fs-sm); line-height: var(--lh-body); text-align: center; }

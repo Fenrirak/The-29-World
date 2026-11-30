@@ -1314,7 +1314,7 @@ async function requireLogin(opts) {
     const key = moduleKeyOfPage() || page;
     const extraGuides = { teacher: "Dashboard", "teacher-home": "My Classes", quizzes: "Quizzes", reports: "Reports", worksheets: "Worksheets" };
     const label = key === "budget" ? "Budgeting" : T29_MODULES[key] || extraGuides[key];
-    if (label) import(new URL("teacher-guide.js?v=bd641040", document.baseURI)).then(({ mountTeacherGuide }) => mountTeacherGuide(key, label))
+    if (label) import(new URL("teacher-guide.js?v=eb5a3723", document.baseURI)).then(({ mountTeacherGuide }) => mountTeacherGuide(key, label))
       .catch(error => console.warn("Could not load the teacher guide.", error));
   }
   return u;
@@ -1808,6 +1808,9 @@ function _classDataFromTemplate(code, className, teacherUsername, template, opts
   cls.propertyBreakFee = Math.max(0, Number(template.propertyBreakFee) || 0);
   cls.movingCost = Math.max(0, Number(template.movingCost) || 0);
   cls.propertyRentals = _cloneDoc(template.propertyRentals || {});
+  if (template.homeContribution > 0) cls.homeContribution = template.homeContribution;
+  if (template.baseTemplate) cls.baseTemplate = template.baseTemplate;
+  if (template.baseTemplateTerms) cls.baseTemplateTerms = template.baseTemplateTerms;
   cls.storeSortMode = template.storeSortMode || "manual";
   // Credit card / bank account plans + settings and the avatar shop setup are
   // teacher configuration too, so they travel with the template (only when set).
@@ -5560,7 +5563,7 @@ function t29SvBusy(text) {
   if (!document.body || document.getElementById("t29SvBusy")) return;
   const d = document.createElement("div");
   d.id = "t29SvBusy";
-  d.style.cssText = "position:fixed;inset:0;z-index:2147483000;display:flex;align-items:center;justify-content:center;background:rgba(15,23,42,.55);color:#fff;font:600 16px/1.4 system-ui,sans-serif;";
+  d.style.cssText = "position:fixed;inset:0;z-index:2147483000;display:flex;align-items:center;justify-content:center;background:var(--modal-scrim);color:var(--on-fill);font:600 16px/1.4 system-ui,sans-serif;";
   d.textContent = text;
   document.body.appendChild(d);
 }
@@ -5573,13 +5576,13 @@ function t29SvMountPill() {
     css.textContent = `
 #t29SvPill{position:fixed;left:50%;bottom:calc(14px + env(safe-area-inset-bottom,0px));transform:translateX(-50%);z-index:9500;
   display:flex;align-items:center;gap:12px;max-width:calc(100vw - 24px);padding:8px 8px 8px 16px;border-radius:var(--sw-l,23px 3px 23px 3px / 18px 3px 18px 3px);
-  background:#1e293b;color:#fff;box-shadow:0 6px 24px rgba(15,23,42,.35);font:600 14px/1.25 system-ui,-apple-system,"Segoe UI",sans-serif;}
-#t29SvPill .t29sv-dot{width:9px;height:9px;border-radius:50%;background:#fbbf24;flex:none;}
+  background:var(--navy-900);color:var(--on-fill);box-shadow:var(--shadow-pop);font:600 14px/1.25 system-ui,-apple-system,"Segoe UI",sans-serif;}
+#t29SvPill .t29sv-dot{width:9px;height:9px;border-radius:50%;background:var(--gold);flex:none;}
 #t29SvPill .t29sv-text{display:flex;flex-direction:column;min-width:0;}
 #t29SvPill .t29sv-text small{font-weight:500;font-size:12px;opacity:.78;}
-#t29SvPill .t29sv-exit{flex:none;border:0;border-radius:var(--sw-m,17px 2px 17px 2px / 13px 2px 13px 2px);padding:8px 16px;background:#fbbf24;color:#1e293b;font:600 14px/1 inherit;font-family:inherit;cursor:pointer;}
-#t29SvPill .t29sv-exit:hover{background:#fcd34d;}
-#t29SvPill .t29sv-exit:focus-visible{outline:3px solid #fff;outline-offset:2px;}
+#t29SvPill .t29sv-exit{flex:none;border:0;border-radius:var(--sw-m,17px 2px 17px 2px / 13px 2px 13px 2px);padding:8px 16px;background:var(--gold);color:var(--on-bright-gold);font:600 14px/1 inherit;font-family:inherit;cursor:pointer;}
+#t29SvPill .t29sv-exit:hover{background:var(--gold);box-shadow:0 0 0 2px var(--on-fill);}
+#t29SvPill .t29sv-exit:focus-visible{outline:3px solid var(--on-fill);outline-offset:2px;}
 html.t29-student-view body{padding-bottom:84px;}
 @media (max-width:480px){#t29SvPill{gap:8px;padding-left:12px;}#t29SvPill .t29sv-text small{display:none;}}
 @media print{#t29SvPill{display:none;}}`;

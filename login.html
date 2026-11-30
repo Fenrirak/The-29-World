@@ -12,7 +12,7 @@
 <link rel="manifest" href="manifest.json">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <meta name="theme-color" content="#1f2b44">
-<link rel="stylesheet" href="style.css?v=dfe51366">
+<link rel="stylesheet" href="style.css?v=5282b92b">
 <style>
 .auth-home{display:inline-flex;align-items:center;gap:6px;margin:0 0 14px;font-weight:700;font-size:var(--fs-md);color:var(--navy-700);text-decoration:none}
 .auth-home:hover,.auth-home:focus-visible{text-decoration:underline}
@@ -141,7 +141,7 @@ html.dark-mode .auth-home{color:var(--heading-text)}
         <label for="t-class">Class name</label>
         <input id="t-class" maxlength="60" placeholder="Class name, e.g. Room 12" autocomplete="off" required>
         <label>How do you want to start?</label>
-        <div class="start-choice" role="radiogroup" aria-label="How do you want to start?">
+        <div class="start-choice" role="radiogroup" aria-label="How do you want to start?" onchange="updateTeacherClassSetup()">
           <label class="start-option">
             <input type="radio" name="t-start" value="base" checked>
             <span class="start-option-body">
@@ -157,7 +157,11 @@ html.dark-mode .auth-home{color:var(--heading-text)}
             </span>
           </label>
         </div>
-        <p class="field-hint">You can change anything later.</p>
+        <div>
+          <label for="t-terms">Class length</label>
+          <select id="t-terms"></select>
+        </div>
+        <p class="field-hint">You can change class settings later.</p>
         </div>
         <div id="t-join-fields" class="hidden">
           <label for="t-co-code">Co-teacher code</label>
@@ -260,16 +264,16 @@ html.dark-mode .auth-home{color:var(--heading-text)}
      lets the HTML parse and paint immediately while these load in the
      background, in the same relative order, still finishing before
      DOMContentLoaded — matching how every other page already does it. -->
-<script type="module" src="firebase-init.js?v=098497e9"></script>
+<script type="module" src="firebase-init.js?v=e2a7e8cc"></script>
 <script defer src="icons.js?v=434561ec"></script>
-<script defer src="offline.js?v=8a502ad4"></script>
-<script defer src="data-core.js?v=e21cb954"></script>
-<script defer src="data-money.js?v=c697a703"></script>
+<script defer src="offline.js?v=19ce91cb"></script>
+<script defer src="data-core.js?v=be9e2a23"></script>
+<script defer src="data-money.js?v=4c0cac60"></script>
 <script defer src="data-life.js?v=4a6c0d97"></script>
-<script defer src="data-property.js?v=9320144c"></script>
+<script defer src="data-property.js?v=e9bdb98a"></script>
 <script defer src="data-markets.js?v=5b7478f9"></script>
-<script defer src="base-template.js?v=00f9bee4"></script>
-<script defer src="policy-config.js?v=3784260a"></script>
+<script defer src="base-template.js?v=543a7213"></script>
+<script defer src="policy-config.js?v=51dfba70"></script>
 <script>
 // Paint the role and account tab icons.
 function paintIcons() {
@@ -539,6 +543,10 @@ async function doTeacherSignup(e) {
 
 function updateTeacherClassSetup() {
   const mode = document.getElementById("t-class-mode").value;
+  const useBase = document.querySelector('input[name="t-start"][value="base"]').checked;
+  if (typeof updateBaseTemplateTermPicker === "function") {
+    updateBaseTemplateTermPicker(document.getElementById("t-terms"), mode === "create" && useBase);
+  }
   document.getElementById("t-create-fields").classList.toggle("hidden", mode !== "create");
   document.querySelectorAll("#t-create-fields input").forEach(input => { input.disabled = mode !== "create"; });
   document.getElementById("t-class").required = mode === "create";
@@ -561,6 +569,8 @@ async function doTeacherSignupInner(e) {
   const username = document.getElementById("t-username").value.trim();
   const password = document.getElementById("t-password").value;
   const classMode = document.getElementById("t-class-mode").value;
+  const terms = document.getElementById("t-terms").value;
+  const startChoice = (document.querySelector('input[name="t-start"]:checked') || {}).value;
   const coTeacherCode = document.getElementById("t-co-code").value;
   if (/\s/.test(username)) { showMsg("Usernames can't have spaces. Try something like smith.m", false); return false; }
   const email = document.getElementById("t-email").value.trim();
@@ -574,10 +584,9 @@ async function doTeacherSignupInner(e) {
     return false;
   }
   if (typeof t29RecordPolicyAck === "function") t29RecordPolicyAck(username);
-  const startChoice = (document.querySelector('input[name="t-start"]:checked') || {}).value;
   if (classMode === "create" && startChoice === "base" && typeof applyBaseTemplateToClass === "function") {
     try {
-      const applied = await applyBaseTemplateToClass(res.code);
+      const applied = await applyBaseTemplateToClass(res.code, terms);
       if (!applied.ok) throw new Error(applied.error);
     } catch (err) {
       console.warn("Base template failed:", err);

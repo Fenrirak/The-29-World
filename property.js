@@ -73,7 +73,8 @@ async function init() {
   const T29_STARTUP_JOBS = Promise.all([
     IS_TEACHER
       ? safeBgJob(payDayForClassIfDue(u.classCode), "payDayForClassIfDue")
-      : safeBgJob(payMyWageIfDue(u.username), "payMyWageIfDue"),
+      : safeBgJob(payMyWageIfDue(u.username), "payMyWageIfDue")
+        .then(() => safeBgJob(processHomeContribution(u.classCode, u.username), "processHomeContribution")),
     IS_TEACHER
       ? safeBgJob(dailyLifeAllowanceForClassIfDue(u.classCode), "dailyLifeAllowanceForClassIfDue")
       : safeBgJob(payMyDailyLifeAllowanceIfDue(u.username), "payMyDailyLifeAllowanceIfDue"),
@@ -914,7 +915,7 @@ function sparkline(history, w, h) {
   const segments = pts.slice(1).map((pt, i) => {
     const prev = pts[i];
     const up = pt.y <= prev.y; // y is inverted (smaller y = higher price)
-    return `<line x1="${prev.x.toFixed(1)}" y1="${prev.y.toFixed(1)}" x2="${pt.x.toFixed(1)}" y2="${pt.y.toFixed(1)}" stroke="${up ? '#3fbf8f' : '#e8735f'}" stroke-width="2.5" stroke-linecap="round"/>`;
+    return `<line x1="${prev.x.toFixed(1)}" y1="${prev.y.toFixed(1)}" x2="${pt.x.toFixed(1)}" y2="${pt.y.toFixed(1)}" stroke="${up ? 'var(--pastel-mint-text)' : 'var(--pastel-coral-text)'}" stroke-width="2.5" stroke-linecap="round"/>`;
   }).join("");
   return `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" style="max-width:${w}px;width:100%;height:auto;flex-shrink:0;" aria-hidden="true">${segments}</svg>`;
 }
@@ -1338,6 +1339,24 @@ function renderStudentHomes(cls, props, me, nameOf) {
       payId: `payNpcRentBtn-${npcUnit.id}`, payFn: `payNpcRentClick('${npcUnit.id}')`, msgId: `npcRentMsg-${npcUnit.id}`,
       canMoveOut: leaseMinWeeksElapsed(npcUnit), minWeeks: npcUnit.minWeeks, moveFn: `npcMoveOutClick('${npcUnit.id}')`
     }) });
+  }
+  const contribution = homeContributionOf(cls, me.username);
+  if (contribution > 0) {
+    const friday = dateKeyPlusDays(budgetWeekStartKey(), 4);
+    const paid = me.homeContributionLastPaid === friday;
+    items.push({ price: contribution, name: "Living at home", due: false, html: `
+      <article class="pcard">
+        <div class="pcard-top">
+          <div class="pcard-name"><h3>Living at home</h3>
+            <p class="pcard-desc">Your contribution is due Friday. It’s charged when you open Student Home, Budget or Property through Sunday and have enough cash. It stops when you move into a rental or a place you own.</p>
+          </div>
+          <div class="pcard-money">
+            <span class="pcard-cap">Home contribution</span>
+            <div class="pcard-price">${fmtMoney(contribution)}<small class="muted-small">/wk</small></div>
+          </div>
+        </div>
+        ${paid ? '<div class="pcard-sec"><div class="pcard-sec-head">Paid this week</div></div>' : ""}
+      </article>` });
   }
   // Lowest price first (a home you own by its current price, a rental by its rent), name as the tiebreak.
   items.sort((a, b) => (a.price - b.price) || String(a.name).localeCompare(String(b.name)));

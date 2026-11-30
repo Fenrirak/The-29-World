@@ -1311,6 +1311,47 @@ function currentHomeOf(cls, username) {
   return null;
 }
 
+// The family home is the default whenever a student has no occupied property.
+// It needs no listing, lease, move-in fee or lifestyle points.
+function homeContributionOf(cls, username) {
+  const amount = Number(cls.homeContribution);
+  return Number.isFinite(amount) && amount > 0 && !currentHomeOf(cls, username) ? amount : 0;
+}
+
+async function processHomeContribution(classCode, username) {
+  const time = trustedNow();
+  const today = nzDateKey(time);
+  const friday = dateKeyPlusDays(budgetWeekStartKey(time), 4);
+  if (today < friday || t29SvActive()) return false;
+  const cls = await getClassCached(classCode);
+  if (!cls || cls.archived || !(cls.homeContribution > 0)) return false;
+  const classRef = classesCol().doc(classCode);
+  const userRef = usersCol().doc(username);
+  const entry = buildLedgerEntry({ type: "home-contribution", from: username,
+    ts: time.getTime(), scheduled: true, note: "Living at home contribution" });
+  const paid = await fdb.runTransaction(async t => {
+    const classSnap = await t.get(classRef);
+    const userSnap = await t.get(userRef);
+    if (!classSnap.exists || !userSnap.exists) return null;
+    const live = withNewModuleDefaults(classSnap.data());
+    const user = userSnap.data();
+    if (live.archived || user.role !== "student" || user.classCode !== classCode
+        || user.homeContributionLastPaid === friday) return null;
+    const start = Math.max(Number(user.joinedAt) || 0, Number(live.createdAt) || 0);
+    if (start && nzDateKey(new Date(start)) > friday) return null;
+    const amount = homeContributionOf(live, username);
+    if (!amount || (Number(user.balance) || 0) < amount) return null;
+    const txn = { ...entry, amount };
+    const report = reportFieldsForTxn(user, username, txn);
+    t.update(userRef, { ...report, homeContributionLastPaid: friday,
+      balance: Math.round((user.balance - amount) * 100) / 100 });
+    t.update(classRef, { txns: appendBudgetLedger(t, classRef, live, [txn], time) });
+    return { txn, reported: !!report };
+  });
+  if (paid && !paid.reported) await recordReportActivity(username, paid.txn);
+  return !!paid;
+}
+
 // Teacher-only: sets the flat fee (0 = free) charged to a student the
 // instant they move into a new home. See withNewModuleDefaults for the
 // default and chargeMoveOrThrow for where it's actually applied.

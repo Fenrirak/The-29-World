@@ -341,7 +341,7 @@ export function mountTeacherGuide(key, label) {
 
   const stylesheet = document.createElement("link");
   stylesheet.rel = "stylesheet";
-  stylesheet.href = "teacher-guide.css?v=e084aa50";
+  stylesheet.href = "teacher-guide.css?v=37cf5554";
   stylesheet.onload = () => {
     guide.hidden = false;
     mountStartHere(key, topbar);

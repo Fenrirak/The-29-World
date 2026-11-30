@@ -4,18 +4,18 @@
 .status-main [hidden]{display:none;}
 .status-main .card h2{margin:0 0 10px;}
 
-/* Status colours: the same tints as the .badge colours, with the dark-mode versions swapped in below. */
+/* Status colours: the same tints as the .badge colours. The tint tokens flip in dark mode by themselves; only the line and idle colours are swapped below. */
 .status-main{
-  --st-ok-bg:#e3f8f0;--st-ok-fg:#217a5a;--st-ok-line:var(--mint);
-  --st-slow-bg:#fbf1dd;--st-slow-fg:#8a6112;--st-slow-line:var(--gold);
-  --st-down-bg:#fceae7;--st-down-fg:#b8402c;--st-down-line:var(--coral);
-  --st-idle-bg:#e7ebf5;--st-idle-fg:var(--navy-900);--st-idle-line:var(--navy-500);
+  --st-ok-bg:var(--pastel-mint-bg);--st-ok-fg:var(--pastel-mint-text);--st-ok-line:var(--mint);
+  --st-slow-bg:var(--pastel-gold-bg);--st-slow-fg:var(--pastel-gold-text);--st-slow-line:var(--gold);
+  --st-down-bg:var(--pastel-coral-bg);--st-down-fg:var(--pastel-coral-text);--st-down-line:var(--coral);
+  --st-idle-bg:var(--pastel-navy-bg);--st-idle-fg:var(--navy-900);--st-idle-line:var(--navy-500);
 }
 html.dark-mode .status-main{
-  --st-ok-bg:var(--pastel-mint-bg);--st-ok-fg:var(--pastel-mint-text);--st-ok-line:var(--pastel-mint-border);
-  --st-slow-bg:var(--pastel-gold-bg);--st-slow-fg:var(--pastel-gold-text);--st-slow-line:var(--pastel-gold-border);
-  --st-down-bg:var(--pastel-coral-bg);--st-down-fg:var(--pastel-coral-text);--st-down-line:var(--pastel-coral-border);
-  --st-idle-bg:var(--pastel-navy-bg);--st-idle-fg:var(--accent-text);--st-idle-line:var(--line);
+  --st-ok-line:var(--pastel-mint-border);
+  --st-slow-line:var(--pastel-gold-border);
+  --st-down-line:var(--pastel-coral-border);
+  --st-idle-fg:var(--accent-text);--st-idle-line:var(--line);
 }
 
 /* Overall result */

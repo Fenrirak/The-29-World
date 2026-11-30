@@ -24,6 +24,8 @@
      nav and .topbar-actions become fixed off-canvas panels that slide in
      together, with a tap-away backdrop, when the drawer is opened.
 ===================================================================== */
+:root{
+}
 
 :root{
   --sb-width: 252px;
@@ -219,12 +221,12 @@ html.sidebar-nav .sb-hamburger.has-unread::after{
   }
   html.sidebar-nav .sb-hamburger:hover{ background: rgba(255,255,255,.18); }
   html.sidebar-nav .sb-hamburger-bar{
-    display: block; width: 18px; height: 2px; background: #fff; border-radius: 2px;
+    display: block; width: 18px; height: 2px; background: var(--white); border-radius: 2px;
     position: relative;
   }
   html.sidebar-nav .sb-hamburger-bar::before,
   html.sidebar-nav .sb-hamburger-bar::after{
-    content: ""; position: absolute; left: 0; width: 18px; height: 2px; background: #fff; border-radius: 2px;
+    content: ""; position: absolute; left: 0; width: 18px; height: 2px; background: var(--white); border-radius: 2px;
   }
   html.sidebar-nav .sb-hamburger-bar::before{ top: -6px; }
   html.sidebar-nav .sb-hamburger-bar::after{ top: 6px; }

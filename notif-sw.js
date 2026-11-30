@@ -13,6 +13,7 @@
 const CACHE = "t29-cache-v5";
 const OFFLINE_URL = "offline.html";
 // Pages (and everything they load) saved at install. Other pages cache the first time they are opened.
+// The offline page keeps its palette inline so it can render from this cache without a stylesheet request.
 const CORE_PAGES = ["index.html", "login.html", "student.html", "teacher-home.html", "teacher.html", "help.html", OFFLINE_URL,
   "bank.html", "market.html", "loan.html", "transport.html", "property.html", "store.html", "marketplace.html"];
 const NAV_TIMEOUT_MS = 4000;

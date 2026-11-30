@@ -41,6 +41,7 @@ function badgeType(type) {
     "p2p-sell": ["gold", "users", "Sold to a classmate"],
     "property-rent": ["mint", "house", "Rent received"],
     "property-rent-pay": ["coral", "house", "Rent paid"],
+    "home-contribution": ["coral", "house", "Living at home contribution"],
     "property-rent-receive": ["mint", "house", "Rent received"],
     "property-occupancy": ["navy", "house", "Occupancy change"],
     "truck-drive": ["mint", "car", "Truck drive"],
@@ -112,7 +113,8 @@ async function init() {
   await t29FirstPaint(render);
   await T29_CLOCK_SYNC;
   const T29_STARTUP_JOBS = Promise.all([
-    safeBgJob(payMyWageIfDue(u.username), "payMyWageIfDue"),
+    safeBgJob(payMyWageIfDue(u.username), "payMyWageIfDue")
+      .then(() => safeBgJob(processHomeContribution(u.classCode, u.username), "processHomeContribution")),
     safeBgJob(payMyDailyLifeAllowanceIfDue(u.username), "payMyDailyLifeAllowanceIfDue"),
     safeBgJob(processAutomations(u.classCode), "processAutomations"),
     safeBgJob(processTermDeposits(u.classCode), "processTermDeposits"),

@@ -17,9 +17,8 @@
        realistically work toward a mortgage on a modest home.
 
    TERM OPTIONS: the numbers below are the 1-term version. A teacher can
-   also pick 2 or 4 terms (T29_BASE_TEMPLATE_TERM_OPTIONS). Weekly money
-   (wages, rent, bills, side hustles) stays the same, so a
-   week always feels the same. What scales is the big stuff: one-off prices,
+   also pick 2 or 4 terms (T29_BASE_TEMPLATE_TERM_OPTIONS). Recurring prices
+   and earnings rise gently together. One-off prices,
    balances, limits and big events go x1 / x2 / x4, and time-based things (mortgage and
    loan lengths, promotions, KiwiSaver wait) go x1 / x1.5 / x2. Weekly random events happen
    several times a week, so they scale gently with the time factor (x1 / x1.5 / x2).
@@ -402,8 +401,7 @@ const BT_LIFE = [
 
 // Side hustles: pay per daily check-in at each hour the student can choose. Every hustle offers all 24
 // hours, and the deeper into the night (about 10pm to 5am) the less it pays, so a late check-in is never
-// the best deal. Each one peaks at a different time of day. Pay is a weekly-style flow like wages, so it
-// is the same whatever term size is chosen (a full year uses these exact amounts).
+// the best deal. Each one peaks at a different time of day.
 //        hour:  0  1  2  3  4  5  6  7  8  9 10 11 12 13 14 15 16 17 18 19 20 21 22 23
 const BT_HUSTLE_CURVES = {
   pets:     [2, 2, 1, 1, 1, 2, 3, 4, 4, 4, 4, 4, 4, 5, 5, 6, 6, 6, 6, 5, 5, 4, 3, 3],
@@ -570,13 +568,25 @@ const T29_BASE_TEMPLATE_TERM_OPTIONS = [
   { terms: 4, label: "4 terms (full year)", weeks: 40, blurb: "About 40 weeks. Big-ticket prices and limits are 4x, with longer loans, mortgages and promotions." }
 ];
 
+function updateBaseTemplateTermPicker(select, enabled) {
+  if (!select.options.length) {
+    for (const { terms, label, weeks } of T29_BASE_TEMPLATE_TERM_OPTIONS) {
+      select.add(new Option(`${label} · about ${weeks} weeks`, terms));
+    }
+  }
+  select.disabled = !enabled;
+  select.parentElement.classList.toggle("hidden", !enabled);
+}
+
 // Scale for a term choice. money: one-off prices, balances and limits (x1 / x2 / x4).
-// time: weeks-based things (x1 / x1.5 / x2). Weekly flows (wages, rent, bills,
-// side hustles, interest and tax rates) are never scaled; weekly events scale gently (see _btScaleEvent). M() and W() apply the scale.
+// Time: weeks-based things (x1 / x1.5 / x2). Recurring cash flows scale by
+// 0%, 12.5% and 25%. Percentage rates and gameplay settings keep the same rules.
 function t29BaseTemplateScale(terms) {
   const t = [1, 2, 4].includes(Number(terms)) ? Number(terms) : 1;
   const time = t === 1 ? 1 : t === 2 ? 1.5 : 2;
-  return { terms: t, money: t, time, M: n => _btMoney(Number(n) * t), W: n => Math.max(1, Math.round(Number(n) * time)) };
+  const weekly = 1 + (time - 1) / 4;
+  return { terms: t, money: t, time, M: n => _btMoney(Number(n) * t), R: n => _btMoney(Number(n) * weekly),
+    W: n => Math.max(1, Math.round(Number(n) * time)) };
 }
 
 // A weekly random event with the scale applied. Weekly events happen 2-5 times a week, so they scale
@@ -613,22 +623,30 @@ function _btBigEventInput(e) {
 
 // The content tables with the term scale applied (1 term = the tables above, unchanged).
 function t29BaseTemplateData(terms) {
-  const S = t29BaseTemplateScale(terms), M = S.M, W = S.W;
+  const S = t29BaseTemplateScale(terms), { M, R, W } = S;
   return {
-    jobs: BT_JOBS.map(j => ({ ...j, promote: W(j.promote) })),
-    store: BT_STORE.map(s => s[3] ? [s[0], M(s[1]), ...s.slice(2)] : s), // lasting items only; treats stay small
-    properties: BT_PROPERTIES.map(p => ({ ...p, price: M(p.price), weeks: W(p.weeks) })),
-    vehicles: BT_VEHICLES.map(v => ({ ...v, price: M(v.price) })),
+    homeContribution: 10 * S.time,
+    jobs: BT_JOBS.map(j => ({ ...j, promote: W(j.promote), studentLoanAmount: M(j.studentLoanAmount || 0),
+      tiers: j.tiers.map(([name, wage, desc]) => [name, R(wage), desc]) })),
+    store: BT_STORE.map(([name, price, stars, lasting, ...rest]) => [name, lasting ? M(price) : R(price), stars, lasting, ...rest]),
+    properties: BT_PROPERTIES.map(p => ({ ...p, price: M(p.price), rent: R(p.rent), weeks: W(p.weeks) })),
+    rentals: BT_RENTALS.map(r => ({ ...r, rent: r.rent + 10 * (S.time - 1), min: W(r.min) })),
+    vehicles: BT_VEHICLES.map(v => ({ ...v, price: M(v.price), run: R(v.run), pay: R(v.pay || 0) })),
     bigEvents: BT_BIG_EVENTS.map(e => ({
       ...e,
       ...(e.cost != null && e.costMode !== "percent" ? { cost: M(e.cost) } : {}),
       ...(e.cover ? { cover: e.cover.map(c => [c[0], M(c[1])]) } : {})
     })),
     events: BT_EVENTS.map(e => _btScaleEvent(e, S)),
-    life: BT_LIFE.map(l => l.b.cashOnce ? { ...l, b: { ...l.b, cashOnce: M(l.b.cashOnce) } } : l),
-    cards: BT_CARD_PLANS.map(p => ({ ...p, limit: M(p.limit) })),
-    accounts: BT_ACCOUNT_PLANS.map(p => p.minBalance ? { ...p, minBalance: M(p.minBalance) } : p),
-    companies: BT_COMPANIES.map(c => [c[0], c[1], Math.round(c[2] * S.money), c[3], c[4]]) // more shares, same prices
+    life: BT_LIFE.map(l => {
+      const b = { ...l.b };
+      if (b.cashOnce) b.cashOnce = M(b.cashOnce);
+      if (b.allowance) b.allowance = R(b.allowance);
+      return { ...l, b };
+    }),
+    cards: BT_CARD_PLANS.map(p => ({ ...p, limit: M(p.limit), monthlyFee: R(p.monthlyFee), lateFee: R(p.lateFee) })),
+    accounts: BT_ACCOUNT_PLANS.map(p => p.minBalance ? { ...p, minBalance: M(p.minBalance), withdrawFee: R(p.withdrawFee) } : p),
+    companies: BT_COMPANIES.map(([name, price, shares, min, max]) => [name, R(price), Math.round(shares * S.money), min, max])
   };
 }
 
@@ -638,16 +656,17 @@ function t29BaseTemplateEventInputs(terms) {
   return t29BaseTemplateData(terms).events.map(_btEventInput);
 }
 // The ready-made side hustles as plain inputs (not yet saved), for the Jobs page's "recommended side hustles".
-// Same amounts for every term size (see the note on BT_HUSTLES), so this is the full-year template.
-function t29BaseTemplateHustleInputs() {
-  return BT_HUSTLES.map(h => ({ name: h.name, description: h.desc, payouts: cleanHustlePayouts(h.pay) }));
+function t29BaseTemplateHustleInputs(terms) {
+  const { R } = t29BaseTemplateScale(terms);
+  return BT_HUSTLES.map(h => ({ name: h.name, description: h.desc,
+    payouts: cleanHustlePayouts(Object.fromEntries(Object.entries(h.pay).map(([hour, pay]) => [hour, R(pay)]))) }));
 }
 function t29BaseTemplateBigEventInputs(terms) {
   return t29BaseTemplateData(terms).bigEvents.map(_btBigEventInput);
 }
 
 function t29ApplyBaseTemplate(cls, terms) {
-  const S = t29BaseTemplateScale(terms), M = S.M, W = S.W, d = t29BaseTemplateData(terms);
+  const S = t29BaseTemplateScale(terms), { M, R, W } = S, d = t29BaseTemplateData(terms);
   // ---- Core money settings ----
   cls.welcomeGrant = M(BT_WELCOME_GRANT);
   cls.interestRate = 1;            // % a week on savings
@@ -664,7 +683,8 @@ function t29ApplyBaseTemplate(cls, terms) {
 
   // ---- Taxes (kept light) ----
   cls.taxRates = { property: 0, transport: 0, interest: 10, gambling: 0 };
-  cls.wageTaxBrackets = [ { upTo: 70, rate: 5 }, { upTo: 110, rate: 12 }, { upTo: null, rate: 20 } ];
+  cls.wageTaxBrackets = [ { upTo: R(70), rate: 5 }, { upTo: R(110), rate: 12 }, { upTo: null, rate: 20 } ];
+  cls.studentLoanThreshold = R(DEFAULT_STUDENT_LOAN_THRESHOLD);
 
   // ---- Jobs ----
   cls.jobs = d.jobs.map(j => ({
@@ -706,8 +726,9 @@ function t29ApplyBaseTemplate(cls, terms) {
   cls.movingCost = M(150);
 
   // ---- School rentals ----
+  cls.homeContribution = d.homeContribution;
   cls.npcProperties = [];
-  BT_RENTALS.forEach(r => {
+  d.rentals.forEach(r => {
     const groupId = uid("npcgrp");
     for (let i = 0; i < r.qty; i++) {
       cls.npcProperties.push({
@@ -724,7 +745,7 @@ function t29ApplyBaseTemplate(cls, terms) {
     type: normalizeVehicleType(v.type), drivePayout: v.pay || 0,
     weeklyExpense: v.run, publicTransportOffsetPct: v.off, stockLimit: null
   }));
-  cls.publicTransportFee = { amount: 20, description: "Weekly bus and train pass" };
+  cls.publicTransportFee = { amount: R(20), description: "Weekly bus and train pass" };
   cls.publicTransportFeeOverrides = {};
   cls.truckLicence = { price: M(75), description: "You need a licence before you can buy or drive a truck." };
   cls.sellBackRates = { car: 0.8, truck: 0.85, bike: 0.75 };
@@ -737,15 +758,15 @@ function t29ApplyBaseTemplate(cls, terms) {
       const company = planCompanyFields(cls, coverage, existing ? existing.id : "new", group[0]);
       const insType = cleanInsuranceType(coverage, p[1]);
       cls.insurancePlans.push({
-        id: uid("ins"), name: cleanPlanName(p[0], coverage, insType), price: p[2], excess: p[3],
-        coverage, insType, ...company, description: p[6], stars: p[4], signupFee: p[5], active: true
+        id: uid("ins"), name: cleanPlanName(p[0], coverage, insType), price: R(p[2]), excess: R(p[3]),
+        coverage, insType, ...company, description: p[6], stars: p[4], signupFee: M(p[5]), active: true
       });
     });
   });
   BT_INSURANCE_OTHER.forEach(p => {
     cls.insurancePlans.push({
-      id: uid("ins"), name: p.name, price: p.price, excess: p.excess, coverage: p.coverage, insType: null,
-      companyId: null, company: null, description: p.desc, stars: p.stars, signupFee: p.signup, active: true
+      id: uid("ins"), name: p.name, price: R(p.price), excess: R(p.excess), coverage: p.coverage, insType: null,
+      companyId: null, company: null, description: p.desc, stars: p.stars, signupFee: M(p.signup), active: true
     });
   });
 
@@ -760,9 +781,7 @@ function t29ApplyBaseTemplate(cls, terms) {
   }));
 
   // ---- Side hustles ----
-  cls.sideHustles = BT_HUSTLES.map(h => ({
-    id: uid("sh"), name: h.name, description: h.desc, payouts: cleanHustlePayouts(h.pay)
-  }));
+  cls.sideHustles = t29BaseTemplateHustleInputs(terms).map(h => ({ id: uid("sh"), ...h }));
 
   // ---- Loans ----
   cls.loanTiers = [
@@ -776,10 +795,10 @@ function t29ApplyBaseTemplate(cls, terms) {
 
   // ---- Term deposits (rates are % a week, compounding; days = lock-in) ----
   cls.termDepositPlans = [
-    { name: "2-Week Saver", minAmount: M(50), days: 14, rate: 1.8, earlyFeePct: 10 },
-    { name: "4-Week Saver", minAmount: M(100), days: 28, rate: 2.2, earlyFeePct: 15 },
-    { name: "8-Week Saver", minAmount: M(200), days: 56, rate: 2.6, earlyFeePct: 20 }
-  ].map(p => ({ id: uid("td"), ...p, active: true }));
+    { weeks: 2, minAmount: M(50), rate: 1.8, earlyFeePct: 10 },
+    { weeks: 4, minAmount: M(100), rate: 2.2, earlyFeePct: 15 },
+    { weeks: 8, minAmount: M(200), rate: 2.6, earlyFeePct: 20 }
+  ].map(({ weeks, ...p }) => ({ id: uid("td"), name: `${W(weeks)}-Week Saver`, days: W(weeks) * 7, ...p, active: true }));
 
   // ---- Credit cards and extra accounts ----
   cls.cardSettings = { enabled: true, approval: "teacher", statementDay: "Fri", splitMin: M(20),
@@ -811,7 +830,7 @@ function t29ApplyBaseTemplate(cls, terms) {
     enabled: true, requireApproval: false, allowOffers: true, minPricePct: 50, maxPricePct: 150,
     maxActiveListings: 3, feePct: 5, allowStore: true, allowVehicle: true, allowProperty: false
   };
-  cls.propertyRentals = { enabled: true, requireApproval: false, minPricePct: 50, maxPricePct: 150, maxLeaseWeeks: 6 };
+  cls.propertyRentals = { enabled: true, requireApproval: false, minPricePct: 50, maxPricePct: 150, maxLeaseWeeks: W(6) };
 
   // ---- Lifestyle rating ----
   cls.lifestyleConfig = {
@@ -847,7 +866,8 @@ function t29BaseTemplateSummary(terms) {
   return [
     `${d.jobs.length} daily-questionnaire jobs with 3 pay tiers each ($${d.jobs[0].tiers[0][1]}–$${Math.max(...d.jobs.map(j => j.tiers[2][1]))} a week). Software Developer and Accountant require an interest-free student loan for training. The other jobs have no borrowing requirement.`,
     `${d.store.length} store items ($${d.store[0][1]}–$${d.store[d.store.length - 1][1]})`,
-    `${d.properties.length} home listings (${propUnits} homes, $${d.properties[0].price}–$${d.properties[d.properties.length - 1].price}) and ${BT_RENTALS.length} rental types`,
+    `${d.properties.length} home listings (${propUnits} homes, $${d.properties[0].price}–$${d.properties[d.properties.length - 1].price})`,
+    `Living at home costs $${d.homeContribution} a week. School rentals cost $${d.rentals[0].rent}–$${d.rentals[d.rentals.length - 1].rent} a week.`,
     `${d.vehicles.length} vehicles (bikes, cars and a truck) and a weekly bus pass`,
     `Insurance for cars, homes, income and everyday life`,
     `${BT_EVENTS.length} real-life weekly random events and ${BT_BIG_EVENTS.length} big events (job loss, house and vehicle disasters, windfalls), scaled to the term`,
@@ -880,13 +900,17 @@ async function createClassFromBaseTemplate(teacherUsername, className, terms) {
 // Signup: the class already exists (and is empty), so lay the template over it.
 // Only ever used on a class with no students, so nothing of anyone's is touched.
 async function applyBaseTemplateToClass(classCode, terms) {
-  const existing = await getClass(classCode);
-  if (!existing) return { ok: false, error: "Class not found." };
-  if ((existing.students || []).length) return { ok: false, error: "The base template can only be added to a class with no students." };
-  const cls = _cloneDoc(t29ApplyBaseTemplate(defaultClassData(classCode, existing.name, existing.teacher), terms));
-  // Keep the things that were already true of this class.
-  cls.createdAt = existing.createdAt || cls.createdAt;
-  cls.coTeachers = existing.coTeachers || []; cls.coTeacherCode = existing.coTeacherCode || null;
-  await classesCol().doc(classCode).set(cls);
-  return { ok: true };
+  const ref = classesCol().doc(classCode);
+  return fdb.runTransaction(async t => {
+    const snap = await t.get(ref);
+    if (!snap.exists) return { ok: false, error: "Class not found." };
+    const existing = snap.data();
+    if ((existing.students || []).length) return { ok: false, error: "The base template can only be added to a class with no students." };
+    const cls = _cloneDoc(t29ApplyBaseTemplate(defaultClassData(classCode, existing.name, existing.teacher), terms));
+    cls.createdAt = existing.createdAt || cls.createdAt;
+    cls.coTeachers = existing.coTeachers || [];
+    cls.coTeacherCode = existing.coTeacherCode || null;
+    t.set(ref, cls);
+    return { ok: true };
+  });
 }

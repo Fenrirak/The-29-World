@@ -8,15 +8,15 @@
 <title>You're offline | 29 World™</title>
 <meta name="theme-color" content="#1f2b44">
 <style>
-  :root{color-scheme:light dark;--bg:#f4f6fb;--card:#fff;--text:#1f2b44;--muted:#5b6477;--navy:#1f2b44;}
-  html.dark-mode{--bg:#141b2d;--card:#1f2b44;--text:#eef1f8;--muted:#aab3c5;}
+  :root{color-scheme:light;--bg:#f4f6fb;--card:#fff;--text:#1f2b44;--muted:#5b6477;--btn:#1f2b44;--btn-text:#fff;--focus:#243a5e;--shadow:0 6px 24px rgba(31,43,68,.12);}
+  @media screen{html.dark-mode{color-scheme:dark;--bg:#141b2d;--card:#1f2b44;--text:#eef1f8;--muted:#aab3c5;--btn:#f0b84a;--btn-text:#1f2b44;--focus:#f0b84a;--shadow:0 6px 24px rgba(0,0,0,.45);}}
   *{box-sizing:border-box;}
   body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px;background:var(--bg);color:var(--text);font-family:"Segoe UI","Trebuchet MS",Verdana,sans-serif;}
-  .box{max-width:440px;width:100%;background:var(--card);border-radius:16px;padding:28px 24px;text-align:center;box-shadow:0 6px 24px rgba(31,43,68,.12);}
+  .box{max-width:440px;width:100%;background:var(--card);border-radius:16px;padding:28px 24px;text-align:center;box-shadow:var(--shadow);}
   h1{margin:0 0 8px;font-size:1.4rem;}
   p{margin:0 0 14px;line-height:1.5;color:var(--muted);}
-  button{font:inherit;font-weight:700;border:0;border-radius:10px;padding:12px 22px;background:var(--navy);color:#fff;cursor:pointer;}
-  html.dark-mode button{background:#f0b84a;color:#1f2b44;}
+  button{font:inherit;font-weight:700;border:0;border-radius:10px;padding:12px 22px;background:var(--btn);color:var(--btn-text);cursor:pointer;}
+  button:focus-visible,.help-link:focus-visible{outline:3px solid var(--focus);outline-offset:3px;}
   .help-link{display:inline-block;margin-top:14px;color:var(--text);}
 </style>
 </head>

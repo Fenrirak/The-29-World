@@ -10,11 +10,11 @@
 <meta name="theme-color" content="#1f2b44">
 <script>try { if (localStorage.getItem('t29-dark-mode') === '1') document.documentElement.classList.add('dark-mode'); } catch (e) {}</script>
 <style>
-:root{--bg:#eef2fa;--card:#ffffff;--text:#1f2b44;--muted:#5b6785;--btn:#243a5e;--btn-text:#ffffff;--border:#cfd8ea;}
-html.dark-mode{--bg:#151515;--card:#1c2440;--text:#e8edf7;--muted:#a9b4cf;--btn:#8fb4ff;--btn-text:#151515;--border:#34406a;}
+:root{color-scheme:light;--shadow:0 8px 30px rgba(31,43,68,.12);--bg:#eef2fa;--card:#ffffff;--text:#1f2b44;--muted:#5b6785;--btn:#243a5e;--btn-text:#ffffff;--border:#cfd8ea;}
+@media screen{html.dark-mode{color-scheme:dark;--shadow:0 8px 30px rgba(0,0,0,.45);--bg:#151515;--card:#1c2440;--text:#e8edf7;--muted:#a9b4cf;--btn:#8fb4ff;--btn-text:#151515;--border:#34406a;}}
 *{box-sizing:border-box}
 body{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px;background:var(--bg);color:var(--text);font-family:"Segoe UI","Trebuchet MS",Verdana,sans-serif}
-.card{width:100%;max-width:420px;padding:40px 28px;text-align:center;background:var(--card);border-radius:20px;box-shadow:0 8px 30px rgba(31,43,68,.12)}
+.card{width:100%;max-width:420px;padding:40px 28px;text-align:center;background:var(--card);border-radius:20px;box-shadow:var(--shadow)}
 .card img{width:64px;height:64px}
 .code{margin:12px 0 0;font-family:"Trebuchet MS","Segoe UI",Verdana,sans-serif;font-size:72px;font-weight:900;line-height:1}
 h1{margin:8px 0 12px;font-family:"Trebuchet MS","Segoe UI",Verdana,sans-serif;font-size:24px}

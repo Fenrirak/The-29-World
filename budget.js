@@ -42,7 +42,9 @@ async function init() {
   const T29_STARTUP_JOBS = Promise.all([
     // Same reasoning as the interest line below — a student session can
     // only ever safely pay their OWN wage/allowance, never a classmate's.
-    safeBgJob(IS_TEACHER ? payDayForClassIfDue(u.classCode) : payMyWageIfDue(u.username), "autoPayDay"),
+    IS_TEACHER ? safeBgJob(payDayForClassIfDue(u.classCode), "autoPayDay")
+      : safeBgJob(payMyWageIfDue(u.username), "autoPayDay")
+        .then(() => safeBgJob(processHomeContribution(u.classCode, u.username), "processHomeContribution")),
     safeBgJob(IS_TEACHER ? dailyLifeAllowanceForClassIfDue(u.classCode) : payMyDailyLifeAllowanceIfDue(u.username), "autoDailyLifeAllowance"),
     safeBgJob(processAutomations(u.classCode), "processAutomations"),
     safeBgJob(processLoanInterest(u.classCode), "processLoanInterest"),

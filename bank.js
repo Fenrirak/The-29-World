@@ -141,7 +141,7 @@ async function render() {
     }
   }
   renderCreditCard(me, cls, allStudents);
-  const score = renderCreditScore(me, cls);
+  const score = renderCreditScore(me, cls, allStudents);
   renderArrangedOverdraft(me, cls, score);
   AUTO_CARD_CTX = { me, cls };
   renderXfer(me, cls); // the automatic-transfer menus

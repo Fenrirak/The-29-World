@@ -23,7 +23,7 @@
     var s = document.createElement('script'); s.src = js;
     document.head.appendChild(s);
   }
-  loadIfOn('t29-sidebar-nav', 'sidebar-nav', 'sidebar-nav.css?v=0ecd2884', 'sidebar-nav.js?v=e152f46c');
+  loadIfOn('t29-sidebar-nav', 'sidebar-nav', 'sidebar-nav.css?v=b6fec886', 'sidebar-nav.js?v=e152f46c');
 })();
 </script>
 <title>Property | 29 World™</title>
@@ -32,7 +32,7 @@
 <link rel="manifest" href="manifest.json">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <meta name="theme-color" content="#1f2b44">
-<link rel="stylesheet" href="style.css?v=dfe51366">
+<link rel="stylesheet" href="style.css?v=5282b92b">
 <link rel="preconnect" href="https://www.gstatic.com" crossorigin>
 <link rel="dns-prefetch" href="https://www.gstatic.com">
 <link rel="preconnect" href="https://firestore.googleapis.com" crossorigin>
@@ -60,10 +60,10 @@
   html.dark-mode .p-tabs button:not(.active) { color: var(--gold); }
   .p-tabs button:hover:not(.active) { background: rgba(232,184,75,0.14); }
   .p-tabs button.active {
-    background: var(--gold); color: #1f2b44;
+    background: var(--gold); color: var(--on-bright-gold);
     box-shadow: var(--shadow-btn);
   }
-  .p-tabs button.active .p-count:not(.alert) { background: rgba(31,43,68,0.18); color: #1f2b44; }
+  .p-tabs button.active .p-count:not(.alert) { background: rgba(31,43,68,0.18); color: var(--on-bright-gold); }
   @media (max-width: 520px) {
     .p-tabs { display: flex; width: 100%; }
     .p-tabs.hidden { display: none; }
@@ -75,7 +75,7 @@
     background: var(--line); color: var(--ink); font-size: var(--fs-xs); font-weight: 600;
   }
   .p-count:empty { display: none; }
-  .p-count.alert { background: var(--coral-fill); color: #fff; }
+  .p-count.alert { background: var(--coral-fill); color: var(--on-fill); }
 
   .p-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin: 0 0 14px; }
   .p-toolbar h2 { margin: 0; font-size: var(--fs-2xl); }
@@ -121,10 +121,8 @@
     background: var(--bg); border: 1px solid var(--line); color: var(--ink);
     font-size: var(--fs-xs); font-weight: 700; line-height: var(--lh-snug);
   }
-  .chip.chip-ok { background: #e3f8f0; border-color: transparent; color: #217a5a; }
-  .chip.chip-off { background: #fceae7; border-color: transparent; color: #b8402c; }
-  html.dark-mode .chip.chip-ok { background: rgba(63,191,143,.16); color: #6fdcb2; }
-  html.dark-mode .chip.chip-off { background: rgba(232,115,95,.16); color: #f0a08f; }
+  .chip.chip-ok { background: var(--pastel-mint-bg); border-color: transparent; color: var(--pastel-mint-text); }
+  .chip.chip-off { background: var(--pastel-coral-bg); border-color: transparent; color: var(--pastel-coral-text); }
 
   .pcard-msg:not(:empty) { padding: 0 18px 14px; }
   .pcard-msg .success-msg, .pcard-msg .error-msg { margin: 0; }
@@ -201,7 +199,7 @@
   .p-toggle { display: inline-flex; margin: 0; cursor: pointer; flex-shrink: 0; }
   .p-toggle input { position: absolute; opacity: 0; width: 0; height: 0; }
   .p-switch-track { position: relative; width: 44px; height: 26px; border-radius: var(--sw-m); background: var(--line); border: 1px solid rgba(128,128,128,.3); transition: background .18s ease; }
-  .p-switch-thumb { position: absolute; top: 4px; left: 4px; width: 18px; height: 18px; border-radius:var(--sw-knob-m); background: #fff; box-shadow: var(--shadow-btn); transition: transform .18s ease; }
+  .p-switch-thumb { position: absolute; top: 4px; left: 4px; width: 18px; height: 18px; border-radius:var(--sw-knob-m); background: var(--white); box-shadow: var(--shadow-btn); transition: transform .18s ease; }
   .p-toggle input:checked ~ .p-switch-track { background: var(--gold-dark); border-color: transparent; }
   .p-toggle input:checked ~ .p-switch-track .p-switch-thumb { transform: var(--sw-slide); }
   .p-toggle input:focus-visible ~ .p-switch-track { outline: 2px solid var(--gold); outline-offset: 2px; }
@@ -253,7 +251,7 @@
   .mc-est { margin-top: auto; padding: 10px 12px; border-radius: var(--r-3); background: var(--bg); border: 1px solid var(--line); font-size: var(--fs-sm); line-height: var(--lh-body); color: var(--muted); }
   .mc-est strong { color: var(--ink); font-variant-numeric: tabular-nums; }
   .mc-opt .btn { width: 100%; margin-top: 0; justify-content: center; }
-  .mc-opt .btn.sky { background: linear-gradient(135deg, var(--sky-fill), var(--sky-fill-dark)); color: #fff; box-shadow: var(--shadow-btn); }
+  .mc-opt .btn.sky { background: linear-gradient(135deg, var(--sky-fill), var(--sky-fill-dark)); color: var(--on-fill); box-shadow: var(--shadow-btn); }
   .mc-opt .btn.sky:hover { box-shadow: var(--shadow-hover); }
   .mc-note { margin: 14px 0 0; }
   .mc-opt.is-off { opacity: .6; background: var(--bg); }
@@ -264,10 +262,8 @@
   @media (prefers-reduced-motion: reduce) { .anw-modal-card.mc-modal { animation: none; } }
 
   /* Owned mortgage: rate line + extra repayments */
-  .rate-up { color: var(--coral-fill); font-weight: 800; }
-  .rate-down { color: var(--mint-fill); font-weight: 800; }
-  html.dark-mode .rate-up { color: #f0a08f; }
-  html.dark-mode .rate-down { color: #6fdcb2; }
+  .rate-up { color: var(--pastel-coral-text); font-weight: 800; }
+  .rate-down { color: var(--pastel-mint-text); font-weight: 800; }
   .mx-box { margin-top: 12px; padding: 12px 14px; border-radius: var(--r-4); background: rgba(91,141,239,.08); border: 1px solid rgba(91,141,239,.3); }
   .mx-head { display: flex; align-items: center; gap: 7px; font-weight: 800; font-size: var(--fs-md); color: var(--ink); }
   .mx-head .icon { color: var(--sky-fill); }
@@ -739,21 +735,21 @@ if(k.indexOf('role-teacher')>-1){var l=nav.querySelector('a[data-module="budget"
   <div class="site-footer-copy">© 2026 29 World™. All rights reserved.</div>
 </footer>
 
-<script type="module" src="firebase-init.js?v=098497e9"></script>
+<script type="module" src="firebase-init.js?v=e2a7e8cc"></script>
 <script defer src="icons.js?v=434561ec"></script>
-<script defer src="settings-menu.js?v=142c957c"></script>
+<script defer src="settings-menu.js?v=0a576868"></script>
 <script defer src="shortcuts.js?v=280acadf"></script>
-<script defer src="offline.js?v=8a502ad4"></script>
-<script defer src="data-core.js?v=e21cb954"></script>
-<script defer src="data-money.js?v=c697a703"></script>
+<script defer src="offline.js?v=19ce91cb"></script>
+<script defer src="data-core.js?v=be9e2a23"></script>
+<script defer src="data-money.js?v=4c0cac60"></script>
 <script defer src="data-life.js?v=4a6c0d97"></script>
-<script defer src="data-property.js?v=9320144c"></script>
+<script defer src="data-property.js?v=e9bdb98a"></script>
 <script defer src="data-markets.js?v=5b7478f9"></script>
-<script defer src="events-ui.js?v=22803e68"></script>
+<script defer src="events-ui.js?v=d7f0e69b"></script>
 <script defer src="quiz-gate.js?v=f03b3b40"></script>
-<script defer src="notifications.js?v=af4a750a"></script>
-<script defer src="property.js?v=a2a7885c"></script>
-<script defer src="policy-config.js?v=3784260a"></script>
-<script defer src="policy-notice.js?v=610f6ade"></script>
+<script defer src="notifications.js?v=ab24d05c"></script>
+<script defer src="property.js?v=ee08c7d7"></script>
+<script defer src="policy-config.js?v=51dfba70"></script>
+<script defer src="policy-notice.js?v=4a0c410a"></script>
 </body>
 </html>

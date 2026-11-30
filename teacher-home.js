@@ -228,6 +228,17 @@ async function stopSharing() {
   closeShareModal();
 }
 
+function updateNewClassBaseSetup() {
+  const enabled = NC_MODE !== "template" && document.querySelector('input[name="ncStart"][value="base"]').checked;
+  const select = document.getElementById("ncTerms");
+  updateBaseTemplateTermPicker(select, enabled);
+  document.getElementById("ncBaseDetails").classList.toggle("hidden", !enabled);
+  if (enabled) {
+    document.getElementById("ncBaseList").innerHTML = t29BaseTemplateSummary(select.value)
+      .map(t => `<li>${escapeHtml(t)}</li>`).join("");
+  }
+}
+
 function openNewClassModal(mode) {
   NC_MODE = mode;
   showMsg("");
@@ -239,12 +250,10 @@ function openNewClassModal(mode) {
   startWrap.classList.toggle("hidden", mode === "template");
   if (mode !== "template") {
     document.querySelector('input[name="ncStart"][value="base"]').checked = true;
-    const list = document.getElementById("ncBaseList");
-    if (!list.children.length && typeof t29BaseTemplateSummary === "function") {
-      list.innerHTML = t29BaseTemplateSummary().map(t => `<li>${escapeHtml(t)}</li>`).join("");
-    }
+    document.getElementById("ncTerms").selectedIndex = 0;
     document.getElementById("ncBaseDetails").open = false;
   }
+  updateNewClassBaseSetup();
   if (mode === "template") {
     if (ALL_CLASSES.filter(c => c.isOwner).length === 0) {
       alert("You don't have any classes yet to copy settings from. Create a brand new class first.");
@@ -275,7 +284,7 @@ async function submitNewClass(e) {
     const res = NC_MODE === "template"
       ? await createClassFromTemplate(CURRENT.username, name, document.getElementById("ncTemplate").value)
       : (startChoice === "base" && typeof createClassFromBaseTemplate === "function")
-        ? await createClassFromBaseTemplate(CURRENT.username, name)
+        ? await createClassFromBaseTemplate(CURRENT.username, name, document.getElementById("ncTerms").value)
         : await createClassForTeacher(CURRENT.username, name);
     if (!res.ok) {
       document.getElementById("ncMsg").innerHTML = `<div class="error-msg">${res.error}</div>`;
