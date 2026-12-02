@@ -227,9 +227,6 @@ async function render() {
     : "No job assigned";
 
   renderGoals(me);
-  try {
-    renderTodo(Object.assign({ username: CURRENT.username }, me), await classWithBudgetHistory(cls, CURRENT.classCode));
-  } catch (e) { console.warn("To-do list failed:", e); }
 
   const lockReasons = await getModuleLockReasons(me.username, me.classCode);
   const lockedModules = Object.keys(lockReasons);
@@ -237,11 +234,32 @@ async function render() {
 
   await renderSideHustle(me, cls, lockedModules);
 
-  // Fetch the class roster once and reuse it for both the leaderboard and
-  // the classmates table below — these used to each independently call
-  // getClassStudents(), which batches one Firestore read PER STUDENT, so
-  // every render() was reading every student in the class twice over.
-  const allStudents = await getRosterForRender(me, cls);
+  // Keep the last three days of activity, including older records without a timestamp.
+  // Individual gambling bets appear on the Gambling page. Buy-ins and cash-outs stay here.
+  const activityCutoff = Date.now() - 3 * 24 * 3600 * 1000;
+  const my = cls.txns
+    .filter(t => txnBelongsTo(t, me.username) && t.type !== "gambling" && (t.ts === undefined || t.ts >= activityCutoff))
+    .slice(0, 200);
+  const needsTeacherName = cls.teacher && my.some(t =>
+    (t.type === "transfer" || t.type === "automation") && (t.from === cls.teacher || t.to === cls.teacher));
+
+  // The budget archive, roster and teacher profile can all load together.
+  // The leaderboard and classmates table share the same roster.
+  const [budgetClass, allStudents, gain, teacher] = await Promise.all([
+    classWithBudgetHistory(cls, CURRENT.classCode).catch(e => {
+      console.warn("To-do budget history could not be loaded:", e);
+      return cls;
+    }),
+    getRosterForRender(me, cls),
+    stockAllTimeGain(me.username, me.classCode),
+    needsTeacherName ? getClassTeacherDisplay(cls).catch(e => {
+      console.warn("Could not load the teacher's display name:", e);
+      return null;
+    }) : null
+  ]);
+  try {
+    renderTodo(Object.assign({ username: CURRENT.username }, me), budgetClass);
+  } catch (e) { console.warn("To-do list failed:", e); }
 
   // net worth leaderboard
   const board = await classLeaderboard(me.classCode, me.username, allStudents);
@@ -295,7 +313,6 @@ async function render() {
   // All-time compares the current value and purchase cost of shares still
   // held. Sold shares are excluded. A "*" only flags held shares whose
   // purchase cost wasn't recorded, never missing sales from the activity log.
-  const gain = await stockAllTimeGain(me.username, me.classCode);
   cls.companies.forEach(co => {
     const mine = co.holders[me.username] || 0;
     const mondayPrice = companyPriceAtDate(co, mondayKey);
@@ -321,19 +338,6 @@ async function render() {
   const allTimeNote = document.getElementById("allTimeNote");
   if (allTimeNote) allTimeNote.classList.toggle("hidden", gain.complete);
 
-  // my transactions — last 3 days only (txns carry a raw "ts" epoch-ms
-  // alongside the display "date" string; very old entries from before
-  // "ts" existed don't have one, so those are kept rather than hidden).
-  // Individual gambling bets ("gambling") are left out of this general feed
-  // on purpose — they now have their own dedicated list on the Gambling
-  // module's Account tab (see renderGamblingAccountRecent in gambling.js) —
-  // but buying into/cashing out of the gambling account still shows up
-  // here like any other money movement, since those touch the student's
-  // main cash balance.
-  const activityCutoff = Date.now() - 3 * 24 * 3600 * 1000;
-  const my = cls.txns
-    .filter(t => txnBelongsTo(t, me.username) && t.type !== "gambling" && (t.ts === undefined || t.ts >= activityCutoff))
-    .slice(0, 200);
   document.getElementById("noTxns").classList.toggle("hidden", my.length > 0);
   const tbody = document.getElementById("txnTable");
   tbody.innerHTML = "";
@@ -341,7 +345,6 @@ async function render() {
   const bankPreview = [];
   const nameCache = {};
   for (const s of allStudents) nameCache[s.username] = s.name;
-  const teacher = await getClassTeacherDisplay(cls);
   if (teacher) nameCache[teacher.username] = teacher.name;
   const nameOf = u => nameCache[u] || u;
   my.forEach(t => {

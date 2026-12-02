@@ -6,10 +6,25 @@
   "use strict";
 
   if ("serviceWorker" in navigator && window.isSecureContext) {
-    const register = () => navigator.serviceWorker.register("notif-sw.js?v=19f82189")
+    const register = () => navigator.serviceWorker.register("notif-sw.js?v=3e2c0eae")
       .catch(() => { /* the app can still use the network */ });
-    if (document.readyState === "complete") register();
-    else window.addEventListener("load", register, { once: true });
+    const onHomepage = document.body?.id === "home";
+    let registrationTimer;
+    const afterLoad = () => {
+      // Give a first-time visitor a moment to open Log in before precaching begins.
+      if (onHomepage && !navigator.serviceWorker.controller) {
+        clearTimeout(registrationTimer);
+        registrationTimer = setTimeout(register, 1500);
+      } else {
+        register();
+      }
+    };
+    if (onHomepage) {
+      window.addEventListener("pagehide", () => clearTimeout(registrationTimer));
+      window.addEventListener("pageshow", e => { if (e.persisted && !navigator.serviceWorker.controller) afterLoad(); });
+    }
+    if (document.readyState === "complete") afterLoad();
+    else window.addEventListener("load", afterLoad, { once: true });
   }
 
   var bar = null, hideTimer = null;

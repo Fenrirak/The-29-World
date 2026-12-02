@@ -254,27 +254,16 @@ html.dark-mode .auth-home{color:var(--heading-text)}
   <div class="site-footer-copy">© 2026 29 World™. All rights reserved.</div>
 </footer>
 
-<!-- These were the only non-deferred scripts on any page in the app — every
-     other page (bank.html, gambling.html, teacher.html, ...) already loads
-     this same stack with `defer`. That meant this specific page, the very
-     first thing every visitor's browser loads, blocked on three external
-     Firebase fetches plus the large local data layer before it could paint or
-     parse anything else — the slowest possible page to hit that cost on,
-     since there's nothing cached yet and no connection warmed up. `defer`
-     lets the HTML parse and paint immediately while these load in the
-     background, in the same relative order, still finishing before
-     DOMContentLoaded — matching how every other page already does it. -->
 <script type="module" src="firebase-init.js?v=d7bdcd49"></script>
 <script defer src="icons.js?v=434561ec"></script>
-<script defer src="offline.js?v=ab499dbe"></script>
-<script defer src="data-core.js?v=4d89a7e7"></script>
-<script defer src="data-money.js?v=d923b99b"></script>
-<script defer src="data-life.js?v=b1c57345"></script>
-<script defer src="data-property.js?v=0c1a0c05"></script>
-<script defer src="data-markets.js?v=dd8b9459"></script>
-<script defer src="base-template.js?v=a920bc65"></script>
+<script defer src="offline.js?v=22128dca"></script>
+<script defer src="data-core.js?v=bff2a7e0"></script>
+<script defer src="on-demand.js?v=8865de24"></script>
+<script defer src="base-template-options.js?v=2587ecbb"></script>
 <script defer src="policy-config.js?v=b82a48b1"></script>
 <script>
+const loginScriptsReady = new Promise(resolve => document.addEventListener("DOMContentLoaded", resolve, { once: true }));
+
 // Paint the role and account tab icons.
 function paintIcons() {
   if (typeof icon !== "function") return;
@@ -316,14 +305,13 @@ function showTeacherSpecial(which) {
   });
   document.getElementById("teacher-subtabs").classList.add("hidden");
   document.getElementById("msg").innerHTML = "";
+  const pend = typeof t29PendingRecovery === "function" ? t29PendingRecovery() : {};
   if (which === "forgot") {
-    const pend = t29PendingRecovery();
     const lu = document.getElementById("l-username").value.trim();
     if (!document.getElementById("f-username").value) document.getElementById("f-username").value = (lu && !lu.includes("@")) ? lu : (pend.username || "");
     if (!document.getElementById("f-email").value) document.getElementById("f-email").value = lu.includes("@") ? lu : (pend.email || "");
   }
   if (which === "reset") {
-    const pend = t29PendingRecovery();
     document.getElementById("r-username").value = pend.username || "";
     document.getElementById("r-email").value = pend.email || "";
   }
@@ -416,10 +404,16 @@ async function withBusyButton(form, busyText, fn) {
   }
   document.getElementById("msg").innerHTML = "";
   try {
+    await loginScriptsReady;
+    if (!window.T29_AUTH_READY) {
+      showMsg("Couldn't connect to sign-in. Check your internet connection and reload the page.", false);
+      return false;
+    }
+    await window.T29_AUTH_READY;
     return await fn();
   } catch (err) {
     console.error(err);
-    showMsg(t29IsConnectionError(err)
+    showMsg(typeof t29IsConnectionError === "function" && t29IsConnectionError(err)
       ? "Can't connect right now. Check your internet connection and try again."
       : "Something went wrong. Please try again.", false);
     return false;
@@ -574,6 +568,11 @@ async function doTeacherSignupInner(e) {
   const coTeacherCode = document.getElementById("t-co-code").value;
   if (/\s/.test(username)) { showMsg("Usernames can't have spaces. Try something like smith.m", false); return false; }
   const email = document.getElementById("t-email").value.trim();
+  const useBaseTemplate = classMode === "create" && startChoice === "base";
+  // Prepare the class tools before creating the account, so a failed download can be retried safely.
+  const classScripts = classMode === "later" ? [] : ["data-money.js?v=d923b99b", "data-life.js?v=b1c57345"];
+  if (useBaseTemplate) classScripts.push("data-property.js?v=0c1a0c05", "base-template.js?v=2f65ec53");
+  await Promise.all(classScripts.map(t29LoadScript));
   const res = await createTeacherAndClass(name, username, password, className, { title, lastName: last, email, classMode, coTeacherCode });
   if (!res.ok) {
     if (res.setupPending) {
@@ -584,7 +583,7 @@ async function doTeacherSignupInner(e) {
     return false;
   }
   if (typeof t29RecordPolicyAck === "function") t29RecordPolicyAck(username);
-  if (classMode === "create" && startChoice === "base" && typeof applyBaseTemplateToClass === "function") {
+  if (useBaseTemplate) {
     try {
       const applied = await applyBaseTemplateToClass(res.code, terms);
       if (!applied.ok) throw new Error(applied.error);
@@ -629,6 +628,7 @@ async function doStudentSignupInner(e) {
   const username = document.getElementById("s-username").value.trim();
   const password = document.getElementById("s-password").value;
   if (/\s/.test(username)) { showMsg("Usernames can't have spaces. Try something like sam.lee", false); return false; }
+  await t29LoadScript("data-money.js?v=d923b99b"); // The welcome grant uses the reporting and budget ledger helpers.
   const res = await createStudentAccount(name, username, password, code);
   if (!res.ok) { showMsg(res.error, false); return false; }
   if (typeof t29RecordPolicyAck === "function") t29RecordPolicyAck(username);

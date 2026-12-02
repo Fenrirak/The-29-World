@@ -24,8 +24,8 @@
    several times a week, so they scale gently with the time factor (x1 / x1.5 / x2).
    See t29BaseTemplateScale and t29BaseTemplateData.
 
-   Loaded after the data-*.js files, because it reuses their helpers (the
-   same cleaners the teacher's own forms use), so everything here has the
+   Uses helpers from the data-*.js files (the same cleaners the teacher's
+   own forms use), so everything here has the
    exact shape the rest of the app expects. Nothing in this file touches
    students, balances or history — a base-template class starts empty.
 ====================================================================== */
@@ -558,25 +558,6 @@ const BT_COMPANIES = [
 
 /* ---------------- Builder ---------------- */
 function _btMoney(n) { return Math.round(Number(n) * 100) / 100; }
-
-// Term options the teacher can choose from when picking the base template.
-// Pass the chosen `terms` number to createClassFromBaseTemplate / applyBaseTemplateToClass
-// (and to t29BaseTemplateSummary for the "what's included" panel). Default is 1.
-const T29_BASE_TEMPLATE_TERM_OPTIONS = [
-  { terms: 1, label: "1 term", weeks: 10, blurb: "About 10 weeks. Small prices, quick results." },
-  { terms: 2, label: "2 terms", weeks: 20, blurb: "About 20 weeks. Big-ticket prices and limits are doubled." },
-  { terms: 4, label: "4 terms (full year)", weeks: 40, blurb: "About 40 weeks. Big-ticket prices and limits are 4x, with longer loans, mortgages and promotions." }
-];
-
-function updateBaseTemplateTermPicker(select, enabled) {
-  if (!select.options.length) {
-    for (const { terms, label, weeks } of T29_BASE_TEMPLATE_TERM_OPTIONS) {
-      select.add(new Option(`${label} · about ${weeks} weeks`, terms));
-    }
-  }
-  select.disabled = !enabled;
-  select.parentElement.classList.toggle("hidden", !enabled);
-}
 
 // Scale for a term choice. money: one-off prices, balances and limits (x1 / x2 / x4).
 // Time: weeks-based things (x1 / x1.5 / x2). Recurring cash flows scale by

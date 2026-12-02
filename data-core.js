@@ -1636,41 +1636,54 @@ async function t29SummaryGeneration() {
   const snap = await fdb.collection("classSummaryState").doc("global").get({ source: "server" });
   return snap.exists ? snap.data().generation : 0;
 }
+const _t29ClassSummaryMigrations = new Map();
+function t29StartClassSummaryMigration(markerRef, full, generation) {
+  const username = markerRef.id;
+  if (_t29ClassSummaryMigrations.has(username)) return;
+  const task = (async () => {
+    // Rules check each projection against the current class at commit time.
+    // A concurrent edit can reject a stale projection without marking it complete.
+    for (const [code, cls] of full) {
+      await fdb.collection("classSummaries").doc(code).set({
+        ...t29DeriveClassSummary(code, cls), updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+      });
+    }
+    await fdb.runTransaction(async t => {
+      const state = await t.get(fdb.collection("classSummaryState").doc("global"));
+      const current = state.exists ? state.data().generation : 0;
+      if (current !== generation) throw new Error("Class migration invalidated");
+      t.set(markerRef, { version: 1, generation });
+    });
+  })().catch(e => console.warn("Class summary migration deferred:", e))
+    .finally(() => _t29ClassSummaryMigrations.delete(username));
+  _t29ClassSummaryMigrations.set(username, task);
+}
 async function getTeacherClasses(username) {
   if (!username) return [];
   await T29_AUTH_READY;
   installReadCache();
+  const markerRef = fdb.collection("classSummaryMigrations").doc(username);
+  let migrationGeneration;
   try {
-    const markerRef = fdb.collection("classSummaryMigrations").doc(username);
     const [generation, marker] = await Promise.all([
       t29SummaryGeneration(), markerRef.get({ source: "server" })
     ]);
-    if (!marker.exists || marker.data().version !== 1 || marker.data().generation !== generation) {
-      const full = await t29ClassListQueries("classes", username);
-      // Rules compare each projection to the CURRENT class at commit time.
-      // Reuse the full-query snapshot instead of downloading every class again.
-      // A concurrent edit rejects a stale projection and falls back below; no
-      // completion marker is written after a failed migration. Individual
-      // writes also keep the rules access budget bounded for large accounts.
-      for (const [code, cls] of full) {
-        await fdb.collection("classSummaries").doc(code).set({
-          ...t29DeriveClassSummary(code, cls), updatedAt: firebase.firestore.FieldValue.serverTimestamp()
-        });
-      }
-      await fdb.runTransaction(async t => {
-        const state = await t.get(fdb.collection("classSummaryState").doc("global"));
-        const current = state.exists ? state.data().generation : 0;
-        if (current !== generation) throw new Error("Class migration invalidated; use full classes");
-        t.set(markerRef, { version: 1, generation });
-      });
+    const migrated = marker.exists && marker.data().version === 1 && marker.data().generation === generation;
+    migrationGeneration = generation;
+    if (migrated) {
+      const summaries = await t29ClassListQueries("classSummaries", username);
+      const current = await t29SummaryGeneration();
+      if (current === generation) return t29ClassListRows(summaries, username, true);
+      migrationGeneration = current;
     }
-    const summaries = await t29ClassListQueries("classSummaries", username);
-    if (await t29SummaryGeneration() !== generation) throw new Error("Class summaries invalidated during read");
-    return t29ClassListRows(summaries, username, true);
   } catch (e) {
     console.warn("Class summaries unavailable; reading full classes:", e);
-    return t29ClassListRows(await t29ClassListQueries("classes", username), username, false);
+    migrationGeneration = undefined;
   }
+  const full = await t29ClassListQueries("classes", username);
+  // The server-confirmed full list can supply the dashboard while summaries are repaired.
+  if (migrationGeneration !== undefined) t29StartClassSummaryMigration(markerRef, full, migrationGeneration);
+  return t29ClassListRows(full, username, false);
 }
 
 // "Create a brand new class" from Home — identical result to the original
@@ -4683,8 +4696,7 @@ function isoWeekKey(d) {
 }
 
 /* ===================== Global page bootstrap =====================
-   This runs on EVERY page that loads the data-*.js files (i.e. every page in the app),
-   regardless of what that page's own init() does. Three jobs:
+   This runs on signed-in app pages regardless of what each page's own init() does.
    1. Make sure the market simulates itself once per NZ calendar day, even
       if nobody happens to visit the Market page that day.
    1b. Same idea for property prices, so they drift daily even if nobody
@@ -4694,8 +4706,10 @@ function isoWeekKey(d) {
       matter which module they're in.
 ================================================================== */
 async function anwGlobalBootstrap() {
+  // Let login redirect the session before starting any classroom economy jobs.
+  if (window.location.pathname.endsWith("/login.html")) return;
   const u = await getSessionUser();
-  if (!u) return; // not logged in (e.g. on the login page) — nothing to do
+  if (!u) return;
   if (u.classCode) {
     // BUGFIX: the auto market/property sims decide "today" via nzDateKey(), which uses the
     // server-corrected clock. This bootstrap ran them BEFORE the clock had synced (market.js and

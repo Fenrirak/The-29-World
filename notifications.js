@@ -1133,7 +1133,7 @@ function notifSaveAlerted(set) {
 async function notifGetSwReg() {
   if (!("serviceWorker" in navigator)) return null;
   try {
-    const reg = await navigator.serviceWorker.register("notif-sw.js?v=19f82189");
+    const reg = await navigator.serviceWorker.register("notif-sw.js?v=3e2c0eae");
     if (!reg.active) await Promise.race([navigator.serviceWorker.ready, new Promise(r => setTimeout(r, 4000))]);
     return reg;
   } catch (e) { return null; }

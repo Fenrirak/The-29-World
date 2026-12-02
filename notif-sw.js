@@ -52,8 +52,11 @@ function pageKey(u) {
   if (p.endsWith("/")) p += "index.html";
   return url.origin + p;
 }
+function canCache(res) {
+  return res?.ok && (res.type === "basic" || res.type === "cors");
+}
 async function putOk(cache, key, res) {
-  if (res && res.ok && (res.type === "basic" || res.type === "cors")) await cache.put(key, res.clone());
+  if (canCache(res)) await cache.put(key, res.clone());
 }
 async function precache() {
   const cache = await caches.open(CACHE);
@@ -61,7 +64,7 @@ async function precache() {
   const sdk = new Set();
   await Promise.all(CORE_PAGES.map(async page => {
     try {
-      const res = await fetch(new Request(page, { cache: "reload" }));
+      const res = await fetch(page, { cache: "no-cache", priority: "low" });
       if (!res.ok) return;
       const html = await res.clone().text();
       await putOk(cache, pageKey(page), res);
@@ -77,16 +80,20 @@ async function precache() {
       }
     } catch (err) { /* offline during install: runtime caching still works later */ }
   }));
-  // The Firebase SDK files that firebase-init.js imports (and the files those import).
-  for (const a of Array.from(assets)) {
-    if (!/\/firebase-init\.js$/.test(new URL(a).pathname)) continue;
-    try {
-      const txt = await (await fetch(a)).text();
-      (txt.match(/https:\/\/www\.gstatic\.com\/firebasejs\/[^"'`\s]+\.js/g) || []).forEach(u => sdk.add(u));
-    } catch (err) { /* ignore */ }
-  }
   await Promise.all(Array.from(assets).map(async a => {
-    try { await putOk(cache, a, await fetch(a)); } catch (err) { /* cached at runtime instead */ }
+    try {
+      const url = new URL(a);
+      let res = url.searchParams.has("v") ? await cache.match(a, { ignoreVary: true }) : null;
+      if (!res) {
+        res = await fetch(a, { priority: "low" });
+        await saveAsset(cache, a, res).catch(() => {});
+      }
+      if (res.ok && url.pathname.endsWith("/firebase-init.js")) {
+        // Reuse this response when finding the pinned Firebase SDK imports.
+        const txt = await res.text();
+        (txt.match(/https:\/\/www\.gstatic\.com\/firebasejs\/[^"'`\s]+\.js/g) || []).forEach(u => sdk.add(u));
+      }
+    } catch (err) { /* cached at runtime instead */ }
   }));
   const seen = new Set();
   async function crawl(urls, depth) {
@@ -95,9 +102,12 @@ async function precache() {
       if (seen.has(u)) return;
       seen.add(u);
       try {
-        const res = await fetch(u, { mode: "cors" });
+        let res = await cache.match(u, { ignoreVary: true });
+        if (!res) {
+          res = await fetch(u, { mode: "cors", priority: "low" });
+          await putOk(cache, u, res).catch(() => {});
+        }
         if (!res.ok) return;
-        await putOk(cache, u, res.clone());
         if (depth < 2) {
           const txt = await res.text();
           const re = /["'](\.{1,2}\/[^"']+\.js|https:\/\/www\.gstatic\.com\/firebasejs\/[^"']+\.js)["']/g;
@@ -112,26 +122,27 @@ async function precache() {
 }
 
 /* ---------------- Fetch strategies ---------------- */
-async function cacheFirst(req) {
+async function cacheFirst(e, req) {
   const cache = await caches.open(CACHE).catch(() => null);
   if (!cache) return fetch(req);
   const hit = await cache.match(req, { ignoreVary: true }).catch(() => null);
   if (hit) return hit;
   const res = await fetch(req);
-  try {
-    if (res.ok && (res.type === "basic" || res.type === "cors")) {
-      const url = new URL(req.url);
-      await cache.put(req, res.clone());
-      // A new ?v=hash replaces the old copy of the same file so the cache doesn't pile up.
-      if (url.origin === self.location.origin && url.search) {
-        for (const k of await cache.keys()) {
-          const ku = new URL(k.url);
-          if (ku.origin === url.origin && ku.pathname === url.pathname && ku.search !== url.search) await cache.delete(k);
-        }
-      }
-    }
-  } catch (err) { /* serving still works */ }
+  if (canCache(res)) {
+    // Let the browser use the network response while the worker saves its copy.
+    e.waitUntil(saveAsset(cache, req, res).catch(() => {}));
+  }
   return res;
+}
+async function saveAsset(cache, req, res) {
+  if (!canCache(res)) return;
+  await cache.put(req, res.clone());
+  const url = new URL(req.url || req);
+  if (url.origin !== self.location.origin || !url.searchParams.has("v")) return;
+  // A cached page can still use the previous revision during an update.
+  const keys = await cache.keys(req, { ignoreSearch: true, ignoreVary: true });
+  const versions = [...new Set(keys.map(key => key.url).filter(key => new URL(key).searchParams.has("v")))];
+  await Promise.all(versions.slice(0, -2).map(key => cache.delete(key, { ignoreVary: true })));
 }
 async function staleWhileRevalidate(e, req) {
   const cache = await caches.open(CACHE).catch(() => null);
@@ -144,24 +155,33 @@ async function staleWhileRevalidate(e, req) {
   if (hit) { e.waitUntil(update.catch(() => {})); return hit; }
   return update;
 }
-async function pageFirstNetwork(e) {
+function pageFirstNetwork(e) {
   const req = e.request;
-  const cache = await caches.open(CACHE).catch(() => null);
-  if (!cache) return fetch(req);
   const key = pageKey(req.url);
-  const hit = await cache.match(key).catch(() => null);
   const net = fetch(req);
+  const cache = caches.open(CACHE).catch(() => null);
+  const cached = cache.then(store => store?.match(key)).catch(() => null);
   // Keep the worker alive to refresh the saved copy even after serving it.
-  e.waitUntil(net.then(res => putOk(cache, key, res)).catch(() => {}));
-  if (!hit) {
-    return net.catch(async () => (await cache.match(pageKey(OFFLINE_URL))) || Response.error());
-  }
+  e.waitUntil(net.then(async res => {
+    if (!canCache(res)) return;
+    const copy = res.clone();
+    await (await cache)?.put(key, copy);
+  }).catch(() => {}));
+
+  const response = net.then(async res => res.status >= 500 ? (await cached) || res : res, async () => {
+    const hit = await cached;
+    if (hit) return hit;
+    const store = await cache;
+    return (await store?.match(pageKey(OFFLINE_URL)).catch(() => null)) || Response.error();
+  });
   // Have a saved copy: use the network if it answers quickly, otherwise the saved copy.
   let timer;
   return Promise.race([
-    net.then(res => (res.status >= 500 ? hit : res)),
-    new Promise(r => { timer = setTimeout(() => r(hit), NAV_TIMEOUT_MS); })
-  ]).catch(() => hit).finally(() => clearTimeout(timer));
+    response,
+    new Promise(resolve => {
+      timer = setTimeout(() => resolve(cached.then(hit => hit || response)), NAV_TIMEOUT_MS);
+    })
+  ]).finally(() => clearTimeout(timer));
 }
 
 self.addEventListener("fetch", e => {
@@ -179,7 +199,7 @@ self.addEventListener("fetch", e => {
     return;
   }
   if (!isSdk && !/\.(?:js|css|json|woff2|png|ico|jpg|jpeg|webp)$/i.test(url.pathname)) return;
-  if (isSdk || url.searchParams.has("v")) { e.respondWith(cacheFirst(req)); return; }
+  if (isSdk || url.searchParams.has("v")) { e.respondWith(cacheFirst(e, req)); return; }
   e.respondWith(staleWhileRevalidate(e, req));
 });
 
