@@ -172,6 +172,21 @@ function wsNormalizeSheet(raw, fallbackModule) {
   return sheet;
 }
 
+function wsValidBackup(backup) {
+  const data = backup?.data;
+  if (backup?.app !== "t29-worksheets" || data?.v !== 1 || !data.sheets ||
+      typeof data.sheets !== "object" || Array.isArray(data.sheets) || !Array.isArray(data.hidden)) return false;
+  if (!data.hidden.every(id => wsSafeId(id) && !Object.hasOwn(data.sheets, id))) return false;
+  return Object.values(data.sheets).every(sheet =>
+    sheet && wsModule(sheet.moduleKey) && Array.isArray(sheet.blocks) && sheet.blocks.every(block => {
+      if (!block || !["heading", "text", "question", "choice", "table", "pagebreak"].includes(block.type)) return false;
+      if (block.type === "table") return Array.isArray(block.cols) && block.cols.length <= 6 &&
+        Array.isArray(block.rows) && block.rows.length <= 20 && block.rows.every(row => Array.isArray(row) && row.length <= block.cols.length);
+      if (block.type === "choice") return Array.isArray(block.options) && block.options.length <= 8;
+      return true;
+    }));
+}
+
 /* Fresh copies of a module's built-in worksheets (safe to mutate). */
 function wsDefaultsFor(key) {
   const mod = wsModule(key);

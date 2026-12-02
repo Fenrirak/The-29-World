@@ -197,9 +197,8 @@ function t29PasswordProblem(pw, label) {
 
 function genCode(len) {
   const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-  let out = "";
-  for (let i = 0; i < len; i++) out += chars[Math.floor(Math.random() * chars.length)];
-  return out;
+  const bytes = crypto.getRandomValues(new Uint8Array(len));
+  return Array.from(bytes, b => chars[b % chars.length]).join("");
 }
 
 // A getClass() on a code that doesn't exist yet is DENIED by firestore.rules
@@ -528,7 +527,15 @@ async function getClassStudents(code, precomputedCls) {
   // data — no such restriction applies. This costs one read per student
   // rather than one per 30. getUser() already coalesces duplicate
   // in-flight requests for the same username.
-  const users = await Promise.all(cls.students.map(u => getUser(u)));
+  const users = await Promise.all(cls.students.map(async name => {
+    try { return await getUser(name); }
+    catch (error) {
+      // A protected legacy profile or stale roster entry must not stop the
+      // rest of the class loading. Connection errors still reach the caller.
+      if (error.code === "permission-denied") return null;
+      throw error;
+    }
+  }));
   // PERF FIX: also hand these fresh copies to the short-lived read cache
   // below (see getUserCached), so code that looks the same students up
   // again a moment later — e.g. the teacher dashboard's lifestyle column
@@ -723,7 +730,7 @@ function t29WatchDoc(col, id, cb) {
     w = { subs: new Set(), has: false, data: null, sig: null, unsub: null, keep: null, dead: false };
     _liveDocs.set(key, w);
     const live = w;
-    const prime = () => { if (live.has && live.data) window._rcSet(col, id, _cloneDoc(live.data), LIVE_TTL_MS); };
+    const prime = () => { if (live.has) window._rcSet(col, id, _cloneDoc(live.data), LIVE_TTL_MS); };
     const tell = (data, info) => live.subs.forEach(fn => {
       try { fn(_cloneDoc(data), info); } catch (e) { console.warn("Live update handler failed:", e); }
     });
@@ -1676,9 +1683,19 @@ async function createClassForTeacher(teacherUsername, className) {
   const code = await _freshClassCode();
   const cls = defaultClassData(code, className.trim(), teacherUsername);
 
-  await classesCol().doc(code).set(cls);
-  await usersCol().doc(teacherUsername).update({ classCode: code });
+  await saveNewTeacherClass(cls, teacherUsername);
   return { ok: true, code };
+}
+
+// Commit the new class, its summary and the teacher's selection together.
+// A retry must never replace an existing class, even after a code collision.
+async function saveNewTeacherClass(cls, teacherUsername) {
+  await fdb.runTransaction(async t => {
+    const ref = classesCol().doc(cls.code);
+    if ((await t.get(ref)).exists) throw new Error("Class code is already in use. Try again.");
+    t.set(ref, cls);
+    t.update(usersCol().doc(teacherUsername), { classCode: cls.code });
+  });
 }
 
 // "New class from an existing template" — starts from the same clean
@@ -1859,8 +1876,7 @@ async function createClassFromTemplate(teacherUsername, className, templateCode)
   const code = await _freshClassCode();
   const cls = _classDataFromTemplate(code, className.trim(), teacherUsername, template);
 
-  await classesCol().doc(code).set(cls);
-  await usersCol().doc(teacherUsername).update({ classCode: code });
+  await saveNewTeacherClass(cls, teacherUsername);
   return { ok: true, code };
 }
 
@@ -1898,38 +1914,37 @@ function genShareToken() {
 // someone else's class, so it can't be fetched from the class itself.
 // Each click refreshes that copy with the class's setup as it is now.
 async function getOrCreateTemplateShare(classCode, teacherUsername) {
-  const cls = await getClass(classCode);
-  if (!cls) return { ok: false, error: "Class not found." };
-  if (cls.teacher !== teacherUsername) return { ok: false, error: "You don't have permission to share this class." };
   const teacher = await getUser(teacherUsername);
-
-  const token = cls.templateShareToken || genShareToken();
-  if (cls.templateShareToken) {
-    // Share records can't be edited (firestore.rules), only replaced, so
-    // the old copy is removed and a fresh one saved under the same token.
-    const existing = await templateSharesCol().doc(token).get();
-    if (existing.exists) await templateSharesCol().doc(token).delete();
-  }
-  await templateSharesCol().doc(token).set({
-    token, classCode, teacher: teacherUsername, createdAt: Date.now(),
-    className: cls.name || "", teacherName: (teacher && teacher.name) || "",
-    template: _templateSnapshot(cls)
+  const ref = classesCol().doc(classCode);
+  return fdb.runTransaction(async t => {
+    const cls = (await t.get(ref)).data();
+    if (!cls || cls.cvDeletionPending) return { ok: false, error: "Class unavailable." };
+    if (cls.teacher !== teacherUsername) return { ok: false, error: "Only the class owner can share its template." };
+    const token = cls.templateShareToken || genShareToken();
+    t.set(templateSharesCol().doc(token), {
+      token, classCode, teacher: teacherUsername, createdAt: Date.now(),
+      className: cls.name || "", teacherName: teacher?.name || "",
+      template: _templateSnapshot(cls)
+    });
+    if (!cls.templateShareToken) t.update(ref, { templateShareToken: token });
+    return { ok: true, token };
   });
-  if (cls.templateShareToken !== token) await classesCol().doc(classCode).update({ templateShareToken: token });
-  return { ok: true, token };
 }
 
 // Invalidates a class's current share link. Sharing again afterwards
 // mints a brand new one.
 async function revokeTemplateShare(classCode, teacherUsername) {
-  const cls = await getClass(classCode);
-  if (!cls) return { ok: false, error: "Class not found." };
-  if (cls.teacher !== teacherUsername) return { ok: false, error: "You don't have permission to manage sharing for this class." };
-  if (cls.templateShareToken) {
-    await templateSharesCol().doc(cls.templateShareToken).delete();
-    await classesCol().doc(classCode).update({ templateShareToken: null });
-  }
-  return { ok: true };
+  const ref = classesCol().doc(classCode);
+  return fdb.runTransaction(async t => {
+    const cls = (await t.get(ref)).data();
+    if (!cls) return { ok: false, error: "Class not found." };
+    if (cls.teacher !== teacherUsername) return { ok: false, error: "Only the class owner can turn off sharing." };
+    if (cls.templateShareToken) {
+      t.delete(templateSharesCol().doc(cls.templateShareToken));
+      t.update(ref, { templateShareToken: null });
+    }
+    return { ok: true };
+  });
 }
 
 // What import-template.html shows before the receiving teacher commits —
@@ -1976,8 +1991,7 @@ async function importSharedTemplate(importingTeacherUsername, token, className) 
   const code = await _freshClassCode();
   const cls = _classDataFromTemplate(code, className.trim(), importingTeacherUsername, template);
 
-  await classesCol().doc(code).set(cls);
-  await usersCol().doc(importingTeacherUsername).update({ classCode: code });
+  await saveNewTeacherClass(cls, importingTeacherUsername);
   return { ok: true, code };
 }
 
@@ -2069,13 +2083,19 @@ async function t29CreateCoTeacherCode(classCode, ownerUsername) {
   if (!cls || cls.teacher !== ownerUsername) return { ok: false, error: "Only the class owner can invite co-teachers." };
   if ((cls.coTeachers || []).length >= T29_MAX_CO_TEACHERS) return { ok: false, error: "This class already has " + T29_MAX_CO_TEACHERS + " co-teachers." };
   const secret = genCode(8);
-  await classesCol().doc(classCode).update({ coTeacherCode: secret });
+  const batch = fdb.batch();
+  batch.set(fdb.collection("coTeacherInvites").doc(classCode), { secret });
+  batch.update(classesCol().doc(classCode), { coTeacherCode: null, hasCoTeacherInvite: true });
+  await batch.commit();
   return { ok: true, code: classCode + "-" + secret };
 }
 async function t29CancelCoTeacherCode(classCode, ownerUsername) {
   const cls = await getClass(classCode);
   if (!cls || cls.teacher !== ownerUsername) return { ok: false, error: "Only the class owner can do this." };
-  await classesCol().doc(classCode).update({ coTeacherCode: null });
+  const batch = fdb.batch();
+  batch.delete(fdb.collection("coTeacherInvites").doc(classCode));
+  batch.update(classesCol().doc(classCode), { coTeacherCode: null, hasCoTeacherInvite: false });
+  await batch.commit();
   return { ok: true };
 }
 // Run by the teacher who wants to join. The class is written to without being
@@ -2088,11 +2108,14 @@ async function t29JoinAsCoTeacher(teacherUsername, input) {
   if (!m) return { ok: false, error: "That doesn't look like a co-teacher code. It looks like F7K2M-AB12CD34." };
   const [, classCode, secret] = m;
   try {
-    await classesCol().doc(classCode).update({
+    const batch = fdb.batch();
+    batch.update(classesCol().doc(classCode), {
       coTeachers: firebase.firestore.FieldValue.arrayUnion(teacherUsername),
       coTeacherJoin: secret,
-      coTeacherCode: null
+      coTeacherCode: null, hasCoTeacherInvite: false
     });
+    batch.delete(fdb.collection("coTeacherInvites").doc(classCode));
+    await batch.commit();
   } catch (e) {
     if (t29IsConnectionError(e)) throw e;
     return { ok: false, error: "That code didn't work. It may have been used already, cancelled, or the class already has 2 co-teachers. Ask the class owner for a new one." };
@@ -2108,8 +2131,6 @@ async function t29RemoveCoTeacher(classCode, ownerUsername, coUsername) {
     return true;
   });
   if (!allowed) return { ok: false, error: "Only the class owner can do this." };
-  // Best effort: stop their account pointing at this class (they may not have it open).
-  await usersCol().doc(coUsername).update({ classCode: "" }).catch(() => {});
   return { ok: true };
 }
 async function t29LeaveAsCoTeacher(classCode, username) {
@@ -2165,34 +2186,39 @@ async function deleteClassPermanently(teacherUsername, classCode) {
       await batch.commit();
     }
     await deleteCareerSubmissions(classCode);
-    // Family links first, while the student docs that name them still exist.
-    await Promise.all((closingClass.students || []).map(u => _deleteParentViewFor(u)));
-    await Promise.all((closingClass.students || []).map(u => fdb.runTransaction(async t => {
-      const user = usersCol().doc(u);
-      const snap = await t.get(user);
-      if (!snap.exists || snap.data().classCode !== classCode) return;
-      t.delete(user);
-      t.delete(fdb.collection("careerProfiles").doc(u));
-    })));
-    if (cls.templateShareToken) {
-      await templateSharesCol().doc(cls.templateShareToken).delete();
+    // Checkpoint each student with their roster entry. A retry after a lost
+    // connection resumes at the remaining names.
+    const classRef = classesCol().doc(classCode);
+    for (const username of closingClass.students || []) {
+      await fdb.runTransaction(async t => {
+        const current = (await t.get(classRef)).data();
+        if (!current?.students?.includes(username)) return;
+        const user = usersCol().doc(username);
+        const student = (await t.get(user)).data();
+        if (student?.role === "student" && student.classCode === classCode) {
+          t29DeleteStudentDocuments(t, user, student);
+        }
+        t.update(classRef, { students: current.students.filter(name => name !== username) });
+      });
     }
     // Stop new applications via cvDeletionPending before closing outstanding ones.
     const requests = await t29PendingJoinRequests(classCode).get({ source: "server" });
     for (const request of requests.docs) {
       await usersCol().doc(request.id).update({ joinStatus: "declined" });
     }
-    const removal = fdb.batch();
-    removal.delete(fdb.collection("classAdmission").doc(classCode));
-    removal.delete(classesCol().doc(classCode));
-    await removal.commit();
+    await fdb.runTransaction(async t => {
+      const closing = (await t.get(classRef)).data();
+      if (closing.templateShareToken) t.delete(templateSharesCol().doc(closing.templateShareToken));
+      for (const collection of ["classAdmission", "coTeacherInvites", "presence", "teacherInbox"]) t.delete(fdb.collection(collection).doc(classCode));
+      t.delete(classRef);
+      t.update(usersCol().doc(teacherUsername), { classCode: backTo });
+    });
   } catch (e) {
     console.warn("deleteClassPermanently failed:", e);
     if (previousOpen !== classCode) await usersCol().doc(teacherUsername).update({ classCode: previousOpen }).catch(() => {});
     return { ok: false, error: "Something went wrong deleting the class. Some of it may not have been deleted. Please try again." };
   }
 
-  await usersCol().doc(teacherUsername).update({ classCode: backTo });
   return { ok: true };
 }
 
@@ -2236,7 +2262,7 @@ async function setClassWelcomeGrant(classCode, amount) {
 }
 
 function t29PendingJoinRequests(code) {
-  return usersCol().where("requestedClass", "==", code).where("joinStatus", "==", "pending");
+  return usersCol().where("role", "==", "applicant").where("requestedClass", "==", code).where("joinStatus", "==", "pending");
 }
 
 // Read the policy in the signup transaction so a concurrent toggle is respected.
@@ -2925,8 +2951,8 @@ async function t29DeleteTeacherAccount(username, password) {
    The password check itself happens inside firestore.rules (see
    t29TryMigrateLegacyLogin below) — the browser never reads the old
    password, so nobody else can either. Until a legacy account logs in
-   once, its old password is still on its /users doc, which classmates
-   and the teacher can read like any other classmate's doc. */
+   once, its old password is still on its /users doc. Rules withhold that
+   document from the roster until the claim removes the password. */
 async function t29LoginCore(username, password, keepSignedIn) {
   try {
     await t29PrepareSignIn(false);
@@ -2957,9 +2983,11 @@ async function t29LoginCore(username, password, keepSignedIn) {
   // letter) signed in fine and then found no account. /uidIndex holds the
   // exact username this login belongs to, so use that when it's there.
   const signedInUser = firebase.auth().currentUser;
+  let hasLegacyProof = false;
   if (signedInUser) {
     const idx = await fdb.collection("uidIndex").doc(signedInUser.uid).get().catch(() => null);
     const realName = idx && idx.exists ? idx.data().username : null;
+    hasLegacyProof = typeof idx?.data()?.legacyProof === "string";
     if (typeof realName === "string" && realName && realName.toLowerCase() === username.toLowerCase()) {
       username = realName;
     }
@@ -2981,6 +3009,9 @@ async function t29LoginCore(username, password, keepSignedIn) {
   if (!u) {
     await firebase.auth().signOut().catch(() => {});
     return { ok: false, error: "Incorrect username or password." };
+  }
+  if (hasLegacyProof) {
+    await fdb.collection("uidIndex").doc(signedInUser.uid).set({ username }).catch(() => {});
   }
   return t29SaveLoginSession(u, keepSignedIn);
 }
@@ -3028,10 +3059,13 @@ async function t29TryMigrateLegacyLogin(username, password) {
 // firestore.rules). Safe to call when it's already done — it just fails.
 async function _t29FinishLegacyClaim(username, uid) {
   try {
-    await usersCol().doc(username).update({
+    const batch = fdb.batch();
+    batch.update(usersCol().doc(username), {
       authUid: uid,
       password: firebase.firestore.FieldValue.delete()
     });
+    batch.set(fdb.collection("uidIndex").doc(uid), { username });
+    await batch.commit();
     return true;
   } catch (e) {
     return false;
@@ -3241,45 +3275,43 @@ async function logTxn(classCode, txn, opts) {
 }
 
 async function transferMoney(fromUser, toUser, amount, note, opts) {
-  // BUGFIX (defensive, same as adjustBalance above): coerce here rather
-  // than trusting the caller, so `fromData.balance - amount` can never
-  // silently become string concatenation.
   amount = Math.round((Number(amount) || 0) * 100) / 100;
   const fromRef = usersCol().doc(fromUser);
   const toRef = usersCol().doc(toUser);
-  const from = await getUser(fromUser);
-  const to = await getUser(toUser);
-  if (!from || !to) return { ok: false, error: "User not found." };
-  if (from.classCode !== to.classCode) return { ok: false, error: "You can only send money within your own class." };
   if (!(amount > 0) || !isFinite(amount)) return { ok: false, error: "Enter an amount greater than zero." };
   // Both writes below would hit the same doc and the second would win, leaving the
   // sender with MORE money instead of the same.
   if (fromUser === toUser) return { ok: false, error: "You can't send money to yourself." };
-  const fromIsTeacher = from.role === "teacher";
-
+  const entry = buildLedgerEntry({ type: "transfer", from: fromUser, to: toUser, amount, note: note || "" });
+  let from;
   try {
-    await fdb.runTransaction(async (t) => {
+    from = await fdb.runTransaction(async (t) => {
       const fromSnap = await t.get(fromRef);
       const toSnap = await t.get(toRef);
+      if (!fromSnap.exists || !toSnap.exists) throw new Error("NO_USER");
       const fromData = fromSnap.data();
       const toData = toSnap.data();
+      const classRef = classesCol().doc(fromData.classCode);
+      const cls = (await t.get(classRef)).data();
+      if (!cls || (toData.role === "teacher" ? cls.teacher !== toUser : fromData.classCode !== toData.classCode)) throw new Error("OTHER_CLASS");
+      const fromIsTeacher = fromData.role === "teacher";
       if (!fromIsTeacher) {
         let available = fromData.balance;
-        if (opts?.allowOverdraft && arrangedOverdraftLimit(fromData)) {
-          const cs = await t.get(classesCol().doc(fromData.classCode));
-          if (cs.exists && !cs.data().archived) available = arrangedCashAvailable(fromData, cs.data());
-        }
+        if (opts?.allowOverdraft && !cls.archived && arrangedOverdraftLimit(fromData)) available = arrangedCashAvailable(fromData, cls);
         if (available < amount) throw new Error("BROKE");
       }
       if (!fromIsTeacher) t.update(fromRef, { balance: Math.round((fromData.balance - amount) * 100) / 100 });
       t.update(toRef, { balance: Math.round((toData.balance + amount) * 100) / 100 });
+      t.update(classRef, { txns: appendBudgetLedger(t, classRef, cls, [entry]) });
+      return fromData;
     });
   } catch (e) {
     if (e.message === "BROKE") return { ok: false, error: "You don't have enough money for that." };
+    if (e.message === "OTHER_CLASS") return { ok: false, error: "You can only send money within your own class." };
     return { ok: false, error: "Something went wrong. Please try again." };
   }
-  await logTxn(from.classCode, { type: "transfer", from: fromUser, to: toUser, amount, note: note || "" });
-  if (fromIsTeacher && !(opts && opts.silent)) {
+  await _autoReportCommitted([entry]);
+  if (from.role === "teacher" && !opts?.silent) {
     await t29NotifyStudents(from.classCode, { to: toUser, icon: "coin", tone: "mint",
       title: `Your teacher sent you ${fmtMoney(amount)}`, body: note ? `Note: ${note}` : "It was added to your balance.", href: "bank.html" });
   }
@@ -3289,16 +3321,27 @@ async function transferMoney(fromUser, toUser, amount, note, opts) {
 async function teacherAdjust(teacherUser, studentUser, amount, note, kind) {
   // BUGFIX (defensive, same as adjustBalance/transferMoney above).
   amount = Math.round((Number(amount) || 0) * 100) / 100;
-  const student = await getUser(studentUser);
-  if (!student) return { ok: false, error: "Student not found." };
-  // Nothing is logged (or announced to the student) unless the money
-  // actually moved.
-  if (!(await adjustBalance(studentUser, amount))) return { ok: false, error: "Something went wrong. Please try again." };
-  await logTxn(student.classCode, {
+  if (!Number.isFinite(amount) || !amount) return { ok: false, error: "Enter a nonzero amount." };
+  const entry = buildLedgerEntry({
     type: kind || (amount >= 0 ? "bonus" : "fine"),
     from: teacherUser, to: studentUser, amount: Math.abs(amount), note: note || "",
     announce: true, acknowledged: false
   });
+  try {
+    await fdb.runTransaction(async t => {
+      const userRef = usersCol().doc(studentUser);
+      const student = (await t.get(userRef)).data();
+      if (student?.role !== "student") throw new Error("NO_STUDENT");
+      const classRef = classesCol().doc(student.classCode);
+      const cls = (await t.get(classRef)).data();
+      if (!t29CanTeachClass(cls, teacherUser)) throw new Error("NO_CLASS");
+      t.update(userRef, { balance: Math.round(((student.balance || 0) + amount) * 100) / 100 });
+      t.update(classRef, { txns: appendBudgetLedger(t, classRef, cls, [entry]) });
+    });
+  } catch (e) {
+    return { ok: false, error: "Couldn't apply this adjustment. Please try again." };
+  }
+  await _autoReportCommitted([entry]);
   return { ok: true };
 }
 
@@ -3520,6 +3563,12 @@ async function acknowledgeTxn(classCode, txnId) {
 }
 
 /* ---------------- Remove a student ---------------- */
+function t29DeleteStudentDocuments(t, userRef, student) {
+  if (student.parentViewToken) t.delete(parentViewsCol().doc(student.parentViewToken));
+  if (student.authUid) t.delete(fdb.collection("uidIndex").doc(student.authUid));
+  t.delete(fdb.collection("careerProfiles").doc(student.username));
+  t.delete(userRef);
+}
 async function removeStudent(classCode, studentUser) {
   const classRef = classesCol().doc(classCode);
   const userRef = usersCol().doc(studentUser);
@@ -3528,7 +3577,6 @@ async function removeStudent(classCode, studentUser) {
   // student doc that names the link still exists.
   await userRef.update({ cvDeletionPending: true });
   await deleteCareerSubmissions(classCode, studentUser);
-  await _deleteParentViewFor(studentUser);
   // Both the class-doc cleanup and the user-doc deletion happen in ONE
   // transaction now (they used to be two separate calls — see BUGFIX
   // note below), so a departing student is either fully removed or the
@@ -3537,10 +3585,11 @@ async function removeStudent(classCode, studentUser) {
   // around orphaned (or vice versa).
   await fdb.runTransaction(async (t) => {
     const snap = await t.get(classRef);
-    if (!snap.exists) return;
+    const student = (await t.get(userRef)).data();
+    if (!snap.exists || student?.role !== "student" || student.classCode !== classCode) throw new Error("Student is no longer in this class.");
     const cls = snap.data();
-    cls.companies.forEach(co => {
-      if (co.holders[studentUser]) {
+    (cls.companies || []).forEach(co => {
+      if (co.holders?.[studentUser]) {
         co.availableShares += co.holders[studentUser];
         delete co.holders[studentUser];
       }
@@ -3593,7 +3642,7 @@ async function removeStudent(classCode, studentUser) {
       return { ...l, offers: l.offers.map(o => o.buyer === studentUser && o.status === "open" ? { ...o, status: "withdrawn" } : o) };
     });
     const update = {
-      companies: cls.companies, students: cls.students,
+      companies: cls.companies || [], students: cls.students,
       automations: cls.automations, jobApplications: cls.jobApplications,
       properties: cls.properties || [], vehicles: cls.vehicles || [],
       listings: cls.listings
@@ -3612,8 +3661,7 @@ async function removeStudent(classCode, studentUser) {
     // unreachable from any UI and never cleaned up. Deleting it inside
     // this same transaction means it can no longer happen independently
     // of the rest of the removal.
-    t.delete(userRef);
-    t.delete(fdb.collection("careerProfiles").doc(studentUser));
+    t29DeleteStudentDocuments(t, userRef, student);
   });
   return true;
 }
@@ -3686,9 +3734,30 @@ function payCycleKey(payDay) {
 // the moment pay day arrives (Friday by default, or whatever the class's
 // pay day is set to), so the teacher has to tick it again each cycle.
 async function setJobTaskApproval(classCode, username, approved, opts) {
-  const cls = await getClass(classCode);
-  const weekKey = payCycleKey(cls && cls.payDay);
-  await usersCol().doc(username).update({ jobTaskApproval: { weekKey, approved: !!approved } });
+  const ref = usersCol().doc(username);
+  await fdb.runTransaction(async tx => {
+    const cls = (await tx.get(classesCol().doc(classCode))).data();
+    const user = (await tx.get(ref)).data();
+    if (!cls || cls.archived || !user || user.classCode !== classCode) throw new Error("The class or student is no longer available.");
+    const weekKey = payCycleKey(cls.payDay);
+    const approval = { weekKey, approved: !!approved };
+    const recorded = { ...(user.approvedWageSlips || {}) };
+    for (const day of Object.keys(recorded)) if (wagePaidOn(user, day)) delete recorded[day];
+    delete recorded[weekKey];
+    // Only a teacher's approval on the due date establishes historical terms.
+    // Deductions can be posted later only if the affected account still matches.
+    const job = (cls.jobs || []).find(item => item.id === user.jobId);
+    if (approved && cls.payDay === nzDayName() && job && jobLogType(job) === "tasks" && user.lastWagePaid !== weekKey) {
+      const credit = wageCreditEstimate(cls, user, null);
+      if (Number.isFinite(credit.net) && credit.net >= 0 && credit.gross > 0) {
+        const adjustments = {};
+        if (credit.kiwi) adjustments.kiwiSaver = { before: user.kiwiSaver || null, after: kiwiSaverAfterPay(user, credit.kiwi, weekKey, cls) };
+        if (credit.studentLoan.amount > 0) adjustments.loans = { before: user.loans || null, after: credit.studentLoan.loans };
+        recorded[weekKey] = { classCode, slip: buildPayslip(cls, credit, weekKey), adjustments };
+      }
+    }
+    tx.update(ref, { jobTaskApproval: approval, approvedWageSlips: recorded });
+  });
   if (!(opts && opts.silent)) await t29NotifyStudents(classCode, { to: username, icon: "briefcase", tone: approved ? "mint" : "coral",
     title: approved ? "Your teacher ticked off your job task for this week" : "Your teacher un-ticked your job task for this week",
     body: approved ? "Your wage for this pay cycle is approved." : "Your wage for this pay cycle is on hold until the task is done.", href: "jobs.html" });

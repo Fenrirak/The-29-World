@@ -652,7 +652,7 @@
     reader.onload = async () => {
       let parsed;
       try { parsed = JSON.parse(String(reader.result)); } catch (_) { parsed = null; }
-      if (!parsed || parsed.app !== "t29-worksheets" || !parsed.data) { notify("That file isn't a worksheets backup.", true); return; }
+      if (!wsValidBackup(parsed)) { notify("This file contains an incomplete or unsupported worksheet backup. Your library is unchanged.", true); return; }
       if (!S.sync.status().loaded || navigator.onLine === false || S.sync.status().error) {
         notify("Connect to your account before importing a backup, so your whole worksheet library can be replaced safely.", true); return;
       }
@@ -664,6 +664,7 @@
       render();
       notify("Backup imported.");
     };
+    reader.onerror = () => notify("The backup file could not be read. Choose it again and retry.", true);
     reader.readAsText(file);
   }
 

@@ -214,7 +214,7 @@
     }
     function listen() {
       if (unsub) unsub();
-      unsub = col.onSnapshot(snap => {
+      unsub = col.onSnapshot({ includeMetadataChanges: true }, snap => {
         if (stopped || snap.metadata?.fromCache || snap.metadata?.hasPendingWrites) return;
         const next = Object.create(null);
         snap.forEach(doc => { if (safeId(doc.id)) { const r = record(doc.data(), doc.id); if (r) next[doc.id] = r; } });

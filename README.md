@@ -22,6 +22,8 @@ The homepage has sections for the class overview, setup, a sample payday and pri
 
 ## Running it locally
 
+The [Cloud Functions migration handoff](_cloud-functions/AI-MIGRATION-INSTRUCTIONS.md) contains the inactive package and rehearsal steps for the two background jobs modelled in the operating-cost workbook.
+
 1. Clone the repo.
 2. Serve the folder with any static server, for example `python3 -m http.server`.
 3. Open `http://localhost:8000`.

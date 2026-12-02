@@ -19,11 +19,18 @@
     if (!on) return;
     document.documentElement.classList.add(cls);
     var l = document.createElement('link'); l.rel = 'stylesheet'; l.href = css;
+    function failed() {
+      this.remove();
+      document.documentElement.classList.remove(cls);
+    }
+    l.onerror = failed;
+    l.onload = function () {
+      var s = document.createElement('script'); s.src = js; s.onerror = failed;
+      document.head.appendChild(s);
+    };
     document.head.appendChild(l);
-    var s = document.createElement('script'); s.src = js;
-    document.head.appendChild(s);
   }
-  loadIfOn('t29-sidebar-nav', 'sidebar-nav', 'sidebar-nav.css?v=b6fec886', 'sidebar-nav.js?v=e152f46c');
+  loadIfOn('t29-sidebar-nav', 'sidebar-nav', 'sidebar-nav.css?v=b6fec886', 'sidebar-nav.js?v=f0326b19');
 })();
 </script>
 <title>Term Deposit | 29 World™</title>
@@ -193,21 +200,21 @@ if(k.indexOf('role-teacher')>-1){var l=nav.querySelector('a[data-module="budget"
   <div class="site-footer-copy">© 2026 29 World™. All rights reserved.</div>
 </footer>
 
-<script type="module" src="firebase-init.js?v=e2a7e8cc"></script>
+<script type="module" src="firebase-init.js?v=d7bdcd49"></script>
 <script defer src="icons.js?v=434561ec"></script>
-<script defer src="settings-menu.js?v=0a576868"></script>
+<script defer src="settings-menu.js?v=84b7744f"></script>
 <script defer src="shortcuts.js?v=280acadf"></script>
-<script defer src="offline.js?v=19ce91cb"></script>
-<script defer src="data-core.js?v=be9e2a23"></script>
-<script defer src="data-money.js?v=4c0cac60"></script>
-<script defer src="data-life.js?v=4a6c0d97"></script>
-<script defer src="data-property.js?v=e9bdb98a"></script>
-<script defer src="data-markets.js?v=5b7478f9"></script>
+<script defer src="offline.js?v=ab499dbe"></script>
+<script defer src="data-core.js?v=4d89a7e7"></script>
+<script defer src="data-money.js?v=d923b99b"></script>
+<script defer src="data-life.js?v=5c2a92a0"></script>
+<script defer src="data-property.js?v=0c1a0c05"></script>
+<script defer src="data-markets.js?v=dd8b9459"></script>
 <script defer src="events-ui.js?v=d7f0e69b"></script>
 <script defer src="quiz-gate.js?v=f03b3b40"></script>
-<script defer src="notifications.js?v=ab24d05c"></script>
-<script defer src="termdeposit.js?v=9405380a"></script>
-<script defer src="policy-config.js?v=51dfba70"></script>
-<script defer src="policy-notice.js?v=4a0c410a"></script>
+<script defer src="notifications.js?v=4bee2aa2"></script>
+<script defer src="termdeposit.js?v=0bf357f5"></script>
+<script defer src="policy-config.js?v=b82a48b1"></script>
+<script defer src="policy-notice.js?v=f766cfb0"></script>
 </body>
 </html>

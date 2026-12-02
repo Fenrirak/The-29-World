@@ -1137,7 +1137,7 @@
       const v = l[c.id];
       if (typeof v === "string" && c.list.some(it => it[0] === v)) out[c.id] = v;
     });
-    out.warpaintColor = l && /^#[0-9a-f]{6}$/i.test(l.warpaintColor || "") ? l.warpaintColor.toLowerCase() : "#3a8dff";
+    out.warpaintColor = typeof l?.warpaintColor === "string" && /^#[0-9a-f]{6}$/i.test(l.warpaintColor) ? l.warpaintColor.toLowerCase() : "#3a8dff";
     return out;
   }
   /* ------------------- Epic & Legendary motion ------------------------
@@ -1484,7 +1484,8 @@
     opts = opts || {};
     look = cleanLook(look);
     const ctx = makeCtx();
-    const size = opts.size || 100;
+    const requestedSize = Number(opts.size);
+    const size = Number.isFinite(requestedSize) && requestedSize > 0 ? requestedSize : 100;
     // animate: true/false wins; otherwise only the big editor-size preview (100px+) moves
     const anim = opts.animate === undefined ? size >= 100 : !!opts.animate;
     const gd = GENDERS[look.gender] || GENDERS.neutral;

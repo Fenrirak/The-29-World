@@ -1129,13 +1129,11 @@ function notifSaveAlerted(set) {
   try { localStorage.setItem(notifAlertedKey(NOTIF_USER), JSON.stringify(Array.from(set).slice(-200))); } catch (e) { /* fine */ }
 }
 
-// A service worker is needed to show alerts on phones. If the site already
-// has one we reuse it rather than replace it; otherwise we register ours.
+// Registering the same URL and scope reuses the site's worker.
 async function notifGetSwReg() {
   if (!("serviceWorker" in navigator)) return null;
   try {
-    let reg = await navigator.serviceWorker.getRegistration();
-    if (!reg) reg = await navigator.serviceWorker.register("notif-sw.js?v=1e13e3d5");
+    const reg = await navigator.serviceWorker.register("notif-sw.js?v=19f82189");
     if (!reg.active) await Promise.race([navigator.serviceWorker.ready, new Promise(r => setTimeout(r, 4000))]);
     return reg;
   } catch (e) { return null; }

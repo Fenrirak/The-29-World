@@ -44,10 +44,8 @@ async function openCompany(classCode, name, price, totalShares) {
 }
 
 async function setCompanyPriceRange(classCode, companyId, min, max) {
-  const parsedMin = Number(min), parsedMax = Number(max);
-  if (!Number.isFinite(parsedMin) || !Number.isFinite(parsedMax)) {
-    return { ok: false, error: "Enter valid numbers for the price range." };
-  }
+  const range = marketPriceRange(min, max);
+  if (!range) return { ok: false, error: "Enter a non-negative minimum and a maximum at least as large." };
   const classRef = classesCol().doc(classCode);
   let changed = null;
   await fdb.runTransaction(async (t) => {
@@ -58,7 +56,7 @@ async function setCompanyPriceRange(classCode, companyId, min, max) {
     const co = cls.companies.find(c => c.id === companyId);
     if (!co || co.realSymbol) return;
     const old = co.priceRange || cls.priceRange || { min: 1, max: 5 };
-    co.priceRange = { min: Math.max(0, parsedMin), max: Math.max(0, parsedMax) };
+    co.priceRange = range;
     t.update(classRef, { companies: cls.companies });
     changed = { name: co.name, old, now: co.priceRange, holders: Object.keys(co.holders || {}).filter(u => co.holders[u] > 0) };
   });
@@ -92,12 +90,7 @@ async function updateCompanyPrice(classCode, companyId, newPrice) {
     const co = cls.companies.find(c => c.id === companyId);
     if (!co || co.realSymbol) return;
     const prev = co.price;
-    co.price = Math.max(0.01, parsed);
-    co.history.push(co.price);
-    (co.historyDates = co.historyDates || []).push(nzDateKey());
-    if (co.history.length > 30) co.history.shift();
-    if (co.historyDates.length > 30) co.historyDates.shift();
-    t29AgeSplitMarkers(co);
+    recordMarketPrice(co, Math.max(0.01, parsed));
     t.update(classRef, { companies: cls.companies });
     changed = { name: co.name, prev, price: co.price, holders: Object.assign({}, co.holders || {}) };
   });
@@ -116,16 +109,24 @@ async function updateCompanyPrice(classCode, companyId, newPrice) {
   return { ok: true };
 }
 
+function marketPriceRange(min, max) {
+  if (min == null || max == null || String(min).trim() === "" || String(max).trim() === "") return null;
+  const lo = Number(min), hi = Number(max);
+  return Number.isFinite(lo) && Number.isFinite(hi) && lo >= 0 && hi >= lo ? { min: lo, max: hi } : null;
+}
+
 async function setPriceRange(classCode, min, max) {
+  const now = marketPriceRange(min, max);
+  if (!now) return { ok: false, error: "Enter a non-negative minimum and a maximum at least as large." };
   const before = (await getClass(classCode).catch(() => null)) || {};
   const old = before.priceRange || { min: 1, max: 5 };
-  const now = { min: Math.max(0, Number(min)), max: Math.max(0, Number(max)) };
   await classesCol().doc(classCode).update({ priceRange: now });
   if (old.min !== now.min || old.max !== now.max) {
     await t29NotifyStudents(classCode, { to: "all", icon: "chart", tone: "gold",
       title: "Your teacher changed how much share prices can move",
       body: `The usual daily move is now ${now.min}%–${now.max}% (was ${old.min}%–${old.max}%).`, href: "market.html" });
   }
+  return { ok: true };
 }
 
 // Teacher: whether students can see how far each company's price can move on a simulated day.
@@ -145,6 +146,15 @@ async function setMarketUpChance(classCode, chance) {
   return { ok: true, value };
 }
 
+function recordMarketPrice(co, price) {
+  const history = Array.isArray(co.history) ? co.history.slice(-29) : [co.price];
+  const dates = history.length ? (co.historyDates || []).slice(-history.length) : [];
+  co.history = [...history, price];
+  co.historyDates = [...Array(history.length - dates.length).fill(""), ...dates, nzDateKey()];
+  co.price = price;
+  t29AgeSplitMarkers(co);
+}
+
 // Applies one simulated day's random price move to every company on `cls`
 // IN PLACE, and returns the per-company results. Shared by the auto-trigger
 // and the manual "Simulate a market day" button so both move prices exactly
@@ -160,12 +170,7 @@ function applyMarketDayMoves(cls) {
     // Up with the teacher's chance (cls.marketUpChance, 55% unless changed), down otherwise.
     const direction = Math.random() < upChance / 100 ? 1 : -1;
     const newPrice = Math.max(0.01, Math.round(co.price * (1 + (direction * pct) / 100) * 100) / 100);
-    co.price = newPrice;
-    co.history.push(newPrice);
-    (co.historyDates = co.historyDates || []).push(nzDateKey());
-    if (co.history.length > 30) co.history.shift();
-    if (co.historyDates.length > 30) co.historyDates.shift();
-    t29AgeSplitMarkers(co);
+    recordMarketPrice(co, newPrice);
     results.push({ name: co.name, pct: direction * pct });
   });
   return results;
@@ -180,10 +185,10 @@ function applyMarketDayMoves(cls) {
 // entry before it — both fall back to the oldest price on record, which is
 // the closest honest answer to "what it was worth before we knew about it".
 function companyPriceAtDate(co, dateKey) {
-  const dates = co.historyDates || [];
   const hist = co.history || [];
+  const dates = hist.length ? (co.historyDates || []).slice(-hist.length) : [];
   for (let i = dates.length - 1; i >= 0; i--) {
-    if (dates[i] && dates[i] <= dateKey) return hist[i];
+    if (dates[i] && dates[i] <= dateKey) return hist[hist.length - dates.length + i];
   }
   return hist.length ? hist[0] : co.price;
 }
@@ -221,26 +226,24 @@ async function autoMarketDayIfDue(classCode) {
   if (!cls || cls.archived) return [];
   const todayKey = nzDateKey();
   if (cls.lastMarketDayRun === todayKey) return [];
-  if (!cls.companies || cls.companies.length === 0) {
-    await classesCol().doc(classCode).update({ lastMarketDayRun: todayKey }).catch(() => {});
-    return [];
-  }
   const classRef = classesCol().doc(classCode);
   let results = [];
   await fdb.runTransaction(async (t) => {
     results = []; // reset every attempt — this callback can be retried
     const snap = await t.get(classRef);
     if (!snap.exists) return;
-    const liveCls = snap.data();
-    if (liveCls.lastMarketDayRun === todayKey) return;
+    const liveCls = withNewModuleDefaults(snap.data());
+    if (liveCls.archived || liveCls.lastMarketDayRun === todayKey) return;
     results = applyMarketDayMoves(liveCls);
-    t.update(classRef, { companies: liveCls.companies, lastMarketDayRun: todayKey });
+    const changes = { lastMarketDayRun: todayKey };
+    if (results.length) changes.companies = liveCls.companies;
+    t.update(classRef, changes);
   });
   return results;
 }
 
-// TODO(database migration): Restore midnight-only updates when the replacement
-// backend can run the quote importer reliably without a site visit.
+// The scheduled importer runs overnight independently. A site visit can also
+// request newer completed exchange closes between overnight runs.
 async function requestRealStockRefreshIfDue(classCode) {
   const now = trustedNow().getTime();
   const cacheKey = "t29-real-stock-check-until";
@@ -1051,7 +1054,7 @@ async function createListing(username, classCode, { assetType, assetId, price, d
       if (mp.maxActiveListings > 0 && openMine.length >= mp.maxActiveListings) throw new Error("TOO_MANY");
 
       const amount = Math.round(Number(price) * 100) / 100;
-      if (!(amount > 0)) throw new Error("BAD_PRICE");
+      if (!(amount > 0) || !Number.isFinite(amount)) throw new Error("BAD_PRICE");
       const bounds = marketplacePriceBounds(cls, sellable.refPrice);
       if (amount < bounds.min) throw new Error("UNDER_MIN");
       if (bounds.max !== null && amount > bounds.max) throw new Error("OVER_MAX");
@@ -1133,7 +1136,7 @@ async function updateListing(username, classCode, listingId, { price, descriptio
       if (!_marketplaceStillOwns(cls, user, l)) throw new Error("GONE");
 
       const amount = Math.round(Number(price) * 100) / 100;
-      if (!(amount > 0)) throw new Error("BAD_PRICE");
+      if (!(amount > 0) || !Number.isFinite(amount)) throw new Error("BAD_PRICE");
       const bounds = marketplacePriceBounds(cls, l.refPrice);
       if (amount < bounds.min) throw new Error("UNDER_MIN");
       if (bounds.max !== null && amount > bounds.max) throw new Error("OVER_MAX");
@@ -1234,7 +1237,7 @@ async function teacherRemoveListing(classCode, listingId, reason) {
    (at the listed price) and "Accept offer" (at the haggled price) route
    through here, so the money movement, the ownership transfer and the
    guards can never drift apart between the two paths. */
-async function _settleListing(classCode, listingId, buyerUsername, agreedPrice, pay, units, lockPrice) {
+async function _settleListing(classCode, listingId, buyerUsername, agreedPrice, pay, units, offerId) {
   // units = how many copies change hands at agreedPrice EACH (Buy now is always 1; an accepted offer can be more).
   units = Math.max(1, Math.floor(Number(units) || 1));
   const classRef = classesCol().doc(classCode);
@@ -1243,39 +1246,23 @@ async function _settleListing(classCode, listingId, buyerUsername, agreedPrice, 
   // sale comes out of the account they picked as their Trade Centre default.
   const fromDefault = !!(pay && pay.fromDefault);
 
-  // The seller's username lives on the listing, which we can only read
-  // inside the transaction — but a transaction's reads must all happen
-  // before its writes, and we can't build a doc ref for someone we
-  // haven't read yet. So: read the class doc once first, purely to learn
-  // who the seller is, then do the real, fully-guarded work in the
-  // transaction below with all three refs already in hand. Nothing from
-  // this peek is trusted for the actual sale — it's all re-read and
-  // re-checked against live data inside the transaction.
-  const peek = withNewModuleDefaults(await getClass(classCode));
-  if (!peek) return { ok: false, error: "Class not found." };
-  const peekListing = (peek.listings || []).find(l => l.id === listingId);
-  if (!peekListing) return { ok: false, error: "That listing couldn't be found." };
-  if (peekListing.seller === buyerUsername) return { ok: false, error: "You can't buy your own listing." };
-
   const buyerRef = usersCol().doc(buyerUsername);
-  const sellerRef = usersCol().doc(peekListing.seller);
-
+  let entries = [];
   try {
     await fdb.runTransaction(async (t) => {
       const classSnap = await t.get(classRef);
-      const buyerSnap = await t.get(buyerRef);
-      const sellerSnap = await t.get(sellerRef);
-      if (!classSnap.exists || !buyerSnap.exists || !sellerSnap.exists) throw new Error("NOT_FOUND");
+      if (!classSnap.exists) throw new Error("NOT_FOUND");
       const cls = withNewModuleDefaults(classSnap.data());
-      const buyer = Object.assign({ username: buyerUsername }, buyerSnap.data());
-      const seller = Object.assign({ username: peekListing.seller }, sellerSnap.data());
       const mp = cls.marketplace;
-      if (!mp.enabled) throw new Error("OFF");
-
+      if (cls.archived || !mp.enabled) throw new Error("OFF");
       const listing = cls.listings.find(l => l.id === listingId);
       if (!listing) throw new Error("NOT_FOUND");
       if (listing.status !== "active") throw new Error("CLOSED");
-      if (listing.seller !== seller.username) throw new Error("NOT_FOUND");
+      const sellerRef = usersCol().doc(listing.seller);
+      const [buyerSnap, sellerSnap] = await Promise.all([t.get(buyerRef), t.get(sellerRef)]);
+      if (!buyerSnap.exists || !sellerSnap.exists) throw new Error("NOT_FOUND");
+      const buyer = Object.assign({ username: buyerUsername }, buyerSnap.data());
+      const seller = Object.assign({ username: listing.seller }, sellerSnap.data());
       if (listing.seller === buyerUsername) throw new Error("OWN_LISTING");
       if (units > listingQuantity(listing) || (listing.assetType !== "store" && units !== 1)) throw new Error("QTY");
       if (!_marketplaceStillOwns(cls, seller, listing)) throw new Error("GONE");
@@ -1284,10 +1271,19 @@ async function _settleListing(classCode, listingId, buyerUsername, agreedPrice, 
       if (listing.assetType !== "store" && pendingBigEventFor(cls, seller.username, listing.assetType, listing.assetId)) throw new Error("SELLER_BIG_EVENT");
 
       const price = Math.round(Number(agreedPrice) * 100) / 100;
-      if (!(price > 0)) throw new Error("BAD_PRICE");
+      if (!(price > 0) || !Number.isFinite(price)) throw new Error("BAD_PRICE");
       // Buy now: the listing must still be at the price the buyer was shown (the seller may have just edited it).
-      if (lockPrice && Math.round(Number(listing.price) * 100) !== Math.round(price * 100)) throw new Error("PRICE_CHANGED");
-      const total = Math.round(price * units * 100) / 100; // everything the buyer pays for all the copies
+      const offer = offerId && (listing.offers || []).find(item => item.id === offerId);
+      if (offerId) {
+        const status = fromDefault ? "open" : "countered";
+        const currentPrice = fromDefault ? offer?.amount : offer?.counter?.amount;
+        if (!mp.allowOffers || offer?.status !== status || offer.buyer !== buyerUsername ||
+            offerQuantity(offer) !== units || currentPrice !== price) throw new Error("OFFER_CHANGED");
+        offer.status = "accepted";
+      }
+      if (!offerId && Math.round(Number(listing.price) * 100) !== Math.round(price * 100)) throw new Error("PRICE_CHANGED");
+      const total = Math.round(price * 100) * units / 100;
+      if (!Number.isSafeInteger(Math.round(price * 100) * units)) throw new Error("BAD_PRICE");
       const buyerIsTeacher = buyer.role === "teacher";
       // Paying by credit card works for things (store items, vehicles) — not for a
       // house, which in real life is settled by bank transfer. A part-payment is
@@ -1405,18 +1401,27 @@ async function _settleListing(classCode, listingId, buyerUsername, agreedPrice, 
       }
       if (listing.assetType === "store") buyerUpdate.storeItems = buyer.storeItems;
       if (storePaidMoved && buyer.storePaid) buyerUpdate.storePaid = buyer.storePaid;
-      t.update(buyerRef, buyerUpdate);
+      if (Object.keys(buyerUpdate).length) t.update(buyerRef, buyerUpdate);
 
       const sellerUpdate = { balance: Math.round((seller.balance + proceeds) * 100) / 100 };
       if (listing.assetType === "store") sellerUpdate.storeItems = seller.storeItems;
       if (storePaidMoved) sellerUpdate.storePaid = seller.storePaid;
       t.update(sellerRef, sellerUpdate);
 
-      t.update(classRef, {
-        listings: cls.listings,
-        vehicles: cls.vehicles,
-        properties: cls.properties
-      });
+      const quantityLabel = units > 1 ? units + " × " : "";
+      const label = MARKETPLACE_ASSET_LABEL[listing.assetType] || "Item";
+      entries = purchaseTxnParts(buyerUsername, buyPay, "Trade Centre", {
+        type: "p2p-buy", from: buyerUsername, to: seller.username, amount: total,
+        note: 'Bought from a classmate: ' + quantityLabel + listing.name + ' (' + label + ')' + (units > 1 ? ' at ' + fmtMoney(price) + ' each' : '')
+      }).concat({
+        type: "p2p-sell", to: seller.username, from: buyerUsername, amount: proceeds,
+        note: 'Sold to a classmate: ' + quantityLabel + listing.name + (fee > 0 ? ' (' + fmtMoney(fee) + ' market fee deducted)' : '')
+      }).map(buildLedgerEntry);
+      const changes = { listings: cls.listings };
+      if (listing.assetType === "vehicle") changes.vehicles = cls.vehicles;
+      if (listing.assetType === "property") changes.properties = cls.properties;
+      changes.txns = appendBudgetLedger(t, classRef, cls, entries.slice().reverse());
+      t.update(classRef, changes);
 
       receipt = { price, units, total, fee, proceeds, name: listing.name, seller: seller.username, assetType: listing.assetType,
         left: listing.status === "active" ? listingQuantity(listing) : 0 };
@@ -1436,21 +1441,14 @@ async function _settleListing(classCode, listingId, buyerUsername, agreedPrice, 
     if (e.message === "NO_LICENCE") return { ok: false, error: "You need a truck licence before you can own that vehicle." };
     if (e.message === "TRUCK_LIMIT") return { ok: false, error: "You can only own one truck at a time." };
     if (e.message === "BAD_PRICE") return { ok: false, error: "That price isn't valid." };
+    if (e.message === "OFFER_CHANGED") return { ok: false, error: "That offer has changed or closed. Refresh the listing to see the latest offers." };
     if (e.message === "PRICE_CHANGED") return { ok: false, error: "The seller just changed the price. Have another look at the new price and try again." };
     if (e.message === "QTY") return { ok: false, error: "There aren't that many left any more. The listing has changed." };
     if (e.message === "NOT_FOUND") return { ok: false, error: "That listing couldn't be found." };
     return { ok: false, error: "Something went wrong. Please try again." };
   }
 
-  const label = MARKETPLACE_ASSET_LABEL[receipt.assetType] || "Item";
-  await logPurchaseTxn(classCode, buyerUsername, buyPay, "Trade Centre", {
-    type: "p2p-buy", from: buyerUsername, to: receipt.seller, amount: receipt.total,
-    note: `Bought from a classmate: ${receipt.units > 1 ? receipt.units + " × " : ""}${receipt.name} (${label})` + (receipt.units > 1 ? ` at ${fmtMoney(receipt.price)} each` : "")
-  });
-  await logTxn(classCode, {
-    type: "p2p-sell", to: receipt.seller, from: buyerUsername, amount: receipt.proceeds,
-    note: `Sold to a classmate: ${receipt.units > 1 ? receipt.units + " × " : ""}${receipt.name}` + (receipt.fee > 0 ? ` (${fmtMoney(receipt.fee)} market fee deducted)` : "")
-  });
+  await _autoReportCommitted(entries);
   return Object.assign({ ok: true }, receipt);
 }
 
@@ -1464,10 +1462,10 @@ async function setMarketplacePayDefault(username, useCard) {
 // price, so a seller editing it a moment before someone taps "Buy" can't change what the buyer agreed to pay.
 async function buyListing(username, classCode, listingId, pay, expectedPrice) {
   const cls = withNewModuleDefaults(await getClassCached(classCode));
-  const listing = (cls.listings || []).find(l => l.id === listingId);
+  const listing = cls?.listings?.find(l => l.id === listingId);
   if (!listing) return { ok: false, error: "That listing couldn't be found." };
   const shown = expectedPrice === undefined || expectedPrice === null ? listing.price : Number(expectedPrice);
-  return await _settleListing(classCode, listingId, username, shown, pay, undefined, true);
+  return await _settleListing(classCode, listingId, username, shown, pay);
 }
 
 // amount = the price for ONE copy; quantity = how many copies the offer is for (store items can be
@@ -1488,7 +1486,7 @@ async function makeOffer(username, classCode, listingId, amount, note, quantity)
     if (!l || l.status !== "active") { error = "That listing is no longer for sale."; return; }
     if (l.seller === username) { error = "You can't make an offer on your own listing."; return; }
     const value = Math.round(Number(amount) * 100) / 100;
-    if (!(value > 0)) { error = "Enter a price greater than zero."; return; }
+    if (!(value > 0) || !Number.isFinite(value)) { error = "Enter a price greater than zero."; return; }
     const qtyRaw = quantity === undefined || quantity === null || String(quantity).trim() === "" ? 1 : Number(quantity);
     if (!Number.isInteger(qtyRaw) || qtyRaw < 1) { error = "Enter how many you want. A whole number, 1 or more."; return; }
     const have = listingQuantity(l);
@@ -1515,6 +1513,7 @@ async function makeOffer(username, classCode, listingId, amount, note, quantity)
 // reason: optional, only kept when an offer/counter is declined, and shown to the other student. It gets the same
 // school-appropriate check as payment reasons (enforced here so it can't be skipped), and is capped at 140 characters.
 async function setOfferStatus(username, classCode, listingId, offerId, status, reason) {
+  if (!["declined", "withdrawn"].includes(status)) return { ok: false, error: "Unknown offer action." };
   const why = status === "declined" ? String(reason || "").replace(/\s+/g, " ").trim() : "";
   if (why.length > 140) return { ok: false, error: "Please keep the reason to 140 characters or fewer." };
   if (why) { const g = await t29NoteGate(username, why); if (g) return g; }
@@ -1560,7 +1559,7 @@ async function counterOffer(username, classCode, listingId, offerId, amount, not
     const o = (l.offers || []).find(x => x.id === offerId);
     if (!o || o.status !== "open") { error = "That offer is no longer open."; return; }
     const value = Math.round(Number(amount) * 100) / 100;
-    if (!(value > 0)) { error = "Enter a price greater than zero."; return; }
+    if (!(value > 0) || !Number.isFinite(value)) { error = "Enter a price greater than zero."; return; }
     const bounds = marketplacePriceBounds(cls, l.refPrice);
     if (value < bounds.min) { error = `Prices can't go below ${fmtMoney(bounds.min)} each for this item.`; return; }
     if (bounds.max !== null && value > bounds.max) { error = `Prices can't go above ${fmtMoney(bounds.max)} each for this item.`; return; }
@@ -1574,7 +1573,7 @@ async function counterOffer(username, classCode, listingId, offerId, amount, not
 // The buyer accepts the seller's counter: a normal sale at the countered price, paid however the buyer chooses now.
 async function acceptCounter(username, classCode, listingId, offerId, pay) {
   const cls = withNewModuleDefaults(await getClass(classCode));
-  const l = (cls.listings || []).find(x => x.id === listingId);
+  const l = cls?.listings?.find(x => x.id === listingId);
   if (!l) return { ok: false, error: "That listing couldn't be found." };
   if (l.status !== "active") return { ok: false, error: "That listing is no longer for sale." };
   const o = (l.offers || []).find(x => x.id === offerId);
@@ -1582,49 +1581,20 @@ async function acceptCounter(username, classCode, listingId, offerId, pay) {
   if (o.buyer !== username) return { ok: false, error: "That isn't your offer." };
   const wanted = offerQuantity(o);
   if (wanted > listingQuantity(l)) return { ok: false, error: `This was for ${wanted}, but only ${listingQuantity(l)} ${listingQuantity(l) === 1 ? "is" : "are"} left. Decline it and send a new offer.` };
-  const res = await _settleListing(classCode, listingId, username, o.counter.amount, pay || {}, wanted);
-  if (!res.ok) return res;
-  const classRef = classesCol().doc(classCode);
-  await fdb.runTransaction(async (t) => {
-    const snap = await t.get(classRef);
-    if (!snap.exists) return;
-    const live = withNewModuleDefaults(snap.data());
-    const ll = live.listings.find(x => x.id === listingId);
-    const oo = ll && (ll.offers || []).find(x => x.id === offerId);
-    if (!oo) return;
-    oo.status = "accepted";
-    t.update(classRef, { listings: live.listings });
-  });
-  return res;
+  return _settleListing(classCode, listingId, username, o.counter.amount, pay || {}, wanted, offerId);
 }
 
 async function acceptOffer(username, classCode, listingId, offerId) {
   const cls = withNewModuleDefaults(await getClass(classCode));
-  const l = (cls.listings || []).find(x => x.id === listingId);
+  const l = cls?.listings?.find(x => x.id === listingId);
   if (!l) return { ok: false, error: "That listing couldn't be found." };
   if (l.seller !== username) return { ok: false, error: "That isn't your listing." };
   if (l.status !== "active") return { ok: false, error: "That listing is no longer for sale." };
   const o = (l.offers || []).find(x => x.id === offerId);
   if (!o || o.status !== "open") return { ok: false, error: "That offer is no longer open." };
-  // The sale itself re-validates everything (funds, ownership, the lot).
-  // Marking the offer "accepted" only means anything once the sale has
-  // actually gone through, so that write happens after it, never before.
   const wanted = offerQuantity(o);
   if (wanted > listingQuantity(l)) return { ok: false, error: `This offer is for ${wanted}, but only ${listingQuantity(l)} ${listingQuantity(l) === 1 ? "is" : "are"} left. Decline it and let them send a new one.` };
-  const res = await _settleListing(classCode, listingId, o.buyer, o.amount, { fromDefault: true }, wanted);
-  if (!res.ok) return res;
-  const classRef = classesCol().doc(classCode);
-  await fdb.runTransaction(async (t) => {
-    const snap = await t.get(classRef);
-    if (!snap.exists) return;
-    const live = withNewModuleDefaults(snap.data());
-    const ll = live.listings.find(x => x.id === listingId);
-    if (!ll) return;
-    const oo = (ll.offers || []).find(x => x.id === offerId);
-    if (oo) oo.status = "accepted";
-    t.update(classRef, { listings: live.listings });
-  });
-  return res;
+  return _settleListing(classCode, listingId, o.buyer, o.amount, { fromDefault: true }, wanted, offerId);
 }
 
 /* ===================== Gambling (Roulette) ===================== */
@@ -1758,6 +1728,7 @@ async function buyIntoGamblingAccount(username, classCode, amount) {
   amount = cleanAmount(amount);
   const userRef = usersCol().doc(username);
   const classRef = classesCol().doc(classCode);
+  const entry = buildLedgerEntry({ type: "gambling-buyin", from: username, amount, note: "Bought in to Gambling: " + fmtMoney(amount) });
   let newBalance = 0;
   try {
     await fdb.runTransaction(async (t) => {
@@ -1775,6 +1746,7 @@ async function buyIntoGamblingAccount(username, classCode, amount) {
       acc.balance = Math.round((acc.balance + amount) * 100) / 100;
       acc.boughtInToday = Math.round((acc.boughtInToday + amount) * 100) / 100;
       newBalance = acc.balance;
+      if (!t29SvActive()) t.update(classRef, {txns: appendBudgetLedger(t, classRef, cls, [entry])});
       t.update(userRef, { balance: Math.round((user.balance - amount) * 100) / 100, gamblingAccount: acc });
     });
   } catch (e) {
@@ -1785,7 +1757,6 @@ async function buyIntoGamblingAccount(username, classCode, amount) {
     if (e.message === "OVER_CAP") return { ok: false, error: "That's over today's buy-in limit." };
     return { ok: false, error: "Something went wrong. Please try again." };
   }
-  queueGamblingLog(classCode, { type: "gambling-buyin", from: username, amount, note: `Bought in to Gambling: ${fmtMoney(amount)}` });
   return { ok: true, balance: newBalance };
 }
 
@@ -1801,11 +1772,12 @@ async function cashOutGamblingAccount(username, classCode, amount) {
     if (!(amount > 0)) return { ok: false, error: "Enter an amount greater than zero." };
   }
   const userRef = usersCol().doc(username);
+  const classRef = classesCol().doc(classCode);
   let cashedOut = 0;
   try {
     await fdb.runTransaction(async (t) => {
-      const snap = await t.get(userRef);
-      if (!snap.exists) throw new Error("NOT_FOUND");
+      const [snap, cls] = await Promise.all([t.get(userRef), t.get(classRef)]);
+      if (!snap.exists || !cls.exists) throw new Error("NOT_FOUND");
       const user = snap.data();
       const acc = gamblingAccountToday(user);
       if (!(acc.balance > 0)) throw new Error("EMPTY");
@@ -1814,37 +1786,20 @@ async function cashOutGamblingAccount(username, classCode, amount) {
       cashedOut = requestedAll ? acc.balance : Math.min(amount, acc.balance);
       const newBalance = Math.round((user.balance + cashedOut) * 100) / 100;
       acc.balance = Math.round((acc.balance - cashedOut) * 100) / 100;
+      if (!t29SvActive()) {
+        const entry = buildLedgerEntry({type: "gambling-cashout", to: username, amount: cashedOut, note: "Cashed out from Gambling: " + fmtMoney(cashedOut)});
+        t.update(classRef, {txns: appendBudgetLedger(t, classRef, cls.data(), [entry])});
+      }
       t.update(userRef, { balance: newBalance, gamblingAccount: acc });
     });
   } catch (e) {
     if (e.message === "EMPTY") return { ok: false, error: "There's nothing in your gambling account to cash out." };
     return { ok: false, error: "Something went wrong. Please try again." };
   }
-  queueGamblingLog(classCode, { type: "gambling-cashout", to: username, amount: cashedOut, note: `Cashed out from Gambling: ${fmtMoney(cashedOut)}` });
   return { ok: true, amount: cashedOut };
 }
 
-// Applies a stake/payout delta to the gambling account balance (used for
-// every bet, escrow, and settlement — Roulette and Blackjack alike).
-// `delta` doubles as the net-profit delta too: since escrow debits and
-// their matching later credits always sum to the round's true profit or
-// loss, just folding every single movement into netToday keeps it correct
-// without having to special-case "which calls count as a settlement".
-// Teachers are exempt entirely (parallels adjustBalance's "teachers have
-// unlimited funds" — see above), so this silently no-ops for them.
-// Gambling activity-log writes are slow (a transaction on the whole class doc) and the money has
-// already moved by the time they run, so they're queued in the background instead of making every
-// bet/buy-in/cash-out wait for them. gamblingLedgerSettled() lets a page wait before re-reading the log.
-let _gamblingLedgerPending = Promise.resolve();
-function queueGamblingLog(classCode, txn, opts) {
-  const p = logTxn(classCode, txn, opts).catch(e => console.error("Couldn't log gambling activity:", e));
-  _gamblingLedgerPending = Promise.all([_gamblingLedgerPending, p]).then(() => {});
-  return p;
-}
-function gamblingLedgerSettled() { return Promise.all([_gamblingLedgerPending, _bjLedgerPending]).then(() => {}); }
-
-// Builds a ledger entry exactly the way logTxn() builds one (same id/date/ts fields), so the SAME object can be fed
-// into the money transaction's report totals (reportFieldsForTxn) and then written to the class log by logTxn(..., { entry }).
+// Each round uses the same entry for the class ledger and its report totals.
 function buildLedgerEntry(txn) { return Object.assign({ id: uid("t"), date: nowStr(), ts: Date.now() }, txn); }
 
 // recordReportActivity()'s maths, for a user doc the caller has ALREADY read inside its own transaction. Returns the
@@ -1864,68 +1819,18 @@ function reportFieldsForTxn(userData, username, entry) {
   } catch (e) { return null; }
 }
 
-// `extra` (optional) is extra fields to save in the SAME write as the balance change, saving a round-trip.
-// `reportEntry` (optional) is the ledger entry for this movement: its rolling report totals are written in the same
-// transaction too (res.reported), instead of a second transaction on the same user doc afterwards.
-// Teachers have no balance to change, so nothing is written for them (res.wrote is false).
-async function adjustGamblingAccount(username, delta, dailyWinLimit, extra, reportEntry) {
-  const ref = usersCol().doc(username);
-  let winLimitHit = false, wrote = false, reported = false;
-  try {
-    await fdb.runTransaction(async (t) => {
-      reported = false;
-      const snap = await t.get(ref);
-      if (!snap.exists) throw new Error("NO_USER");
-      const user = snap.data();
-      if (user.role === "teacher") return;
-      const acc = gamblingAccountToday(user);
-      const newBalance = Math.round((acc.balance + delta) * 100) / 100;
-      // Re-validate the balance fresh, inside the transaction — same fix
-      // as buyIntoGamblingAccount. Every caller already does a snapshot
-      // check before calling this, but that check is a stale read taken
-      // outside any transaction, so two concurrent debits (double-click,
-      // two tabs) can both pass it and both land here. Rejecting a debit
-      // that would push the account negative closes that race instead of
-      // silently letting the balance go negative.
-      if (newBalance < 0) throw new Error("INSUFFICIENT");
-      acc.balance = newBalance;
-      acc.netToday = Math.round((acc.netToday + delta) * 100) / 100;
-      if (dailyWinLimit && acc.netToday >= dailyWinLimit) acc.winLimitHit = true;
-      winLimitHit = acc.winLimitHit;
-      const rep = reportEntry ? reportFieldsForTxn(user, username, reportEntry) : null;
-      reported = !!rep;
-      t.update(ref, Object.assign({ gamblingAccount: acc }, extra || {}, rep || {}));
-      wrote = true;
-    });
-    return { ok: true, winLimitHit, wrote, reported };
-  } catch (e) {
-    return { ok: false, winLimitHit: false, insufficientFunds: e.message === "INSUFFICIENT" };
-  }
-}
-
-// selection: array of numbers (0-36) chosen by the student, meaning
-// depends on betType. Returns { ok, error } or resolves via a gambling
-// account update (see adjustGamblingAccount above).
 async function placeRouletteBet(username, classCode, betType, betAmount, selection) {
-  // Fast path: the class settings come from the cache (they don't change as a side effect of a bet),
-  // and every check that needs the student's own data (lock, win limit, balance) plus the balance
-  // change itself happen inside ONE transaction. That's a single database round-trip before the wheel
-  // can start, instead of a separate read, a transaction and a log write one after the other.
-  betAmount = cleanAmount(betAmount); // whole cents
-  const cls = withNewModuleDefaults(await getClassCached(classCode));
-  if (!cls) return { ok: false, error: "Class not found." };
-  const g = cls.gambling;
-  if (!g.enabled) return { ok: false, error: "Your teacher has temporarily turned off gambling for this class." };
+  betAmount = cleanAmount(betAmount);
   if (!(betAmount > 0)) return { ok: false, error: "Enter a bet amount greater than zero." };
-  if (betAmount < g.minBet || betAmount > g.maxBet) return { ok: false, error: `Bets must be between ${fmtMoney(g.minBet)} and ${fmtMoney(g.maxBet)}.` };
-
+  if (!Array.isArray(selection) || (betType !== "oddEven" && selection.some(n => !Number.isInteger(n) || n < 0 || n > 36)))
+    return { ok: false, error: "Choose numbers on the roulette table." };
   let valid = false;
   if (betType === "straightUp") { valid = selection.length === 1 && selection[0] >= 0 && selection[0] <= 36; }
   else if (betType === "split") { valid = selection.length === 2 && isValidSplit(selection[0], selection[1]); }
   else if (betType === "street") { valid = isValidStreet(selection); }
   else if (betType === "corner") { valid = isValidCorner(selection); }
   else if (betType === "sixLine") { valid = isValidSixLine(selection); }
-  else if (betType === "oddEven") { valid = selection[0] === "odd" || selection[0] === "even"; }
+  else if (betType === "oddEven") { valid = selection.length === 1 && (selection[0] === "odd" || selection[0] === "even"); }
   else return { ok: false, error: "Unknown bet type." };
   if (!valid) return { ok: false, error: "That's not a valid bet for this type." };
 
@@ -1935,54 +1840,48 @@ async function placeRouletteBet(username, classCode, betType, betAmount, selecti
   else if (betType === "oddEven") win = spin !== 0 && ((selection[0] === "odd") === rouletteIsOdd(spin));
   else win = selection.includes(spin);
 
-  const multiplier = g.payouts[betType] || 0;
-  const { net: taxedWinnings, taxAmount } = win ? applyTaxToIncome(cls, "gambling", betAmount * multiplier) : { net: 0, taxAmount: 0 };
-  // Bet amount is deducted; on a win, the taxed winnings are credited back (winnings only, stake already "spent").
-  const netChange = win ? taxedWinnings : -betAmount;
-
-  // Same entry as before (same fields/text), built up front so the bet transaction can also fold this bet into the
-  // student's rolling report totals - one transaction instead of a second one on the same doc after the log write.
-  const logBody = {
-    type: "gambling", from: username, amount: Math.abs(netChange), bet: betAmount,
-    note: `Roulette (${betTypeLabel(betType)}): ${win ? "WON" : "lost"}. Ball landed on ${spin}` + (win && taxAmount > 0 ? ` (${fmtMoney(taxAmount)} tax withheld)` : "")
-  };
-  const logEntry = buildLedgerEntry(logBody);
-  let reported = false;
-  let hitWinLimit = false;
+  const ref = usersCol().doc(username), classRef = classesCol().doc(classCode);
   try {
-    const ref = usersCol().doc(username);
-    await fdb.runTransaction(async (t) => {
-      hitWinLimit = false;
-      reported = false;
-      const snap = await t.get(ref);
-      if (!snap.exists) throw new Error("NO_USER");
-      const user = snap.data();
+    const result = await fdb.runTransaction(async t => {
+      const [student, classroom] = await Promise.all([t.get(ref), t.get(classRef)]);
+      if (!student.exists || !classroom.exists) return { ok: false, error: "The account or class could not be found." };
+      const cls = withNewModuleDefaults(classroom.data()), g = cls.gambling, user = student.data();
+      if (cls.archived || !g.enabled) return { ok: false, error: "Your teacher has temporarily turned off gambling for this class." };
+      if (betAmount < g.minBet || betAmount > g.maxBet)
+        return { ok: false, error: "Bets must be between " + fmtMoney(g.minBet) + " and " + fmtMoney(g.maxBet) + "." };
       if (isModuleLockedForStudentFromData(cls, user, username, "gambling")) throw new Error("LOCKED");
-      if (user.role === "teacher") return; // teachers have unlimited funds — nothing to change
       const acc = gamblingAccountToday(user);
-      if (acc.winLimitHit) throw new Error("WIN_LIMIT");
-      if (acc.balance < betAmount) throw new Error("INSUFFICIENT");
-      const newBalance = Math.round((acc.balance + netChange) * 100) / 100;
-      if (newBalance < 0) throw new Error("INSUFFICIENT");
-      acc.balance = newBalance;
-      acc.netToday = Math.round((acc.netToday + netChange) * 100) / 100;
-      if (g.dailyWinLimit && acc.netToday >= g.dailyWinLimit) acc.winLimitHit = true;
-      hitWinLimit = acc.winLimitHit;
-      const rep = reportFieldsForTxn(user, username, logEntry);
-      reported = !!rep;
-      t.update(ref, Object.assign({ gamblingAccount: acc }, rep || {}));
+      if (user.role !== "teacher") {
+        if (acc.winLimitHit) return { ok: false, error: escapeHtml(g.winLimitMessage || "") || "You've hit today's winning limit." };
+        if (acc.balance < betAmount) return { ok: false, error: "You don't have enough in your gambling account for that bet. Buy in first." };
+      }
+      const {net, taxAmount} = win ? applyTaxToIncome(cls, "gambling", betAmount * (g.payouts[betType] || 0)) : {net:0, taxAmount:0};
+      const netChange = win ? net : -betAmount;
+      const entry = buildLedgerEntry({
+        type:"gambling", from:username, amount:Math.abs(netChange), bet:betAmount,
+        note: "Roulette (" + betTypeLabel(betType) + "): " + (win ? "WON" : "lost") + ". Ball landed on " + spin +
+          (taxAmount > 0 ? " (" + fmtMoney(taxAmount) + " tax withheld)" : "")
+      });
+      const preview = t29SvActive();
+      let rep = null;
+      if (user.role !== "teacher") {
+        acc.balance = cleanAmount(acc.balance + netChange);
+        acc.netToday = cleanAmount(acc.netToday + netChange);
+        if (g.dailyWinLimit && acc.netToday >= g.dailyWinLimit) acc.winLimitHit = true;
+        rep = !preview && reportFieldsForTxn(user, username, entry);
+        t.update(ref, Object.assign({gamblingAccount:acc}, rep || {}));
+      }
+      if (!preview) t.update(classRef, {txns:appendBudgetLedger(t, classRef, cls, [entry])});
+      return {ok:true, spin, win, netChange, hitWinLimit:acc.winLimitHit, winLimitMessage:acc.winLimitHit ? g.winLimitMessage : null,
+        pendingReport: !rep && !preview ? entry : null};
     });
+    if (result.pendingReport) await recordReportActivity(username, result.pendingReport);
+    delete result.pendingReport;
+    return result;
   } catch (e) {
-    if (e.message === "NO_USER") return { ok: false, error: "User not found." };
     if (e.message === "LOCKED") return { ok: false, error: await moduleLockedError(username, classCode, "gambling", "Gambling") };
-    if (e.message === "WIN_LIMIT") return { ok: false, error: escapeHtml(g.winLimitMessage || "") || "You've hit today's winning limit and can't gamble again until tomorrow." };
-    if (e.message === "INSUFFICIENT") return { ok: false, error: "You don't have enough in your gambling account for that bet. Buy in first." };
     return { ok: false, error: "Something went wrong placing that bet. Please try again." };
   }
-  // The log entry is written in the background while the wheel spins (see queueGamblingLog).
-  queueGamblingLog(classCode, logBody, { entry: logEntry, reportDone: reported });
-
-  return { ok: true, spin, win, netChange, hitWinLimit, winLimitMessage: hitWinLimit ? g.winLimitMessage : null };
 }
 function betTypeLabel(t) {
   return { straightUp: "Straight up", split: "Split", street: "Street", corner: "Corner", sixLine: "Six line", oddEven: "Odd/Even" }[t] || t;
@@ -2364,7 +2263,7 @@ async function startBlackjackRound(username, classCode, betAmount) {
     const insuranceOffered = dealerUp.r === "A";
 
     round = {
-      shoe, betAmount, humanSeat, botSeats, bots,
+      id: uid("bj"), revision: 0, shoe, betAmount, humanSeat, botSeats, bots,
       dealer: { up: dealerUp, hole: dealerHole, cards: [], revealed: false },
       insurance: { offered: insuranceOffered, resolved: !insuranceOffered, taken: false, amount: 0 },
       hands: [{ cards: humanCards, bet: betAmount, doubled: false, isSplitAces: false, status: "playing" }],
@@ -2379,224 +2278,128 @@ async function startBlackjackRound(username, classCode, betAmount) {
     return { ok: false, error: "Something went wrong dealing that round. Please try again." };
   }
 
-  // The debit is a transaction on this user's doc. This used to run in
-  // parallel with a plain update of lastBjSeat on that SAME doc, which could
-  // land between the transaction's read and its commit and force Firestore to
-  // abort and retry it (extra round-trips on every Deal). lastBjSeat is now
-  // saved by the blackjackRound write below / in bjSettle instead.
-  const naturalNow = round.hands[0].status === "blackjack" && !round.insurance.offered;
-  // The new round is saved in the same transaction as the debit (one round-trip instead of two).
-  const debitResult = await adjustGamblingAccount(username, -betAmount, cls.gambling.dailyWinLimit,
-    naturalNow ? undefined : { blackjackRound: round, lastBjSeat: round.humanSeat });
-  // adjustGamblingAccount re-validates the balance atomically and can
-  // fail here (e.g. a concurrent bet spent the funds between the stale
-  // check above and now) — the round was only ever built in memory, so
-  // bail out cleanly rather than dealing a round nothing was staked on.
-  if (!debitResult.ok) {
-    return { ok: false, error: "Your gambling balance changed before this bet could be placed. Please try again." };
-  }
-
-  // From here on the bet is escrowed, so any failure must refund it rather
-  // than leave the student down money with no round to show for it.
-  try {
-    if (naturalNow) {
-      return await bjAdvance(username, classCode, round);
-    }
-    if (!debitResult.wrote) await usersCol().doc(username).update({ blackjackRound: round, lastBjSeat: round.humanSeat }); // teachers
-    _bjLiveSet(username, round);
-    return { ok: true, round: bjClientView(round) };
-  } catch (e) {
-    await adjustGamblingAccount(username, betAmount, cls.gambling.dailyWinLimit);
-    return { ok: false, error: "Something went wrong starting that round. Your bet has been refunded. Please try again." };
-  }
+  return bjCommitRound(username, classCode, round, null, betAmount);
 }
 
-// Applies the human's insurance decision, then checks the dealer's hole
-// card: a dealer blackjack ends the round immediately (insurance pays 2:1;
-// only the ORIGINAL bet is at risk on the main hand — any split/double
-// wagers a player had already placed would be refunded, though at this
-// stage in a round none have been placed yet since insurance is offered
-// before any other action).
-async function blackjackInsurance(username, classCode, takeInsurance) {
-  _bjLive = null;
-  const [user, cls] = await Promise.all([getUser(username), getClass(classCode)]);
-  if (!user || !user.blackjackRound) return { ok: false, error: "No Blackjack round in progress." };
-  const dailyWinLimit = cls && cls.gambling ? cls.gambling.dailyWinLimit : null;
-  const isTeacher = user.role === "teacher";
-  const round = user.blackjackRound;
-  if (round.phase !== "insurance") return { ok: false, error: "Insurance isn't available right now." };
-
-  let insAmount = 0;
-  if (takeInsurance) {
-    insAmount = Math.round((round.betAmount / 2) * 100) / 100;
-    if (!isTeacher && gamblingAccountToday(user).balance < insAmount) return { ok: false, error: "You don't have enough in your gambling account for insurance." };
-    const r = await adjustGamblingAccount(username, -insAmount, dailyWinLimit);
-    // Same re-validation-can-fail case as everywhere else adjustGamblingAccount
-    // is called — the check above is a stale read, this is the real one.
-    if (!r.ok) return { ok: false, error: "Your gambling balance changed before insurance could be taken. Please try again." };
-    round.insurance.taken = true;
-    round.insurance.amount = insAmount;
-  }
-
-  // Everything below only rearranges already-known cards and saves state —
-  // nothing here should realistically throw — but if it ever does, refund
-  // any insurance stake just taken instead of leaving the round stuck with
-  // money gone and nothing saved.
-  try {
-    round.insurance.resolved = true;
-
-    round.dealer.revealed = true;
-    round.dealer.cards = [round.dealer.up, round.dealer.hole];
-    const dealerBJ = bjIsNaturalBlackjack(round.dealer.cards);
-
-    if (dealerBJ) {
-      if (round.insurance.taken) await adjustGamblingAccount(username, round.insurance.amount * 3, dailyWinLimit); // stake back + 2:1
-      if (round.hands[0].status === "blackjack") round.hands[0].status = "push";
-      else round.hands[0].status = "lost-to-dealer-blackjack";
-      round.phase = "dealer";
-      return await bjSettle(username, classCode, round);
-    }
-
-    round.dealer.revealed = false; // hide it again until the human's play is done
-    if (round.hands[0].status === "blackjack") {
-      round.phase = "dealer";
-      return await bjSettle(username, classCode, round);
-    }
-    round.phase = "playing";
-    await usersCol().doc(username).update({ blackjackRound: round });
-    _bjLiveSet(username, round);
-    return { ok: true, round: bjClientView(round) };
-  } catch (e) {
-    if (insAmount > 0) await adjustGamblingAccount(username, insAmount, dailyWinLimit);
-    return { ok: false, error: "Something went wrong resolving insurance. Any insurance stake has been refunded. Please try again." };
-  }
+// Older saved rounds have a creation timestamp but no id or revision.
+function bjVersion(round) {
+  return round ? String(round.id || round.createdAt || "legacy") + "/" + (round.revision || 0) : null;
 }
 
-function bjActiveHand(round) { return round.hands[round.activeHandIndex]; }
-
-// Moves on to the next hand still marked "playing" (relevant after a
-// split), or into the dealer's turn once every human hand is resolved.
-async function bjAdvance(username, classCode, round) {
-  let next = round.hands.findIndex(h => h.status === "playing");
-  if (next === -1) {
-    round.phase = "dealer";
-    _bjLive = null;
-    return await bjSettle(username, classCode, round);
-  }
-  round.activeHandIndex = next;
-  await usersCol().doc(username).update({ blackjackRound: round });
-  _bjLiveSet(username, round);
-  return { ok: true, round: bjClientView(round) };
+async function blackjackInsurance(username, classCode, takeInsurance, shownVersion) {
+  const user = await getUser(username);
+  const round = user?.blackjackRound;
+  if (!round || round.phase !== "insurance") return { ok: false, error: "Insurance is no longer available. Refresh the table." };
+  const expected = bjVersion(round);
+  if (shownVersion != null && shownVersion !== expected) return { ok: false, error: "The table has changed. Refresh to see your current round." };
+  const stake = takeInsurance ? Math.round(round.betAmount * 50) / 100 : 0;
+  round.insurance = { ...round.insurance, taken: !!takeInsurance, amount: stake, resolved: true };
+  const dealerBJ = bjIsNaturalBlackjack([round.dealer.up, round.dealer.hole]);
+  if (dealerBJ) round.hands[0].status = round.hands[0].status === "blackjack" ? "push" : "lost-to-dealer-blackjack";
+  round.phase = "playing";
+  return bjCommitRound(username, classCode, round, expected, stake);
 }
 
-async function blackjackAction(username, classCode, action) {
-  // getClassCached, not getClass: every hit/stand/double/split click ran
-  // through here paid for a full fresh class-doc fetch just to read
-  // cls.gambling.dailyWinLimit, a teacher-configured number that doesn't
-  // change mid-round — by far the single most-clicked action in the app,
-  // with no animation to hide a slow mobile round-trip behind. The cache
-  // is invalidated instantly on any real write to this doc, so this only
-  // ever skips a redundant re-fetch, never serves genuinely stale settings.
-  const fast = (action === "hit" || action === "stand") && _bjLive && _bjLive.username === username && Date.now() - _bjLive.at < 60000;
-  // The class doc is only needed for dailyWinLimit, which only double/split use (they move money). Hit/stand never
-  // touch it, so they no longer pay a class-doc read each.
-  const needsCls = action === "double" || action === "split";
-  const [user, cls] = await Promise.all([fast ? null : getUser(username), needsCls ? getClassCached(classCode) : null]);
-  const round = fast ? JSON.parse(JSON.stringify(_bjLive.round)) : (user && user.blackjackRound);
-  if (!round) return { ok: false, error: "No Blackjack round in progress." };
-  const dailyWinLimit = cls && cls.gambling ? cls.gambling.dailyWinLimit : null;
-  const isTeacher = !!user && user.role === "teacher";
-  if (round.phase !== "playing") return { ok: false, error: "It's not your turn to act." };
-  const hand = bjActiveHand(round);
+async function blackjackAction(username, classCode, action, shownVersion) {
+  const user = await getUser(username);
+  const round = user?.blackjackRound;
+  if (!round || round.phase !== "playing") return { ok: false, error: "This round has changed. Refresh the table." };
+  const expected = bjVersion(round);
+  if (shownVersion != null && shownVersion !== expected) return { ok: false, error: "The table has changed. Refresh to see your current round." };
+  const hand = round.hands[round.activeHandIndex];
   if (!hand || hand.status !== "playing") return { ok: false, error: "That hand is already finished." };
-
-  try {
-    if (action === "hit") {
-      hand.cards.push(bjDraw(round.shoe));
-      if (bjIsBust(hand.cards)) hand.status = "bust";
-      else if (bjHandValue(hand.cards).total === 21) hand.status = "stand";
-      return await bjAdvance(username, classCode, round);
+  let stake = 0;
+  if (action === "hit") {
+    hand.cards.push(bjDraw(round.shoe));
+    if (bjIsBust(hand.cards)) hand.status = "bust";
+    else if (bjHandValue(hand.cards).total === 21) hand.status = "stand";
+  } else if (action === "stand") {
+    hand.status = "stand";
+  } else if (action === "double") {
+    if (hand.cards.length !== 2 || hand.doubled || hand.isSplitAces || hand.cards.some(c => c.r === "A"))
+      return { ok: false, error: "You can only double on your first two cards, and not if either card is an Ace." };
+    stake = hand.bet;
+    hand.doubled = true;
+    hand.bet *= 2;
+    hand.cards.push(bjDraw(round.shoe));
+    hand.status = bjIsBust(hand.cards) ? "bust" : "stand";
+  } else if (action === "split") {
+    if (hand.cards.length !== 2 || hand.isSplitAces || round.splitCount >= 2 ||
+        bjCardValue(hand.cards[0].r) !== bjCardValue(hand.cards[1].r)) return { ok: false, error: "That hand can't be split." };
+    stake = hand.bet;
+    const isAces = hand.cards[0].r === "A";
+    const otherCard = hand.cards.pop();
+    hand.cards.push(bjDraw(round.shoe));
+    const newHand = { cards: [otherCard, bjDraw(round.shoe)], bet: stake, doubled: false, isSplitAces: isAces, status: "playing" };
+    if (isAces) {
+      hand.isSplitAces = true;
+      hand.status = newHand.status = "stand";
     }
-
-    if (action === "stand") {
-      hand.status = "stand";
-      return await bjAdvance(username, classCode, round);
-    }
-
-    if (action === "double") {
-      const eligible = hand.cards.length === 2 && !hand.doubled && !hand.isSplitAces && !hand.cards.some(c => c.r === "A");
-      if (!eligible) return { ok: false, error: "You can only double on your first two cards, and not if either card is an Ace." };
-      if (!isTeacher && gamblingAccountToday(user).balance < hand.bet) return { ok: false, error: "You don't have enough in your gambling account to double down." };
-      const debit = await adjustGamblingAccount(username, -hand.bet, dailyWinLimit);
-      if (!debit.ok) return { ok: false, error: "Your gambling balance changed before you could double down. Please try again." };
-      try {
-        hand.doubled = true;
-        hand.bet *= 2;
-        hand.cards.push(bjDraw(round.shoe));
-        hand.status = bjIsBust(hand.cards) ? "bust" : "stand";
-        return await bjAdvance(username, classCode, round);
-      } catch (e) {
-        await adjustGamblingAccount(username, hand.bet / 2, dailyWinLimit); // undo the doubled stake just taken
-        return { ok: false, error: "Something went wrong doubling down. Your extra stake has been refunded. Please try again." };
-      }
-    }
-
-    if (action === "split") {
-      const eligible = hand.cards.length === 2 && !hand.isSplitAces && round.splitCount < 2 &&
-        bjCardValue(hand.cards[0].r) === bjCardValue(hand.cards[1].r);
-      if (!eligible) return { ok: false, error: "That hand can't be split." };
-      if (!isTeacher && gamblingAccountToday(user).balance < hand.bet) return { ok: false, error: "You don't have enough in your gambling account to split." };
-      const splitStake = hand.bet;
-      const debit = await adjustGamblingAccount(username, -splitStake, dailyWinLimit);
-      if (!debit.ok) return { ok: false, error: "Your gambling balance changed before you could split. Please try again." };
-      try {
-        const isAces = hand.cards[0].r === "A";
-        const otherCard = hand.cards.pop();
-        hand.cards.push(bjDraw(round.shoe));
-        const newHand = { cards: [otherCard, bjDraw(round.shoe)], bet: hand.bet, doubled: false, isSplitAces: isAces, status: "playing" };
-        if (isAces) {
-          hand.isSplitAces = true;
-          hand.status = "stand"; // split Aces: exactly one card each, forced stand
-          newHand.status = "stand";
-        }
-        round.hands.splice(round.activeHandIndex + 1, 0, newHand);
-        round.splitCount++;
-        return await bjAdvance(username, classCode, round);
-      } catch (e) {
-        await adjustGamblingAccount(username, splitStake, dailyWinLimit); // undo the split stake just taken
-        return { ok: false, error: "Something went wrong splitting that hand. Your stake has been refunded. Please try again." };
-      }
-    }
-
+    round.hands.splice(round.activeHandIndex + 1, 0, newHand);
+    round.splitCount++;
+  } else {
     return { ok: false, error: "Unknown action." };
-  } catch (e) {
-    return { ok: false, error: "Something went wrong with that action. Please try again." };
+  }
+  return bjCommitRound(username, classCode, round, expected, stake);
+}
+
+// A stake, the hand it buys, and any resulting payout and history commit together.
+// The version is checked on every transaction retry, including moves by another tab.
+async function bjCommitRound(username, classCode, round, expected, stake) {
+  const userRef = usersCol().doc(username), classRef = classesCol().doc(classCode);
+  const next = round.hands.findIndex(hand => hand.status === "playing");
+  const finished = next === -1 && round.phase !== "insurance";
+  if (next !== -1) round.activeHandIndex = next;
+  round.revision = (round.revision || 0) + 1;
+  const preview = t29SvActive();
+  try {
+    const result = await fdb.runTransaction(async t => {
+      const user = (await t.get(userRef)).data();
+      if (!user || bjVersion(user.blackjackRound) !== expected) throw new Error("ROUND_CHANGED");
+      const account = gamblingAccountToday(user);
+      if (!expected && user.role !== "teacher" && account.winLimitHit) throw new Error("WIN_LIMIT");
+      if (user.role !== "teacher" && account.balance < stake) throw new Error("INSUFFICIENT");
+
+      // The computed payout consumes cards. Work on a separate copy for each Firestore retry.
+      const cls = (finished || !expected) ? withNewModuleDefaults((await t.get(classRef)).data()) : null;
+      if ((!expected || finished) && !cls) throw new Error("NO_CLASS");
+      if (!expected && (cls.archived || !cls.gambling.enabled || !cls.blackjack.enabled ||
+          round.betAmount < cls.blackjack.minBet || round.betAmount > cls.blackjack.maxBet ||
+          isModuleLockedForStudentFromData(cls, user, username, "gambling"))) throw new Error("BET_CHANGED");
+      const settlement = finished ? bjSettlement(username, JSON.parse(JSON.stringify(round)), cls) : null;
+      const update = { blackjackRound: finished ? null : round, lastBjSeat: round.humanSeat };
+      const delta = (settlement ? settlement.credit : 0) - stake;
+      if (user.role !== "teacher" && (delta || finished)) {
+        account.balance = cleanAmount(account.balance + delta);
+        account.netToday = cleanAmount(account.netToday + delta);
+        if (cls?.gambling.dailyWinLimit && account.netToday >= cls.gambling.dailyWinLimit) account.winLimitHit = true;
+        update.gamblingAccount = account;
+      }
+      let reportDone = false;
+      if (settlement && !preview) {
+        const rep = reportFieldsForTxn(user, username, settlement.entry);
+        if (rep) { Object.assign(update, rep); reportDone = true; }
+        t.update(classRef, { txns: appendBudgetLedger(t, classRef, cls, [settlement.entry]) });
+      }
+      t.update(userRef, update);
+      if (!settlement) return { ok: true, round: bjClientView(round) };
+      Object.assign(settlement.round, { hitWinLimit: account.winLimitHit, winLimitMessage: account.winLimitHit ? cls.gambling.winLimitMessage : null });
+      return { ok: true, round: bjClientView(settlement.round), netChange: settlement.round.netChange,
+        hitWinLimit: account.winLimitHit, pendingReport: !preview && !reportDone ? settlement.entry : null };
+    });
+    if (result.pendingReport) await recordReportActivity(username, result.pendingReport);
+    delete result.pendingReport;
+    return result;
+  } catch (error) {
+    if (error.message === "ROUND_CHANGED") return { ok: false, error: "The table changed in another session. Refresh to see your current round." };
+    if (error.message === "WIN_LIMIT") return { ok: false, error: "You have reached today's winning limit." };
+    if (error.message === "BET_CHANGED") return { ok: false, error: "Your class settings changed. Refresh the table before dealing." };
+    if (error.message === "INSUFFICIENT") return { ok: false, error: "Your gambling account has too little money for that stake." };
+    return { ok: false, error: "The table could not confirm this move. Refresh to see your saved round." };
   }
 }
 
-// Dealer plays out (stands on all 17s, hard or soft), then every human
-// hand is settled against it and the round is closed out with a single
-// transaction log entry.
-let _bjLedgerPending = Promise.resolve();
-function bjLedgerSettled() { return _bjLedgerPending; }
-
-// In-memory copy of this student's round as we last saved it. Hit/Stand are by far the most-clicked
-// buttons and used to re-read the user doc from the network before every action; with a fresh copy
-// (under a minute old, same page, tab never left) they skip that read. Double/split, insurance and
-// anything after a reload still read fresh, and leaving the tab discards the copy.
-let _bjLive = null;
-function _bjLiveSet(username, round) {
-  try { _bjLive = { username, at: Date.now(), round: JSON.parse(JSON.stringify(round)) }; } catch (e) { _bjLive = null; }
-}
-if (typeof document !== "undefined") document.addEventListener("visibilitychange", () => { if (!document.hidden) _bjLive = null; });
-
-async function bjSettle(username, classCode, round) {
-  // getClassCached: cls here only feeds tax rates and the win-limit
-  // message/threshold, all teacher-configured and never changed by a
-  // settling round — same reasoning as blackjackAction above. This runs
-  // once per finished hand, i.e. constantly during active play.
-  const cls = withNewModuleDefaults(await getClassCached(classCode));
-
+function bjSettlement(username, round, cls) {
   if (!round.dealer.revealed) {
     round.dealer.revealed = true;
     round.dealer.cards = [round.dealer.up, round.dealer.hole];
@@ -2618,7 +2421,7 @@ async function bjSettle(username, classCode, round) {
     if (h.status === "lost-to-dealer-blackjack" || h.status === "bust") { results.push({ hand: h, outcome: "lost" }); continue; }
 
     const playerVal = bjHandValue(h.cards).total;
-    const playerBJ = bjIsNaturalBlackjack(h.cards) && !h.isSplitAces;
+    const playerBJ = round.hands.length === 1 && bjIsNaturalBlackjack(h.cards);
     let outcome;
     if (playerBJ && !dealerBJ) outcome = "blackjack";
     // Only a blackjack ties a dealer blackjack — a 21 made with three or
@@ -2650,23 +2453,8 @@ async function bjSettle(username, classCode, round) {
     totalCredit += protectedRefund;
   }
 
-  // BUGFIX: insurance is settled directly against the gambling account
-  // back in blackjackInsurance() (stake debited when taken; stake back +
-  // 2:1 credited immediately if the dealer turns out to have blackjack) —
-  // by the time we get here that money has already moved. The round's
-  // headline "won/lost $X overall" figure (netChange, also what gets
-  // written to the ledger below) has to fold that result in correctly:
-  //   - insurance not taken: no effect.
-  //   - insurance taken and LOST (dealer had no blackjack): the stake was
-  //     spent and never came back — a real loss of `amount`.
-  //   - insurance taken and WON (dealer had blackjack): the stake was
-  //     already paid back plus a 2:1 payout, i.e. a real PROFIT of
-  //     `amount * 2` — not a loss of `amount`. The old code always
-  //     subtracted `amount` here regardless of outcome, understating the
-  //     round's result by 3x the insurance stake specifically whenever
-  //     insurance won (e.g. reporting "you lost $15" — and logging that
-  //     same wrong figure to the transaction ledger — on a round that had
-  //     actually broken even).
+  // Return the insurance stake and 2:1 winnings on dealer blackjack.
+  // The net result also includes the cost of taking insurance.
   const insuranceTaken = round.insurance.taken;
   const insuranceWon = insuranceTaken && dealerBJ;
   const insuranceResult = insuranceTaken ? (insuranceWon ? round.insurance.amount * 2 : -round.insurance.amount) : 0;
@@ -2700,50 +2488,19 @@ async function bjSettle(username, classCode, round) {
   };
   const ledgerEntry = buildLedgerEntry(ledgerBody);
 
-  // ONE transaction now does what used to be three separate steps (credit transaction -> read the user back for
-  // winLimitHit -> separate update clearing the finished round) plus the later report-totals transaction:
-  // credit the payout, clear blackjackRound/lastBjSeat, fold this round into the report totals, and return the
-  // post-credit winLimitHit (which already includes any earlier movement this round that tripped the limit,
-  // exactly what the old read-back returned). A zero credit (lost round) still runs it, with delta 0.
-  // adjustGamblingAccount reports failure (busy document, dropped connection) instead of throwing, and a credit can
-  // never fail for lack of funds - so a failure is always transient. Retry a few times rather than let a paid-out
-  // win vanish while the round is still recorded as settled.
-  const clearFields = Object.assign({ blackjackRound: null }, round.humanSeat ? { lastBjSeat: round.humanSeat } : {});
-  let settled = null;
-  for (let attempt = 0; attempt < 3 && !(settled && settled.ok); attempt++) {
-    settled = await adjustGamblingAccount(username, totalCredit, cls.gambling.dailyWinLimit, clearFields, ledgerEntry);
-    if (!settled.ok) await new Promise(res => setTimeout(res, 400 * (attempt + 1)));
-  }
-  let hitWinLimit = false;
-  if (settled && settled.ok) {
-    hitWinLimit = settled.winLimitHit;
-    // Teachers have no balance to change, so adjustGamblingAccount wrote nothing - clear the round the old way.
-    if (!settled.wrote) await usersCol().doc(username).update(clearFields);
-  } else {
-    // Same outcome as before when the credit could not land: log it, still clear the finished round.
-    console.error("Blackjack: couldn't settle " + totalCredit + " for " + username + " after 3 tries");
-    const [finalUser] = await Promise.all([getUser(username), usersCol().doc(username).update(clearFields)]);
-    hitWinLimit = finalUser ? gamblingAccountToday(finalUser).winLimitHit : false;
-  }
-  // The ledger entry is a transaction on the class doc (shared by every student, so it can retry under contention) and
-  // nothing below needs it, so it runs in the background instead of holding up the Stand/bust result.
-  // bjLedgerSettled() lets the page wait for it before re-reading recent bets.
-  _bjLedgerPending = logTxn(classCode, ledgerBody, { entry: ledgerEntry, reportDone: !!(settled && settled.reported) })
-    .catch(e => { console.error("Blackjack ledger entry failed:", e); });
-
-  const finalRound = Object.assign({}, round, {
-    phase: "done", results: results.map(r => r.outcome), netChange: netForTxn,
-    hitWinLimit, winLimitMessage: hitWinLimit ? cls.gambling.winLimitMessage : null
-  });
-  return { ok: true, round: bjClientView(finalRound), netChange: netForTxn, hitWinLimit };
+  return {
+    credit: totalCredit + (insuranceWon ? round.insurance.amount * 3 : 0),
+    entry: ledgerEntry,
+    round: Object.assign(round, { phase: "done", results: results.map(r => r.outcome), netChange: netForTxn })
+  };
 }
 
-// Strips the shoe (never sent to the client) and hides the dealer's hole
-// card until it's actually revealed.
+// The table UI hides the shoe and the dealer's unrevealed hole card.
 function bjClientView(round) {
   const dealerCards = round.dealer.revealed ? round.dealer.cards : [round.dealer.up];
   return {
     phase: round.phase,
+    version: bjVersion(round),
     humanSeat: round.humanSeat,
     botSeats: round.botSeats,
     bots: round.bots,

@@ -652,8 +652,12 @@ async function completeFinancedPurchase(gid, depositAmt, useKs, mortgageType) {
     await render();
     // Mortgage payments are never taken automatically — the student pays
     // each one themselves on the class's mortgage day (see payMortgage).
+    if (!res.mortgaged) {
+      showPurchaseResult(`<div class="success-msg">You bought this home outright.${res.fromKiwi > 0 ? ` ${fmtMoney(res.fromKiwi)} came from your KiwiSaver.` : ""}</div>`);
+      return;
+    }
     const cls = await getClassCached(CURRENT.classCode);
-    showPurchaseResult(`<div class="success-msg">Mortgaged (${mortgageType === "variable" ? "variable" : "fixed"} rate) with a ${fmtMoney(depositAmt)} deposit${res.fromKiwi > 0 ? ` (${fmtMoney(res.fromKiwi)} of it from your KiwiSaver)` : ""}! Payments aren't taken automatically. Come back every ${DAY_FULL[cls.mortgageDay || "Fri"]} to pay them yourself (the week you bought is free).${mortgageType === "variable" ? " Because it's variable, you can make extra repayments any time from My homes." : ""}</div>`);
+    showPurchaseResult(`<div class="success-msg">Mortgaged (${res.mortgageType} rate) with a ${fmtMoney(res.deposit)} deposit${res.fromKiwi > 0 ? ` (${fmtMoney(res.fromKiwi)} of it from your KiwiSaver)` : ""}! Payments aren't taken automatically. Come back every ${DAY_FULL[cls.mortgageDay || "Fri"]} to pay them yourself (the week you bought is free).${res.mortgageType === "variable" ? " Because it's variable, you can make extra repayments any time from My homes." : ""}</div>`);
   } finally {
     if (btn) btn.disabled = false;
     if (btn2) btn2.disabled = false;

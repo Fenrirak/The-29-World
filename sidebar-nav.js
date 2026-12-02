@@ -86,6 +86,8 @@ function sbBuildScaffold() {
 // `pointer-events:none` rule in sidebar-nav.css). Desktop's permanent
 // rail is always interactive, regardless of this state.
 function sbSetDrawerOpen(open) {
+  const restoreFocus = sbDrawerOpen && !open && !sbIsDesktop() &&
+    document.activeElement?.closest(".topbar nav, .topbar-actions");
   sbDrawerOpen = open;
   document.documentElement.classList.toggle("sidebar-open", open);
   if (sbHamburgerEl) {
@@ -107,6 +109,7 @@ function sbSetDrawerOpen(open) {
     if (!sidebarModeOn || sbIsDesktop() || open) el.removeAttribute("inert");
     else el.setAttribute("inert", "");
   });
+  if (restoreFocus && sbHamburgerEl) sbHamburgerEl.focus();
 }
 
 function sbApply(on) {
@@ -143,16 +146,6 @@ function sbSetOn(on) {
   if (cb && cb.checked !== on) cb.checked = on;
 }
 
-// Tiny local debounce so this file has no dependency on load order
-// relative to icons.js (which defines its own copy for the same reason).
-function sbDebounce(fn, wait) {
-  let t;
-  return function (...args) {
-    clearTimeout(t);
-    t = setTimeout(() => fn.apply(this, args), wait);
-  };
-}
-
 function sbInit() {
   sbApply(sbIsOn());
 
@@ -160,16 +153,14 @@ function sbInit() {
     if (e.key === "Escape" && sbDrawerOpen) sbSetDrawerOpen(false);
   });
 
-  // If a resize crosses back up into the permanent-rail width while the
-  // mobile drawer happens to be open, close it — the rail takes over and
-  // an "open" drawer state underneath it would just be stale.
-  window.addEventListener("resize", sbDebounce(() => {
-    if (sbDrawerOpen && sbIsDesktop()) sbSetDrawerOpen(false);
-  }, 120));
+  // Both directions change which navigation controls belong in the tab order.
+  const desktop = window.matchMedia(SB_DESKTOP_QUERY);
+  if (desktop.addEventListener) desktop.addEventListener("change", () => sbSetDrawerOpen(false));
+  else desktop.addListener(() => sbSetDrawerOpen(false));
 
   // Keep in sync if the setting is changed in another tab.
   window.addEventListener("storage", e => {
-    if (e.key === SB_STORAGE_KEY) sbApply(e.newValue === "1");
+    if (e.key === SB_STORAGE_KEY || e.key === null) sbApply(sbIsOn());
   });
 }
 

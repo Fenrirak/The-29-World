@@ -20,11 +20,18 @@
     if (!on) return;
     document.documentElement.classList.add(cls);
     var l = document.createElement('link'); l.rel = 'stylesheet'; l.href = css;
+    function failed() {
+      this.remove();
+      document.documentElement.classList.remove(cls);
+    }
+    l.onerror = failed;
+    l.onload = function () {
+      var s = document.createElement('script'); s.src = js; s.onerror = failed;
+      document.head.appendChild(s);
+    };
     document.head.appendChild(l);
-    var s = document.createElement('script'); s.src = js;
-    document.head.appendChild(s);
   }
-  loadIfOn('t29-sidebar-nav', 'sidebar-nav', 'sidebar-nav.css?v=b6fec886', 'sidebar-nav.js?v=e152f46c');
+  loadIfOn('t29-sidebar-nav', 'sidebar-nav', 'sidebar-nav.css?v=b6fec886', 'sidebar-nav.js?v=f0326b19');
 })();
 </script>
 <title>Teacher Dashboard | 29 World™</title>
@@ -167,6 +174,11 @@ if(k.indexOf('role-teacher')>-1){var l=nav.querySelector('a[data-module="budget"
       <button class="btn secondary" onclick="startStudentView()" id="studentViewBtn" title="Use the app exactly as one of your students would. Nothing you do there is kept.">View as student</button>
     </div>
   </div>
+  <details class="card" id="wageReviewPanel" hidden>
+    <summary>Review earlier paydays</summary>
+    <p>These scheduled dates have no matching payment record. Check the student's job, rate, deductions and any manual payments before making an adjustment. Older records may be incomplete.</p>
+    <div id="wageReviewList"></div>
+  </details>
 
   <div id="classArchivedBanner" class="hidden" style="margin-top:16px;padding:14px 18px;border-radius:12px;background:linear-gradient(135deg,var(--warn-banner-grad-start),var(--warn-banner-grad-end));border:1.5px solid var(--coral);display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;color:var(--warn-banner-text);">
     <span><span id="classArchivedIcon" style="vertical-align:middle;margin-right:6px;"></span>This class is archived, students can't do anything in it until you reopen it.</span>
@@ -403,6 +415,7 @@ if(k.indexOf('role-teacher')>-1){var l=nav.querySelector('a[data-module="budget"
     </div>
 
     <div id="bulkStepInput">
+      <p class="muted-small">Before adding student names, share the <a href="privacy.html" target="_blank" rel="noopener">Privacy Policy</a> with students and, where appropriate, their families. It explains what 29 World™ collects, who can see it and how to ask for a copy or correction.</p>
       <div class="bulk-field-head">
         <label for="bulkNames">Student names</label>
         <span class="bulk-counter" id="bulkCounter">0 students</span>
@@ -484,25 +497,25 @@ if(k.indexOf('role-teacher')>-1){var l=nav.querySelector('a[data-module="budget"
   </div>
 </div>
 
-<script type="module" src="firebase-init.js?v=e2a7e8cc"></script>
+<script type="module" src="firebase-init.js?v=d7bdcd49"></script>
 <script defer src="icons.js?v=434561ec"></script>
-<script defer src="settings-menu.js?v=0a576868"></script>
+<script defer src="settings-menu.js?v=84b7744f"></script>
 <script defer src="shortcuts.js?v=280acadf"></script>
-<script defer src="offline.js?v=19ce91cb"></script>
-<script defer src="data-core.js?v=be9e2a23"></script>
-<script defer src="data-money.js?v=4c0cac60"></script>
-<script defer src="data-life.js?v=4a6c0d97"></script>
-<script defer src="data-property.js?v=e9bdb98a"></script>
-<script defer src="data-markets.js?v=5b7478f9"></script>
+<script defer src="offline.js?v=ab499dbe"></script>
+<script defer src="data-core.js?v=4d89a7e7"></script>
+<script defer src="data-money.js?v=d923b99b"></script>
+<script defer src="data-life.js?v=5c2a92a0"></script>
+<script defer src="data-property.js?v=0c1a0c05"></script>
+<script defer src="data-markets.js?v=dd8b9459"></script>
 <script defer src="tour.js?v=7c1b19c4"></script>
 <script defer src="events-ui.js?v=d7f0e69b"></script>
-<script defer src="base-template.js?v=543a7213"></script>
+<script defer src="base-template.js?v=a920bc65"></script>
 <script defer src="quiz-gate.js?v=f03b3b40"></script>
-<script defer src="avatar.js?v=a315890e"></script>
-<script defer src="notifications.js?v=ab24d05c"></script>
+<script defer src="avatar.js?v=fca68f30"></script>
+<script defer src="notifications.js?v=4bee2aa2"></script>
 <script defer src="on-demand.js?v=8865de24"></script>
-<script defer src="teacher.js?v=f7a71df7"></script>
-<script defer src="policy-config.js?v=51dfba70"></script>
-<script defer src="policy-notice.js?v=4a0c410a"></script>
+<script defer src="teacher.js?v=cf3eb7f4"></script>
+<script defer src="policy-config.js?v=b82a48b1"></script>
+<script defer src="policy-notice.js?v=f766cfb0"></script>
 </body>
 </html>

@@ -142,6 +142,7 @@ async function removeJob(classCode, jobId) {
   const classRef = classesCol().doc(classCode);
   let affectedStudents = [], removedTitle = "";
   await fdb.runTransaction(async (t) => {
+    affectedStudents = []; removedTitle = "";
     const snap = await t.get(classRef);
     if (!snap.exists) return;
     const cls = snap.data();
@@ -149,15 +150,22 @@ async function removeJob(classCode, jobId) {
     cls.jobs = cls.jobs.filter(j => j.id !== jobId);
     cls.jobApplications = (cls.jobApplications || []).filter(a => a.jobId !== jobId);
     t.update(classRef, { jobs: cls.jobs, jobApplications: cls.jobApplications });
-    affectedStudents = cls.students;
+    affectedStudents = cls.students || [];
     removedTitle = removed ? removed.title : "";
   });
   // unassign anyone with this job (separate user docs)
   const students = await Promise.all(affectedStudents.map(getUser));
-  const lost = students.filter(s => s && s.jobId === jobId);
-  await Promise.all(lost.map(s =>
-    usersCol().doc(s.username).update({ jobId: null, jobTierId: null, jobTierSince: null, pendingPromotion: null })
-  ));
+  const removed = await Promise.all(students.filter(s => s && s.jobId === jobId).map(async s => {
+    const ref = usersCol().doc(s.username);
+    return fdb.runTransaction(async tx => {
+      const snapshot = await tx.get(ref);
+      const current = snapshot.exists && snapshot.data();
+      if (!current || current.classCode !== classCode || current.jobId !== jobId) return null;
+      tx.update(ref, { jobId: null, jobTierId: null, jobTierSince: null, pendingPromotion: null });
+      return s;
+    });
+  }));
+  const lost = removed.filter(Boolean);
   if (lost.length) {
     await t29NotifyStudents(classCode, { to: lost.map(s => s.username), icon: "briefcase", tone: "coral",
       title: `Your teacher removed the job ${removedTitle || "you had"}`, body: "You don't have a job right now. Check the Jobs page to apply for another one.", href: "jobs.html" });
@@ -270,37 +278,33 @@ async function declineApplication(classCode, appId) {
 // it takes effect (see respondToPromotion below) — their tier/wage does not
 // change yet. Demotes (lower index) → applied immediately, no consent needed.
 async function setStudentJobTier(classCode, username, tierId) {
-  const [cls, student] = await Promise.all([getClass(classCode), getUser(username)]);
-  if (!cls || !student) return { ok: false, error: "Not found." };
-  const job = (cls.jobs || []).find(j => j.id === student.jobId);
-  if (!job || !job.tiers || !job.tiers.length) return { ok: false, error: "No job or tiers found." };
-  const newTier = job.tiers.find(t => t.id === tierId);
-  if (!newTier) return { ok: false, error: "Tier not found." };
-  const curIdx = student.jobTierId ? job.tiers.findIndex(t => t.id === student.jobTierId) : 0;
-  const effectiveCurIdx = curIdx === -1 ? 0 : curIdx;
-  const newIdx = job.tiers.indexOf(newTier);
-  // No-op save (teacher re-submitted the tier the student is already on) —
-  // skip the write entirely so we don't reset jobTierSince and silently
-  // restart their auto-promotion countdown for no reason.
-  if (newIdx === effectiveCurIdx) return { ok: true, tier: newTier, isPromotion: false, unchanged: true };
-  const isPromotion = newIdx > effectiveCurIdx;
-  if (isPromotion) {
-    if (student.pendingPromotion) return { ok: false, error: "This student already has a pending promotion offer." };
-    await usersCol().doc(username).update({
-      pendingPromotion: {
-        jobId: job.id, tierId: newTier.id,
-        jobTitle: job.title, tierName: newTier.name, description: newTier.description || "",
-        wage: newTier.wage, date: nowStr()
-      }
-    });
-    return { ok: true, tier: newTier, isPromotion: true, offered: true };
+  const ref = usersCol().doc(username);
+  const result = await fdb.runTransaction(async tx => {
+    const [classSnap, userSnap] = await Promise.all([tx.get(classesCol().doc(classCode)), tx.get(ref)]);
+    const student = userSnap.exists && userSnap.data();
+    if (!classSnap.exists || !student || student.classCode !== classCode) return { ok: false, error: "Not found." };
+    const job = (classSnap.data().jobs || []).find(j => j.id === student.jobId);
+    if (!job?.tiers?.length) return { ok: false, error: "No job or tiers found." };
+    const newIdx = job.tiers.findIndex(t => t.id === tierId);
+    if (newIdx < 0) return { ok: false, error: "Tier not found." };
+    const tier = job.tiers[newIdx];
+    const curIdx = Math.max(0, job.tiers.findIndex(t => t.id === student.jobTierId));
+    if (newIdx === curIdx) return { ok: true, tier, isPromotion: false, unchanged: true };
+    if (newIdx > curIdx) {
+      if (student.pendingPromotion) return { ok: false, error: "This student already has a pending promotion offer." };
+      tx.update(ref, { pendingPromotion: { jobId: job.id, tierId, jobTitle: job.title, tierName: tier.name,
+        description: tier.description || "", wage: tier.wage, date: nowStr() } });
+      return { ok: true, tier, isPromotion: true, offered: true };
+    }
+    tx.update(ref, { jobTierId: tierId, jobTierSince: nzDateKey(), pendingPromotion: null });
+    return { ok: true, tier, isPromotion: false, oldWage: job.tiers[curIdx].wage, jobTitle: job.title };
+  });
+  if (result.ok && !result.unchanged && !result.isPromotion) {
+    await t29NotifyStudents(classCode, { to: username, icon: "briefcase", tone: "coral",
+      title: `Your teacher moved you down to ${result.tier.name} (${result.jobTitle})`,
+      body: `Your wage is now ${fmtMoney(result.tier.wage)} (was ${fmtMoney(result.oldWage)}).`, href: "jobs.html" });
   }
-  await usersCol().doc(username).update({ jobTierId: tierId, jobTierSince: nzDateKey() });
-  const oldTier = job.tiers[effectiveCurIdx];
-  await t29NotifyStudents(classCode, { to: username, icon: "briefcase", tone: "coral",
-    title: `Your teacher moved you down to ${newTier.name} (${job.title})`,
-    body: oldTier ? `Your wage is now ${fmtMoney(newTier.wage)} (was ${fmtMoney(oldTier.wage)}).` : `Your wage is now ${fmtMoney(newTier.wage)}.`, href: "jobs.html" });
-  return { ok: true, tier: newTier, isPromotion: false };
+  return result;
 }
 
 // Auto-promotion background job. Runs on every page load alongside the other
@@ -339,9 +343,12 @@ async function processJobPromotions(classCode) {
       const userRef = usersCol().doc(student.username);
       await fdb.runTransaction(async (t) => {
         offered = false; // reset every attempt: this callback can be retried
-        const snap = await t.get(userRef);
-        if (!snap.exists) return;
+        const [snap, classSnap] = await Promise.all([t.get(userRef), t.get(classesCol().doc(classCode))]);
+        if (!snap.exists || !classSnap.exists) return;
         const live = snap.data();
+        const liveClass = classSnap.data();
+        const job = (liveClass.jobs || []).find(j => j.id === student.jobId);
+        if (liveClass.archived || !job?.tiers?.length || !(job.autoPromoteWeeks > 0)) return;
         if (live.classCode !== classCode || live.jobId !== job.id || !live.jobTierSince) return;
         if (live.pendingPromotion) return; // race guard
         const liveIdx = live.jobTierId ? job.tiers.findIndex(ti => ti.id === live.jobTierId) : 0;
@@ -399,29 +406,46 @@ async function checkPromotionNotification(username) {
 // of the new tier's clock, and for a decline it pushes the next
 // auto-promotion check out a full cycle instead of re-offering the very
 // next time a page loads.
-async function respondToPromotion(username, accept) {
-  const user = await getUser(username);
-  if (!user || !user.pendingPromotion) return { ok: false, error: "No pending promotion." };
-  const promo = user.pendingPromotion;
-  const update = { pendingPromotion: null, jobTierSince: nzDateKey() };
-  // Only actually move them if they're still in the job the offer was for —
-  // guards against the rare case where they switched jobs while it sat
-  // unanswered, which would otherwise apply a stale tier id to a new job.
-  if (accept && user.jobId === promo.jobId) {
-    update.jobTierId = promo.tierId;
-  }
-  await usersCol().doc(username).update(update);
-  return { ok: true, accepted: !!accept, promo };
+async function respondToPromotion(username, accept, displayed) {
+  const ref = usersCol().doc(username);
+  return fdb.runTransaction(async tx => {
+    const snap = await tx.get(ref);
+    const user = snap.exists && snap.data();
+    const promo = user && user.pendingPromotion;
+    if (!promo) return { ok: false, error: "This promotion offer has ended." };
+    if (displayed && ["jobId", "tierId", "wage", "date", "tierName", "jobTitle"].some(key => displayed[key] !== promo[key])) {
+      return { ok: false, error: "Your teacher changed the promotion offer. Review the new offer before responding." };
+    }
+    const update = { pendingPromotion: null };
+    let accepted = false;
+    if (user.jobId === promo.jobId) {
+      if (accept) {
+        const classSnap = await tx.get(classesCol().doc(user.classCode));
+        const job = classSnap.exists && (classSnap.data().jobs || []).find(j => j.id === promo.jobId);
+        accepted = !!job?.tiers?.some(t => t.id === promo.tierId);
+        if (accepted) update.jobTierId = promo.tierId;
+      }
+      if (accepted || !accept) update.jobTierSince = nzDateKey();
+    }
+    tx.update(ref, update);
+    return accept && !accepted ? { ok: false, error: "This promotion is no longer available." } : { ok: true, accepted, promo };
+  });
 }
 
 // Teacher revokes an outstanding promotion offer before the student has
 // responded to it. No side effects beyond removing the offer itself.
 async function cancelPendingPromotion(username) {
-  const stu = await getUser(username).catch(() => null);
-  const promo = stu && stu.pendingPromotion;
-  await usersCol().doc(username).update({ pendingPromotion: null });
-  if (stu && stu.classCode && promo) {
-    await t29NotifyStudents(stu.classCode, { to: username, icon: "briefcase", tone: "coral",
+  const ref = usersCol().doc(username);
+  const withdrawn = await fdb.runTransaction(async tx => {
+    const snap = await tx.get(ref);
+    const user = snap.exists && snap.data();
+    if (!user?.pendingPromotion) return null;
+    tx.update(ref, { pendingPromotion: null });
+    return { classCode: user.classCode, promo: user.pendingPromotion };
+  });
+  if (withdrawn) {
+    const { classCode, promo } = withdrawn;
+    await t29NotifyStudents(classCode, { to: username, icon: "briefcase", tone: "coral",
       title: "Your teacher withdrew your promotion offer",
       body: `The offer to become ${promo.tierName || "the next tier"}${promo.jobTitle ? ` (${promo.jobTitle})` : ""} is no longer available.`, href: "jobs.html" });
   }
@@ -3276,6 +3300,19 @@ async function forceWeeklyBigEvents(classCode) {
   return await processWeeklyBigEvents(classCode, { forceAll: true });
 }
 
+function appendScheduledEvents(history, additions, limit, roster) {
+  let excess = history.length + additions.length - limit;
+  if (excess <= 0) return history.concat(additions);
+  const retained = history.filter(entry => {
+    const outstanding = roster.has(entry.studentUser) && ["planned", "scheduled", "pending"].includes(entry.status);
+    if (outstanding || excess <= 0) return true;
+    excess--;
+    return false;
+  });
+  if (excess > 0) throw new Error("EVENT_QUEUE_FULL");
+  return retained.concat(additions);
+}
+
 async function processWeeklyBigEvents(classCode, opts) {
   const forceAll = !!(opts && opts.forceAll);
   if (!forceAll && t29SessionStudent()) return 0;
@@ -3330,7 +3367,7 @@ async function processWeeklyBigEvents(classCode, opts) {
     const count = newEntries.length + bringForward.size;
     t.update(classRef, {
       lastBigEventWeekRun: weekKey,
-      ...(count ? { bigEventLog: log.concat(newEntries).slice(-300) } : {})
+      ...(count ? { bigEventLog: appendScheduledEvents(log, newEntries, 300, roster) } : {})
     });
     return count;
   });
@@ -3805,7 +3842,7 @@ async function processWeeklyEvents(classCode, opts) {
     if (!manual || newLogEntries.length) {
       t.update(classRef, {
         ...(!manual ? { lastEventWeekRun: weekKey } : {}),
-        ...(newLogEntries.length ? { eventLog: eventLog.concat(newLogEntries).slice(-500) } : {})
+        ...(newLogEntries.length ? { eventLog: appendScheduledEvents(eventLog, newLogEntries, 500, roster) } : {})
       });
     }
     return newLogEntries.length;

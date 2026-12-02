@@ -1,0 +1,17 @@
+# Keep development files out of the GitHub Pages site built by Jekyll.
+# Workflows and server scripts still run from the repository checkout.
+exclude:
+  - .audit
+  - .github
+  - _cloud-functions
+  - _teacher-guides
+  - Costs
+  - outputs
+  - tests
+  - stock-sync
+  - AGENTS.md
+  - BROWSER-TESTING.md
+  - browser-test-accounts.md
+  - firestore.rules
+  - update-versions.py
+  - Grand Lotto Random.py

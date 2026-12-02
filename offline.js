@@ -5,13 +5,11 @@
 (function () {
   "use strict";
 
-  // Reuse an existing registration (device alerts register the same worker) rather than replace it.
-  if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost")) {
-    window.addEventListener("load", function () {
-      navigator.serviceWorker.getRegistration().then(function (reg) {
-        if (!reg) return navigator.serviceWorker.register("notif-sw.js?v=1e13e3d5");
-      }).catch(function () { /* the app works fine without it */ });
-    });
+  if ("serviceWorker" in navigator && window.isSecureContext) {
+    const register = () => navigator.serviceWorker.register("notif-sw.js?v=19f82189")
+      .catch(() => { /* the app can still use the network */ });
+    if (document.readyState === "complete") register();
+    else window.addEventListener("load", register, { once: true });
   }
 
   var bar = null, hideTimer = null;

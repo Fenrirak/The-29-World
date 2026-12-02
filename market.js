@@ -827,8 +827,18 @@ async function saveShowShareMove() {
 async function saveRange() {
   const min = document.getElementById("rangeMin").value;
   const max = document.getElementById("rangeMax").value;
-  await setPriceRange(CLASS_CODE, min, max);
-  document.getElementById("rangeMsg").innerHTML = `<div class="success-msg">Saved. Simulated companies will move between ${min}% and ${max}% per simulated day.</div>`;
+  const msg = document.getElementById("rangeMsg");
+  try {
+    const result = await setPriceRange(CLASS_CODE, min, max);
+    if (!result.ok) {
+      msg.innerHTML = '<div class="error-msg">' + escapeHtml(result.error) + '</div>';
+      return;
+    }
+  } catch (e) {
+    msg.innerHTML = '<div class="error-msg">The price range could not be saved. Please try again.</div>';
+    return;
+  }
+  msg.innerHTML = `<div class="success-msg">Saved. Simulated companies will move between ${min}% and ${max}% per simulated day.</div>`;
   await render();
 }
 

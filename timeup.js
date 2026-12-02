@@ -86,15 +86,20 @@ function renderExemptionBox(u) {
 async function sendExemptionRequest() {
   const btn = document.getElementById("exemptionBtn");
   if (btn) btn.disabled = true;
-  const res = await requestTimeExemption(CURRENT.username);
-  if (!res.ok) {
+  try {
+    const res = await requestTimeExemption(CURRENT.username);
+    if (!res.ok) throw new Error(res.error || "Couldn’t send the request. Please try again.");
+    // A successful request is pending even if the following read is offline.
+    if (btn?.isConnected) document.getElementById("exemptionBox").textContent = "Your request for more time has been sent. Waiting on your teacher.";
+  } catch (err) {
     const msg = document.getElementById("exemptionMsg");
-    if (msg) msg.innerHTML = `<div class="error-msg">${res.error}</div>`;
+    if (msg) {
+      msg.className = "error-msg";
+      msg.setAttribute("role", "alert");
+      msg.textContent = err?.message || "Couldn’t send the request. Check your connection and try again.";
+    }
     if (btn) btn.disabled = false;
-    return;
   }
-  const fresh = await getUserCached(CURRENT.username);
-  if (fresh) renderExemptionBox(fresh);
 }
 
 document.addEventListener("DOMContentLoaded", init);

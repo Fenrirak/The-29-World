@@ -551,7 +551,7 @@ function closeFamilyModal() {
   document.getElementById("familyModal").classList.add("hidden");
 }
 
-const FAMILY_LINK_EXPLAINER = `<p class="muted-small">Anyone with this link can see this report card. No login needed, and they can't change anything. It updates whenever the student or their teacher uses the site. Only share it with family.</p>`;
+const FAMILY_LINK_EXPLAINER = `<p class="muted-small">Anyone with the link can view a read-only report summary without signing in. Classmates can read the link identifier through the current access rules. See the <a href="privacy.html#sharing" target="_blank" rel="noopener">Privacy Policy</a> for details.</p>`;
 
 function familyLinkBoxHtml(url, username) {
   return `

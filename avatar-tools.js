@@ -112,7 +112,7 @@ window.T29CreateAvatarTools = function (core) {
     if (document.getElementById("avOv")) return;
     css();
     const [me, cls] = await Promise.all([getUser(user.username), getClass(user.classCode)]);
-    if (!me) return;
+    if (!me || !cls || cls.archived || me.role !== "student" || me.classCode !== user.classCode) throw new Error("Class unavailable");
     const av = me.avatar || {};
     ED = {
       me, shop: shopOf(cls), owned: new Set(av.owned || []), look: cleanLook(av.look || DEFAULT_LOOK),
@@ -134,8 +134,20 @@ window.T29CreateAvatarTools = function (core) {
       <div class="av-foot"><div class="av-sum" id="avSum"></div><button class="btn secondary" type="button" id="avCancel">Cancel</button><button class="btn gold" type="button" id="avSave">Save</button><div class="av-msg" id="avMsg" aria-live="polite"></div></div>
     </div>`;
     document.body.appendChild(ov);
-    const close = () => { ov.remove(); ED = null; document.removeEventListener("keydown", onKey); };
-    const onKey = e => { if (e.key === "Escape") close(); };
+    const opener = document.activeElement;
+    const close = () => {
+      if (ED.busy) return;
+      ov.remove(); ED = null; document.removeEventListener("keydown", onKey);
+      if (opener?.isConnected) opener.focus({preventScroll:true});
+    };
+    const onKey = e => {
+      if (e.key === "Escape") { e.preventDefault(); close(); }
+      if (e.key !== "Tab") return;
+      const controls = Array.from(ov.querySelectorAll("button:not(:disabled),input:not(:disabled)"))
+        .filter(el => el.tabIndex >= 0 && el.getClientRects().length);
+      if (e.shiftKey && document.activeElement === controls[0]) { e.preventDefault(); controls.at(-1)?.focus(); }
+      else if (!e.shiftKey && document.activeElement === controls.at(-1)) { e.preventDefault(); controls[0]?.focus(); }
+    };
     document.addEventListener("keydown", onKey);
     ov.addEventListener("mousedown", e => { if (e.target === ov) close(); });
     ov.querySelector("#avClose").onclick = close;
@@ -143,13 +155,22 @@ window.T29CreateAvatarTools = function (core) {
     ov.querySelector("#avSave").onclick = () => saveEditor(close, user);
     const chk = ov.querySelector("#avInitials");
     chk.checked = !ED.on;
-    chk.onchange = () => { ED.on = !chk.checked; paintEditor(); };
+    chk.onchange = () => { if (!ED.busy) { ED.on = !chk.checked; paintEditor(); } };
     ov.querySelector("#avTabs").innerHTML = CATS.map(c => `<button type="button" class="av-tab" role="tab" id="av-tab-${c.id}" aria-controls="avGrid" data-cat="${c.id}">${c.label}</button>`).join("");
     ov.querySelector("#avTabs").onclick = e => { const b = e.target.closest("[data-cat]"); if (b) { ED.cat = b.dataset.cat; paintEditor(); } };
+    ov.querySelector("#avTabs").onkeydown = e => {
+      const tabs = Array.from(e.currentTarget.querySelectorAll("[role=tab]"));
+      const index = tabs.indexOf(e.target);
+      if (index < 0) return;
+      const next = {ArrowRight:(index + 1) % tabs.length, ArrowLeft:(index + tabs.length - 1) % tabs.length, Home:0, End:tabs.length - 1}[e.key];
+      if (next === undefined) return;
+      e.preventDefault(); tabs[next].click(); tabs[next].focus();
+    };
     ov.querySelector("#avGrid").onclick = e => {
       const b = e.target.closest("[data-id]"); if (!b) return;
       if (ED.busy) return;
       ED.look[ED.cat] = b.dataset.id; ED.on = true; chk.checked = false; paintEditor();
+      ov.querySelector('#avGrid [aria-pressed="true"]')?.focus({preventScroll:true});
     };
     const paintBox = document.createElement("div");
     paintBox.id = "avPaintBox"; paintBox.className = "av-paint-box";
@@ -163,6 +184,7 @@ window.T29CreateAvatarTools = function (core) {
     const log = (me.cometLog || []).slice(0, 3).map(l => `<div>${COMET}${l.amount > 0 ? "+" : ""}${esc(l.amount)} ${esc(l.note || "")}</div>`).join("");
     ov.querySelector("#avLog").innerHTML = ED.shop.currency === "comets" && log ? `<b>Recent Comets</b>${log}` : "";
     paintEditor();
+    ov.querySelector("#avClose").focus();
   }
   function visible(cat) {
     return itemsOf(cat).filter(it => {
@@ -192,6 +214,7 @@ window.T29CreateAvatarTools = function (core) {
       const selected = b.dataset.cat === E.cat;
       b.classList.toggle("on", selected);
       b.setAttribute("aria-selected", String(selected));
+      b.tabIndex = selected ? 0 : -1;
     });
     $("avGrid").setAttribute("aria-labelledby", "av-tab-" + E.cat);
     const cat = E.cat, list = visible(cat);
@@ -226,14 +249,17 @@ window.T29CreateAvatarTools = function (core) {
     const msg = document.getElementById("avMsg"), btn = document.getElementById("avSave");
     btn.disabled = true; msg.textContent = "";
     try {
-      const cls = await getClass(user.classCode), shop = shopOf(cls);
-      const ref = usersCol().doc(user.username);
-      let paid = 0, names = [];
-      await fdb.runTransaction(async t => {
-        const snap = await t.get(ref);
-        const u = snap.data(), a = u.avatar || {};
+      const ref = usersCol().doc(user.username), room = classesCol().doc(user.classCode);
+      const finalLook = await fdb.runTransaction(async t => {
+        const u = (await t.get(ref)).data(), cls = (await t.get(room)).data();
+        if (!cls || cls.archived || u?.role !== "student" || u.classCode !== user.classCode) throw new Error("CLASS");
+        const a = u.avatar || {}, shop = shopOf(cls);
+        if (JSON.stringify(cleanLook(a.look)) !== JSON.stringify(cleanLook(E.me.avatar?.look)) ||
+            !!a.on !== !!E.me.avatar?.on) throw new Error("CHANGED");
         const owned = new Set(a.owned || []);
         const cart = cartOf(savedLook, owned, shop, cleanLook({warpaintColor: a.warpaintColor || (a.look && a.look.warpaintColor)}).warpaintColor);
+        if (shop.currency !== E.shop.currency || cart.some(i => shop.hidden.includes(i.key) ||
+            i.price !== priceOf(E.shop, i.cat, i.id, rOf(i.cat, i.id)))) throw new Error("CHANGED");
         const total = Math.round(cart.reduce((s, i) => s + i.price, 0) * 100) / 100;
         const upd = {};
         if (total > 0) {
@@ -249,15 +275,19 @@ window.T29CreateAvatarTools = function (core) {
         // Preserve the purchased paint colour even while another face item is equipped.
         const previousPaint = cleanLook({warpaintColor: a.warpaintColor || (a.look && a.look.warpaintColor)}).warpaintColor;
         const purchasedPaint = savedLook.face === "stripes" ? savedLook.warpaintColor : previousPaint;
-        savedLook.warpaintColor = purchasedPaint;
-        upd.avatar = { on: E.on, look: savedLook, owned: Array.from(owned), warpaintColor: purchasedPaint };
-        paid = total; names = cart.filter(i => i.price > 0).map(i => nameOf(i.cat, i.id));
+        const look = { ...savedLook, warpaintColor: purchasedPaint };
+        upd.avatar = { ...a, on: E.on, look, owned: Array.from(owned), warpaintColor: purchasedPaint };
+        if (total > 0 && shop.currency === "money") {
+          const names = cart.filter(i => i.price > 0).map(i => nameOf(i.cat, i.id));
+          const entry = buildLedgerEntry({ type: "store-buy", from: user.username, amount: total, note: "Avatar items: " + names.join(", ") });
+          upd.reportAccounting = reportAccountingView({ ...u, username: user.username }, [entry, ...(cls.txns || [])]);
+          t.update(room, { txns: appendBudgetLedger(t, room, cls, [entry]) });
+        }
         t.update(ref, upd);
+        return look;
       });
-      if (paid > 0 && shop.currency === "money" && typeof logTxn === "function") {
-        await logTxn(user.classCode, { type: "store-buy", from: user.username, amount: paid, note: "Avatar items: " + names.join(", ") }).catch(() => {});
-      }
-      E.look = savedLook;
+      E.look = finalLook;
+      E.busy = false;
       close();
       document.querySelectorAll(`[data-av-user="${CSS.escape(user.username)}"]`).forEach(el => {
         const tmp = document.createElement("div");
@@ -273,7 +303,8 @@ window.T29CreateAvatarTools = function (core) {
       });
       if (typeof window.render === "function") { try { window.render(); } catch (e) { /* ignore */ } }
     } catch (e) {
-      msg.textContent = e && e.message === "BROKE" ? `You don't have enough ${E.shop.currency === "comets" ? "Comets" : "money"} for these items.` : "Something went wrong. Please try again.";
+      msg.textContent = e?.message === "CHANGED" ? "The avatar or shop changed. Close and reopen the editor to review your purchase." :
+        e?.message === "BROKE" ? `You don't have enough ${E.shop.currency === "comets" ? "Comets" : "money"} for these items.` : "Couldn’t save your avatar. Please try again.";
       E.busy = false; btn.disabled = false;
     }
   }
@@ -285,7 +316,7 @@ window.T29CreateAvatarTools = function (core) {
     css();
     const cls = await getClass(u.classCode);
     const students = (await getClassStudents(u.classCode, cls)).filter(s => s.role === "student");
-    const S = shopOf(cls);
+    let S = shopOf(cls);
     const cur = () => host.querySelector("input[name=avCur]:checked").value;
     const groups = CATS.filter(c => !["skin", "topColor", "gender"].includes(c.id));
     host.innerHTML = `<div class="av-t-wrap">
@@ -338,33 +369,52 @@ window.T29CreateAvatarTools = function (core) {
     }
     host.querySelectorAll("input[name=avCur]").forEach(r => r.onchange = () => { paintTiers(); paintItems(); });
     paintTiers(); paintItems();
-    host.querySelector("#avTSave").onclick = async () => {
+    host.querySelector("#avTSave").onclick = async ({currentTarget:button}) => {
       const m = host.querySelector("#avTMsg");
+      button.disabled = true;
       try {
-        await classesCol().doc(u.classCode).update({ avatarShop: { currency: cur(), tiers: draft.tiers, prices: draft.prices, hidden: draft.hidden } });
+        const chosen = JSON.parse(JSON.stringify({currency:cur(), ...draft}));
+        const ref = classesCol().doc(u.classCode);
+        await fdb.runTransaction(async tx => {
+          const live = (await tx.get(ref)).data();
+          if (!live || live.archived || JSON.stringify(shopOf(live)) !== JSON.stringify(S)) throw new Error("CHANGED");
+          tx.update(ref, {avatarShop:chosen});
+        });
+        S = shopOf({avatarShop:chosen});
         m.innerHTML = "Saved."; m.style.color = "var(--pastel-mint-text)";
-      } catch (e) { m.textContent = "Couldn't save. Please try again."; m.style.color = "var(--pastel-coral-text)"; }
+      } catch (e) { m.textContent = e?.message === "CHANGED" ? "The shop changed. Refresh to review the current settings." : "Couldn't save. Please try again."; m.style.color = "var(--pastel-coral-text)"; }
+      finally { button.disabled = false; }
     };
     const bal = () => { host.querySelector("#avGBal").innerHTML = students.length ? "Comets held: " + students.map(s => `${esc(s.name)} ${COMET}${Number(s.comets) || 0}`).join(" \u00b7 ") : ""; };
     bal();
-    host.querySelector("#avGGive").onclick = async () => {
+    host.querySelector("#avGGive").onclick = async ({currentTarget:button}) => {
       const m = host.querySelector("#avGMsg"), who = host.querySelector("#avGStu").value;
-      const amt = Math.round(Number(host.querySelector("#avGAmt").value) || 0), note = host.querySelector("#avGNote").value.trim();
-      if (!amt) { m.textContent = "Enter a number of Comets."; m.style.color = "var(--pastel-coral-text)"; return; }
+      const amt = Number(host.querySelector("#avGAmt").value), note = host.querySelector("#avGNote").value.trim();
+      if (!Number.isSafeInteger(amt) || !amt) { m.textContent = "Enter a whole, nonzero number of Comets."; m.style.color = "var(--pastel-coral-text)"; return; }
       const targets = who === "__all" ? students : students.filter(s => s.username === who);
+      if (!targets.length) { m.textContent = "Select a student first."; return; }
+      button.disabled = true;
       try {
-        for (const s of targets) {
-          const ref = usersCol().doc(s.username);
-          await fdb.runTransaction(async t => {
-            const snap = await t.get(ref), d = snap.data();
-            const nc = Math.max(0, (Number(d.comets) || 0) + amt);
-            t.update(ref, { comets: nc, cometLog: [{ at: Date.now(), amount: amt, note, by: u.name }].concat(d.cometLog || []).slice(0, 20) });
-            s.comets = nc;
+        const balances = await fdb.runTransaction(async tx => {
+          const live = (await tx.get(classesCol().doc(u.classCode))).data();
+          if (!live || live.archived || (who === "__all" && new Set(live.students || []).size !== targets.length)) throw new Error("ROSTER");
+          const refs = targets.map(s => usersCol().doc(s.username));
+          const snapshots = await Promise.all(refs.map(ref => tx.get(ref)));
+          return snapshots.map((snap, i) => {
+            const d = snap.data();
+            if (d?.role !== "student" || d.classCode !== u.classCode || !(live.students || []).includes(targets[i].username)) throw new Error("ROSTER");
+            const old = Number(d.comets) || 0, next = Math.max(0, old + amt);
+            if (!Number.isFinite(next) || next > Number.MAX_SAFE_INTEGER) throw new Error("AMOUNT");
+            if (next !== old) tx.update(refs[i], { comets:next, cometLog:[{at:Date.now(), amount:next-old, note, by:u.name}].concat(d.cometLog || []).slice(0,20) });
+            return next;
           });
-        }
-        m.textContent = `Done: ${amt > 0 ? "gave" : "took"} ${Math.abs(amt)} Comets ${who === "__all" ? "to the whole class" : "to " + targets[0].name}.`; m.style.color = "var(--pastel-mint-text)";
+        });
+        targets.forEach((s,i) => { s.comets = balances[i]; });
+        host.querySelector("#avGAmt").value = "";
+        m.textContent = "Updated " + (who === "__all" ? "the class balances." : targets[0].name + "’s balance."); m.style.color = "var(--pastel-mint-text)";
         bal();
-      } catch (e) { m.textContent = "Something went wrong. Please try again."; m.style.color = "var(--pastel-coral-text)"; }
+      } catch (e) { m.textContent = e?.message === "ROSTER" ? "The class roster changed. Refresh to review it." : "Couldn’t apply the Comet adjustment. Check the balances and try again."; m.style.color = "var(--pastel-coral-text)"; }
+      finally { button.disabled = false; }
     };
   }
 

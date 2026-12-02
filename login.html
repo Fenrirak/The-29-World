@@ -175,7 +175,7 @@ html.dark-mode .auth-home{color:var(--heading-text)}
         <label for="t-password">Choose a password</label>
         <input id="t-password" type="password" required autocomplete="new-password" placeholder="Choose a password">
         <p class="field-hint">At least 6 characters, including a capital letter.</p>
-        <div class="remember-row" style="margin:14px 0 12px;"><input type="checkbox" id="t-agree" required><label for="t-agree">I have read and agree to the <a href="terms.html" target="_blank" rel="noopener">Terms of Use</a> and <a href="privacy.html" target="_blank" rel="noopener">Privacy Policy</a>.</label></div>
+        <div class="remember-row" style="margin:14px 0 12px;"><input type="checkbox" id="t-agree" required><label for="t-agree">I have read the <a href="privacy.html" target="_blank" rel="noopener">Privacy Policy</a> and agree to the <a href="terms.html" target="_blank" rel="noopener">Terms of Use</a>.</label></div>
         <button id="t-signup-submit" class="btn gold" style="width:100%;justify-content:center;" type="submit">Create account &amp; class</button>
       </form>
     </div>
@@ -216,14 +216,14 @@ html.dark-mode .auth-home{color:var(--heading-text)}
             <input id="s-last" required maxlength="30" autocomplete="family-name" autocapitalize="words" placeholder="Last name">
           </div>
         </div>
-        <p class="field-hint">This is your display name. Your teacher and classmates will see it.</p>
+        <p class="field-hint">This is your display name. Your teachers can see it when reviewing your request. Your classmates can see it after you join.</p>
         <label for="s-username">Choose a username</label>
         <input id="s-username" required autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="Choose a username">
         <p class="field-hint">This is what you'll type to log in. We suggest one from your name, and you can change it (no spaces).</p>
         <label for="s-password">Choose a password</label>
         <input id="s-password" type="password" required autocomplete="new-password" placeholder="Choose a password">
         <p class="field-hint">At least 6 characters, including a capital letter.</p>
-        <div class="remember-row" style="margin:14px 0 12px;"><input type="checkbox" id="s-agree" required><label for="s-agree">I have read and agree to the <a href="terms.html" target="_blank" rel="noopener">Terms of Use</a> and <a href="privacy.html" target="_blank" rel="noopener">Privacy Policy</a>.</label></div>
+        <div class="remember-row" style="margin:14px 0 12px;"><input type="checkbox" id="s-agree" required><label for="s-agree">I have read the <a href="privacy.html" target="_blank" rel="noopener">Privacy Policy</a> and agree to the <a href="terms.html" target="_blank" rel="noopener">Terms of Use</a>.</label></div>
         <button class="btn gold" style="width:100%;justify-content:center;" type="submit">Join class</button>
         <p class="muted-small" style="text-align:center;margin-top:10px;">Ask your teacher for the class code.</p>
       </form>
@@ -264,16 +264,16 @@ html.dark-mode .auth-home{color:var(--heading-text)}
      lets the HTML parse and paint immediately while these load in the
      background, in the same relative order, still finishing before
      DOMContentLoaded — matching how every other page already does it. -->
-<script type="module" src="firebase-init.js?v=e2a7e8cc"></script>
+<script type="module" src="firebase-init.js?v=d7bdcd49"></script>
 <script defer src="icons.js?v=434561ec"></script>
-<script defer src="offline.js?v=19ce91cb"></script>
-<script defer src="data-core.js?v=be9e2a23"></script>
-<script defer src="data-money.js?v=4c0cac60"></script>
-<script defer src="data-life.js?v=4a6c0d97"></script>
-<script defer src="data-property.js?v=e9bdb98a"></script>
-<script defer src="data-markets.js?v=5b7478f9"></script>
-<script defer src="base-template.js?v=543a7213"></script>
-<script defer src="policy-config.js?v=51dfba70"></script>
+<script defer src="offline.js?v=ab499dbe"></script>
+<script defer src="data-core.js?v=4d89a7e7"></script>
+<script defer src="data-money.js?v=d923b99b"></script>
+<script defer src="data-life.js?v=5c2a92a0"></script>
+<script defer src="data-property.js?v=0c1a0c05"></script>
+<script defer src="data-markets.js?v=dd8b9459"></script>
+<script defer src="base-template.js?v=a920bc65"></script>
+<script defer src="policy-config.js?v=b82a48b1"></script>
 <script>
 // Paint the role and account tab icons.
 function paintIcons() {
@@ -560,7 +560,7 @@ function updateTeacherClassSetup() {
 }
 
 async function doTeacherSignupInner(e) {
-  if (!document.getElementById("t-agree").checked) { showMsg("Please tick the box to agree to the Terms of Use and Privacy Policy.", false); return false; }
+  if (!document.getElementById("t-agree").checked) { showMsg("Please read the Privacy Policy and tick the box to agree to the Terms of Use.", false); return false; }
   const title = document.getElementById("t-title").value;
   const first = document.getElementById("t-first").value.trim();
   const last = t29TidyName(document.getElementById("t-last").value.replace(/\s+/g, " ").trim());
@@ -621,7 +621,7 @@ async function doStudentSignup(e) {
 }
 
 async function doStudentSignupInner(e) {
-  if (!document.getElementById("s-agree").checked) { showMsg("Please tick the box to agree to the Terms of Use and Privacy Policy.", false); return false; }
+  if (!document.getElementById("s-agree").checked) { showMsg("Please read the Privacy Policy and tick the box to agree to the Terms of Use.", false); return false; }
   const code = document.getElementById("s-code").value.trim().toUpperCase();
   const first = document.getElementById("s-first").value.trim();
   const last = document.getElementById("s-last").value.trim();

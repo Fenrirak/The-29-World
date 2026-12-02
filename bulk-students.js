@@ -327,6 +327,7 @@
   /* ---------------- Sharing the logins ---------------- */
 
   function loginLink() { return new URL("login.html?role=student", window.location.href).href; }
+  function privacyLink() { return new URL("privacy.html", window.location.href); }
 
   // Short form for the printed slips: no "https://", no page name.
   function shortLink() {
@@ -362,7 +363,8 @@
 
   function messageFor(st) {
     const t = currentTemplate();
-    return { subject: fillTemplate(t.subject, st), body: fillTemplate(t.body, st) };
+    const notice = "The 29 World™ Privacy Policy explains how your student account is used and how to ask for a copy or correction of your information:\n" + privacyLink().href;
+    return { subject: fillTemplate(t.subject, st), body: fillTemplate(t.body, st) + "\n\n" + notice };
   }
 
   function templateChanged() {
@@ -470,6 +472,7 @@
         <div class="bulk-slip-row"><span>Username</span><strong>${esc(st.username)}</strong></div>
         <div class="bulk-slip-row"><span>Password</span><strong>${esc(st.password)}</strong></div>
         <div class="bulk-slip-hint">Choose “I’m a Student”, then log in.</div>
+        <div class="bulk-slip-hint">Privacy Policy: ${esc(privacyLink().href.replace(/^https?:\/\//, ""))}</div>
       </div>`).join("");
     document.body.appendChild(sheet);
     document.body.classList.add("printing-bulk");

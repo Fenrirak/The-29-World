@@ -44,32 +44,33 @@ function dmSetOn(on) {
 }
 
 const SM_BUNDLES = {
-  sb: { css: "sidebar-nav.css?v=b6fec886", js: "sidebar-nav.js?v=e152f46c", setter: "sbSetOn" }
+  sb: { css: "sidebar-nav.css?v=b6fec886", js: "sidebar-nav.js?v=f0326b19", setter: "sbSetOn" }
 };
 
 // Loads a feature's CSS+JS the first time it's needed (idempotent — safe to
 // call even if the page's <head> loader already injected it, or if it's
 // requested twice in a row before the first request finishes).
-function smLoadFeature(name) {
+async function smLoadFeature(name) {
   const bundle = SM_BUNDLES[name];
-  return new Promise(resolve => {
-    if (typeof window[bundle.setter] === "function") return resolve();
-
-    if (!document.querySelector(`link[href="${bundle.css}"]`)) {
-      const link = document.createElement("link");
-      link.rel = "stylesheet";
-      link.href = bundle.css;
-      document.head.appendChild(link);
+  async function asset(tag, attr, url) {
+    let element = document.querySelector(`${tag}[${attr}="${url}"]`);
+    if (tag === "link" ? element?.sheet : typeof window[bundle.setter] === "function") return;
+    if (!element) {
+      element = document.createElement(tag);
+      if (tag === "link") element.rel = "stylesheet";
+      element.setAttribute(attr, url);
     }
-
-    let script = document.querySelector(`script[src="${bundle.js}"]`);
-    if (!script) {
-      script = document.createElement("script");
-      script.src = bundle.js;
-      document.head.appendChild(script);
-    }
-    script.addEventListener("load", () => resolve(), { once: true });
-  });
+    await new Promise((resolve, reject) => {
+      element.addEventListener("load", resolve, { once: true });
+      element.addEventListener("error", () => {
+        element.remove();
+        reject(new Error("The navigation files could not be loaded. Please try again."));
+      }, { once: true });
+      if (!element.isConnected) document.head.appendChild(element);
+    });
+  }
+  await asset("link", "href", bundle.css);
+  await asset("script", "src", bundle.js);
 }
 
 // The sidebar is on by default on phones/small tablets until someone
@@ -91,14 +92,21 @@ function smSidebarIsOn() {
 
 function smWireToggle(cb, name, storageKey) {
   if (!cb) return;
-  cb.checked = name === "sb" ? smSidebarIsOn() : smReadFlag(storageKey);
-  cb.addEventListener("change", () => {
+  cb.checked = name === "sb" ? document.documentElement.classList.contains("sidebar-nav") : smReadFlag(storageKey);
+  cb.addEventListener("change", async () => {
     const on = cb.checked;
-    smLoadFeature(name).then(() => {
+    cb.disabled = true;
+    try {
+      await smLoadFeature(name);
       window[SM_BUNDLES[name].setter](on);
       const pop = document.getElementById("t29SettingsPopover"), gear = document.getElementById("settingsBtn");
       if (pop && gear && !pop.classList.contains("hidden")) smPositionPopover(pop, gear);
-    });
+    } catch (err) {
+      cb.checked = document.documentElement.classList.contains("sidebar-nav");
+      if (typeof t29Toast === "function") t29Toast(err.message, { type: "error" });
+    } finally {
+      cb.disabled = false;
+    }
   });
 }
 
@@ -339,7 +347,7 @@ function smOpenPopover(btn) {
   const dm = pop.querySelector("#t29DarkModeToggle");
   if (dm) dm.checked = document.documentElement.classList.contains("dark-mode");
   const sbCb = pop.querySelector("#t29SidebarNavToggle");
-  if (sbCb) sbCb.checked = smSidebarIsOn();
+  if (sbCb) sbCb.checked = document.documentElement.classList.contains("sidebar-nav");
   // Browser notification permission can change outside the page.
   if (typeof notifDeviceRepaintAll === "function") notifDeviceRepaintAll();
   smPositionPopover(pop, btn);
@@ -383,15 +391,21 @@ function smInit() {
 
   // Keep in sync if a feature is switched on/off in another tab — loading
   // its bundle first if this tab never has.
+  function syncSidebar() {
+    if (!smHasSidebar()) return;
+    if (typeof sbApply === "function") sbApply(smSidebarIsOn());
+    else if (smSidebarIsOn()) smLoadFeature("sb").then(() => sbApply(smSidebarIsOn())).catch(() => {});
+  }
+  const mobile = window.matchMedia("(max-width: 900px)");
+  if (mobile.addEventListener) mobile.addEventListener("change", syncSidebar);
+  else mobile.addListener(syncSidebar);
   window.addEventListener("storage", e => {
-    if (e.key === SB_STORAGE_KEY && smHasSidebar()) {
-      const on = e.newValue === "1";
-      smLoadFeature("sb").then(() => window.sbSetOn(on));
-    }
-    if (e.key === DM_STORAGE_KEY) {
-      dmSetOn(e.newValue === "1");
+    if (e.key === SB_STORAGE_KEY || e.key === null) syncSidebar();
+    if (e.key === DM_STORAGE_KEY || e.key === null) {
+      const dark = smReadFlag(DM_STORAGE_KEY);
+      document.documentElement.classList.toggle("dark-mode", dark);
       const dmToggle = document.getElementById("t29DarkModeToggle");
-      if (dmToggle) dmToggle.checked = e.newValue === "1";
+      if (dmToggle) dmToggle.checked = dark;
     }
   });
 }

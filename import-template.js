@@ -72,6 +72,7 @@ async function _init() {
 async function submitImport(e) {
   e.preventDefault();
   const btn = document.getElementById("importSubmitBtn");
+  if (btn.disabled) return false;
   const name = document.getElementById("newClassName").value.trim();
   const msgBox = document.getElementById("importMsg");
   msgBox.innerHTML = "";
@@ -90,7 +91,7 @@ async function submitImport(e) {
       btn.disabled = false;
       return false;
     }
-    sessionStorage.setItem("t29-class-opened", "1");
+    try { sessionStorage.setItem("t29-class-opened", "1"); } catch { /* the class was already created */ }
     window.location.href = "teacher.html";
   } catch (err) {
     console.error("import failed", err.code, err.message, err);

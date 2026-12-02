@@ -92,7 +92,7 @@
       var ul = el("ul"); (P.changes || []).forEach(function (c) { ul.appendChild(el("li", null, c)); }); dlg.appendChild(ul);
       var links = el("div", "t29n-links"); links.appendChild(link("privacy.html", "Read the Privacy Policy")); links.appendChild(link("terms.html", "Read the Terms of Use")); dlg.appendChild(links);
       var lab = el("label", "t29n-agree"); var cb = el("input"); cb.type = "checkbox"; cb.id = "t29n-agree";
-      lab.appendChild(cb); lab.appendChild(el("span", null, "I have read and agree to the updated Privacy Policy and Terms of Use.")); dlg.appendChild(lab);
+      lab.appendChild(cb); lab.appendChild(el("span", null, "I have read the updated Privacy Policy and agree to the updated Terms of Use.")); dlg.appendChild(lab);
       dlg.appendChild(el("p", "t29n-meta", "Students: if you're not sure, ask your teacher before you agree."));
       okBtn.textContent = "Agree and continue"; okBtn.disabled = true;
       cb.addEventListener("change", function () { okBtn.disabled = !cb.checked; });
@@ -101,9 +101,9 @@
       actions.appendChild(out);
     } else {
       var future = Date.parse(move.effective) > Date.now();
-      title.textContent = future ? "Your data is moving to " + move.to : "Your data has moved to " + move.to;
+      title.textContent = future ? "Your data is moving to " + move.to : "Update on the planned move to " + move.to;
       dlg.appendChild(el("p", "t29n-meta", "Notice given " + niceDate(move.announced)));
-      dlg.appendChild(el("p", null, (future ? "On " + niceDate(move.effective) + " we will move " : "On " + niceDate(move.effective) + " we moved ") + move.what + " from " + move.from + " to " + move.to + "."));
+      dlg.appendChild(el("p", null, (future ? "On " + niceDate(move.effective) + " we plan to move " : "We announced " + niceDate(move.effective) + " as the planned date to move ") + move.what + " from " + move.from + " to " + move.to + "."));
       var ul2 = el("ul");
       if (move.note) ul2.appendChild(el("li", null, move.note));
       if (future) ul2.appendChild(el("li", null, "If you don't want your information moved, contact us before " + niceDate(move.effective) + " and ask for it to be deleted (Privacy Policy, Section 6). Students can ask their teacher."));

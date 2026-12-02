@@ -273,8 +273,12 @@ async function runWeeklyEventsNow() {
     const count = await forceWeeklyEvents(CURRENT.classCode);
     document.getElementById("runEventsMsg").innerHTML = count > 0
       ? `<div class="success-msg">Done: ${count} event(s) assigned across the class. They'll pop up within the next 20 minutes as students use the site.</div>`
-      : `<div class="error-msg">No active random events are set up yet.</div>`;
-    await render();
+      : `<div class="error-msg">No events were assigned. Check that there are students who qualify for an active event.</div>`;
+    await render().catch(() => { document.getElementById("runEventsMsg").append(" Refresh the page to see the updated list."); });
+  } catch (err) {
+    document.getElementById("runEventsMsg").textContent = err.message === "EVENT_QUEUE_FULL"
+      ? "The class event queue is full. Try again after students finish their outstanding events."
+      : "The events could not be scheduled. Check your connection and try again.";
   } finally {
     btn.disabled = false;
   }
@@ -1152,7 +1156,11 @@ async function runBigEventsNow() {
     document.getElementById("runBigEventsMsg").innerHTML = count > 0
       ? `<div class="success-msg">Done: ${count} student(s) got a big event just now.</div>`
       : `<div class="error-msg">No eligible students right now, for "bad" events, make sure at least one active event has students with a matching job/property/vehicle. "Good" events are open to everyone. (Anyone who already has a big event queued for this week is skipped.)</div>`;
-    await render();
+    await render().catch(() => { document.getElementById("runBigEventsMsg").append(" Refresh the page to see the updated list."); });
+  } catch (err) {
+    document.getElementById("runBigEventsMsg").textContent = err.message === "EVENT_QUEUE_FULL"
+      ? "The class event queue is full. Try again after students finish their outstanding events."
+      : "The events could not be scheduled. Check your connection and try again.";
   } finally {
     btn.disabled = false;
   }

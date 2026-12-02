@@ -10,7 +10,8 @@
    No file list to maintain: install reads the core pages' own <script>/<link> tags
    (so the ?v=hash names always match), and everything else is cached as it is used.
    To wipe every old cache, change CACHE below. */
-const CACHE = "t29-cache-v5";
+const CACHE_PREFIX = "t29-shell:" + self.registration.scope + ":";
+const CACHE = CACHE_PREFIX + "1";
 const OFFLINE_URL = "offline.html";
 // Pages (and everything they load) saved at install. Other pages cache the first time they are opened.
 // The offline page keeps its palette inline so it can render from this cache without a stylesheet request.
@@ -25,7 +26,21 @@ self.addEventListener("install", e => {
 self.addEventListener("activate", e => e.waitUntil((async () => {
   try {
     const names = await caches.keys();
-    await Promise.all(names.filter(n => n.startsWith("t29-") && n !== CACHE).map(n => caches.delete(n)));
+    await Promise.all(names.filter(n => n.startsWith(CACHE_PREFIX) && n !== CACHE).map(n => caches.delete(n)));
+    // Earlier releases shared this cache across paths. Retire only this installation's entries.
+    if (names.includes("t29-cache-v5")) {
+      const legacy = await caches.open("t29-cache-v5");
+      const current = await caches.open(CACHE);
+      const keys = await legacy.keys();
+      for (const key of keys.filter(k => k.url.startsWith(self.registration.scope))) {
+        if (!(await current.match(key))) {
+          const response = await legacy.match(key);
+          if (response) await current.put(key, response);
+        }
+        await legacy.delete(key);
+      }
+      if (!(await legacy.keys()).length) await caches.delete("t29-cache-v5");
+    }
   } catch (err) { /* old caches are harmless */ }
   await self.clients.claim();
 })()));
@@ -98,30 +113,32 @@ async function precache() {
 
 /* ---------------- Fetch strategies ---------------- */
 async function cacheFirst(req) {
-  const cache = await caches.open(CACHE);
-  const hit = await cache.match(req, { ignoreVary: true });
+  const cache = await caches.open(CACHE).catch(() => null);
+  if (!cache) return fetch(req);
+  const hit = await cache.match(req, { ignoreVary: true }).catch(() => null);
   if (hit) return hit;
   const res = await fetch(req);
   try {
     if (res.ok && (res.type === "basic" || res.type === "cors")) {
       const url = new URL(req.url);
+      await cache.put(req, res.clone());
       // A new ?v=hash replaces the old copy of the same file so the cache doesn't pile up.
       if (url.origin === self.location.origin && url.search) {
-        (await cache.keys()).forEach(k => {
+        for (const k of await cache.keys()) {
           const ku = new URL(k.url);
-          if (ku.origin === url.origin && ku.pathname === url.pathname && ku.search !== url.search) cache.delete(k);
-        });
+          if (ku.origin === url.origin && ku.pathname === url.pathname && ku.search !== url.search) await cache.delete(k);
+        }
       }
-      await cache.put(req, res.clone());
     }
   } catch (err) { /* serving still works */ }
   return res;
 }
 async function staleWhileRevalidate(e, req) {
-  const cache = await caches.open(CACHE);
-  const hit = await cache.match(req, { ignoreVary: true });
+  const cache = await caches.open(CACHE).catch(() => null);
+  if (!cache) return fetch(req);
+  const hit = await cache.match(req, { ignoreVary: true }).catch(() => null);
   const update = fetch(req).then(res => {
-    if (res.ok && (res.type === "basic" || res.type === "cors")) cache.put(req, res.clone()).catch(() => {});
+    e.waitUntil(putOk(cache, req, res).catch(() => {}));
     return res;
   });
   if (hit) { e.waitUntil(update.catch(() => {})); return hit; }
@@ -129,9 +146,10 @@ async function staleWhileRevalidate(e, req) {
 }
 async function pageFirstNetwork(e) {
   const req = e.request;
-  const cache = await caches.open(CACHE);
+  const cache = await caches.open(CACHE).catch(() => null);
+  if (!cache) return fetch(req);
   const key = pageKey(req.url);
-  const hit = await cache.match(key);
+  const hit = await cache.match(key).catch(() => null);
   const net = fetch(req);
   // Keep the worker alive to refresh the saved copy even after serving it.
   e.waitUntil(net.then(res => putOk(cache, key, res)).catch(() => {}));
@@ -152,9 +170,15 @@ self.addEventListener("fetch", e => {
   const url = new URL(req.url);
   const sameOrigin = url.origin === self.location.origin;
   const isSdk = url.origin === "https://www.gstatic.com" && url.pathname.startsWith("/firebasejs/");
-  if (!sameOrigin && !isSdk) return;                 // Firestore, Auth, App Check, etc: untouched
+  if (!isSdk && (!sameOrigin || !url.href.startsWith(self.registration.scope))) return;
   if (sameOrigin && /\/notif-sw\.js$/.test(url.pathname)) return;
-  if (req.mode === "navigate") { e.respondWith(pageFirstNetwork(e)); return; }
+  if (req.mode === "navigate") {
+    if (url.pathname.endsWith("/") || /\.html$/i.test(url.pathname)) {
+      e.respondWith(pageFirstNetwork(e));
+    }
+    return;
+  }
+  if (!isSdk && !/\.(?:js|css|json|woff2|png|ico|jpg|jpeg|webp)$/i.test(url.pathname)) return;
   if (isSdk || url.searchParams.has("v")) { e.respondWith(cacheFirst(req)); return; }
   e.respondWith(staleWhileRevalidate(e, req));
 });
@@ -162,13 +186,17 @@ self.addEventListener("fetch", e => {
 /* ---------------- Device alerts ---------------- */
 self.addEventListener("notificationclick", e => {
   e.notification.close();
-  const url = (e.notification.data && e.notification.data.url) || "";
+  let url = self.registration.scope;
+  try {
+    const target = new URL(e.notification.data?.url || ".", self.registration.scope);
+    if (target.href.startsWith(self.registration.scope)) url = target.href;
+  } catch { /* open the site home */ }
   e.waitUntil((async () => {
     const all = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
-    const open = all[0];
+    const open = all.find(client => client.url === url) || all.find(client => client.url.startsWith(self.registration.scope));
     if (open) {
       await open.focus();
-      if (url && "navigate" in open) { try { await open.navigate(url); } catch (err) { /* stay where they are */ } }
+      if (e.notification.data?.url && open.url !== url && "navigate" in open) { try { await open.navigate(url); } catch (err) { /* stay where they are */ } }
     } else {
       await self.clients.openWindow(url || self.registration.scope);
     }

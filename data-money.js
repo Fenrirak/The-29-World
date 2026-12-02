@@ -23,8 +23,8 @@
 // (lastWagePaid / lastLifeAllowanceWeeklyPaid / lastLifeAllowanceDailyPaid
 // — plain self-writable date-key stamps, same idea as interest's
 // lastInterestApplied). Every path that pays money funnels through the
-// small _pay...() helpers below, each of which credits + stamps in ONE
-// transaction on that one student's own doc — Firestore serializes
+// small _pay...() helpers below, each of which credits, stamps and records
+// the receipt in one transaction — Firestore serializes
 // concurrent transactions on the same document, so whichever path gets
 // to a given student first "wins" and every other path's fresh re-check
 // sees the stamp and backs off. This holds regardless of how many
@@ -34,8 +34,7 @@
 //      — called from student.js and from bank.js when the CURRENT
 //      visitor is a student. Pays ONLY that one student's own wage/
 //      allowance, if their own schedule says it's due. A student in a
-//      class with no teacher currently online still gets paid exactly
-//      on schedule, on their own next visit.
+//      class can receive the current period's pay when they visit on payday.
 //
 //   2. payDayForClassIfDue(classCode) / dailyLifeAllowanceForClassIfDue
 //      (classCode) — called from teacher.js and from bank.js when the
@@ -148,143 +147,70 @@ function _interestMightBePayable(cls, student) {
   return credit.savingsNet > 0 || credit.cashNet > 0 || credit.acct.changed;
 }
 
-// Credits ONE student's wage in a single transaction on their own doc.
-// Returns { credited: {net, taxAmount, tierLabel} } if paid,
-// { skippedUnapproved: true } if they have a job but this week's task
-// isn't ticked yet, or null (nothing to do / already paid today / no
-// job / error). `force` skips the day-of-week check (manual button); it
-// never skips the "already paid today" check.
-//
-// Each pay also saves a payslip on the student's doc (user.payslips, the
-// latest PAYSLIPS_MAX) and, for a KiwiSaver member, moves their
-// contributions into user.kiwiSaver — all in the same transaction as the
-// money, so the payslip always matches what was really paid.
-//
-// `logSink`: when given (the teacher's class-wide sweep), the log entry is
-// pushed onto it instead of being written straight away, so the sweep can
-// write every student's entry in one go (see _flushTxnSink).
-async function _payStudentWage(classCode, username, dateKey, { force = false, cls: precomputedCls, logSink = null } = {}) {
-  const userRef = usersCol().doc(username);
-  let result = null;
-  // "full" saves the payslip and KiwiSaver too. Those are newer fields, and
-  // a student can only write fields the database rules list for them — if
-  // the rules haven't been published since they were added, the write is
-  // refused, so try again the old way (money only). A KiwiSaver member is
-  // left for the teacher's next visit instead: paying them without their
-  // KiwiSaver would give them money that belongs in KiwiSaver.
-  const attempt = async (mode) => {
-    result = null;
-    await fdb.runTransaction(async (t) => {
-      result = null; // this callback can be retried
-      const snap = await t.get(userRef);
-      if (!snap.exists) return;
-      const user = snap.data();
-      if (user.role !== "student") return;
-      if (user.lastWagePaid === dateKey) return; // ALREADY paid today — the actual double-pay guard
-      const cls = precomputedCls || await getClass(classCode);
-      if (!cls || cls.archived) return;
-      if (!force && nzDayName() !== cls.payDay) return;
-      if (!user.jobId) return; // no job at all — leave unstamped, nothing to skip-guard against
-      const job = (cls.jobs || []).find(j => j.id === user.jobId);
-      if (!job) return;
-      if (!isJobTaskApprovedThisWeek(user, cls)) {
-        // Has a job, just isn't ticked yet — leave unstamped (same as the
-        // old design) so ticking it later THIS SAME cycle still catches
-        // them on the next run, rather than being locked out for the week.
-        result = jobLogType(job) === "tasks" ? { skippedUnapproved: true } : { skippedNoLogs: true };
-        return;
-      }
-      const credit = computeWageCredit(cls, user);
-      if (!credit) return;
-      if (mode === "legacy" && (credit.kiwi || credit.studentLoan.amount > 0)) return;
-      const newBalance = Math.round(((user.balance || 0) + credit.net) * 100) / 100;
-      const update = { balance: newBalance, lastWagePaid: dateKey };
-      if (mode === "full") {
-        update.payslips = [buildPayslip(cls, credit, dateKey)].concat(Array.isArray(user.payslips) ? user.payslips : []).slice(0, PAYSLIPS_MAX);
-        if (credit.kiwi) update.kiwiSaver = kiwiSaverAfterPay(user, credit.kiwi, dateKey, cls);
-        if (credit.studentLoan.amount > 0) update.loans = credit.studentLoan.loans;
-      }
-      t.update(userRef, update);
-      result = { credited: credit };
-    });
-  };
-  try {
-    await attempt("full");
-  } catch (e) {
-    if (!(e && e.code === "permission-denied")) return null;
-    try { await attempt("legacy"); } catch (e2) { return null; }
+// Each receipt, report total and payment stamp commits with its balance change.
+function commitStudentCredit(tx, room, cls, ref, user, username, update, receipts) {
+  const entries = receipts.map(buildLedgerEntry).reverse();
+  if (entries.length) {
+    update.reportAccounting = reportAccountingView({ ...user, username }, entries.concat(cls.txns || []));
+    tx.update(room, { txns: appendBudgetLedger(tx, room, cls, entries) });
   }
-  if (result && result.credited) {
-    const c = result.credited;
+  tx.update(ref, update);
+}
+
+async function _payStudentWage(classCode, username, dateKey, { force = false } = {}) {
+  const ref = usersCol().doc(username), room = classesCol().doc(classCode);
+  return fdb.runTransaction(async tx => {
+    const user = (await tx.get(ref)).data(), cls = (await tx.get(room)).data();
+    if (!cls || cls.archived || cls.cvDeletionPending || user?.role !== "student" || user.classCode !== classCode ||
+        dateKey !== nzDateKey() || (!force && jobLogDayOf(dateKey) !== cls.payDay) ||
+        wagePaidOn(user, dateKey)) return null;
+    const job = (cls.jobs || []).find(j => j.id === user.jobId);
+    if (!job) return null;
+    const credit = computeWageCredit(cls, user);
+    if (!credit) return jobLogType(job) === "tasks" ? { skippedUnapproved: true } : { skippedNoLogs: true };
+    const update = {
+      balance: cleanAmount((Number(user.balance) || 0) + credit.net),
+      lastWagePaid: dateKey,
+      payslips: [buildPayslip(cls, credit, dateKey), ...(user.payslips || [])].slice(0, PAYSLIPS_MAX)
+    };
+    if (credit.kiwi) update.kiwiSaver = kiwiSaverAfterPay(user, credit.kiwi, dateKey, cls);
+    if (credit.studentLoan.amount > 0) update.loans = credit.studentLoan.loans;
     const extras = [];
-    if (c.taxAmount > 0) extras.push(`${fmtMoney(c.taxAmount)} tax withheld`);
-    if (c.kiwi && c.kiwi.you > 0) extras.push(`${fmtMoney(c.kiwi.you)} to KiwiSaver`);
-    if (c.studentLoan.amount > 0) extras.push(`${fmtMoney(c.studentLoan.amount)} to student loans`);
-    const entry = { type: "wage", to: username, amount: c.net, kiwi: c.kiwi || null, note: "Pay day: " + c.tierLabel + (extras.length ? ` (${extras.join(", ")})` : "") };
-    if (logSink) logSink.push(entry);
-    else await logTxn(classCode, entry);
-  }
-  return result;
+    if (credit.taxAmount > 0) extras.push(`${fmtMoney(credit.taxAmount)} tax withheld`);
+    if (credit.kiwi?.you > 0) extras.push(`${fmtMoney(credit.kiwi.you)} to KiwiSaver`);
+    if (credit.studentLoan.amount > 0) extras.push(`${fmtMoney(credit.studentLoan.amount)} to student loans`);
+    commitStudentCredit(tx, room, cls, ref, user, username, update, [{
+      type: "wage", to: username, amount: credit.net, kiwi: credit.kiwi || null,
+      note: "Pay day: " + credit.tierLabel + (extras.length ? ` (${extras.join(", ")})` : "")
+    }]);
+    return { credited: credit };
+  });
 }
 
-// Credits ONE student's WEEKLY life-item allowance (paid alongside wages,
-// on the class's pay day) in a single transaction on their own doc.
-async function _payStudentWeeklyLifeAllowance(classCode, username, dateKey, { cls: precomputedCls, logSink = null } = {}) {
-  const userRef = usersCol().doc(username);
-  let credited = null;
-  try {
-    await fdb.runTransaction(async (t) => {
-      credited = null; // discard the result of an attempt Firestore retried
-      const snap = await t.get(userRef);
-      if (!snap.exists) return;
-      const user = snap.data();
-      if (user.role !== "student") return;
-      if (user.lastLifeAllowanceWeeklyPaid === dateKey) return;
-      const amount = getLifeAllowanceByFrequency(user, "weekly");
-      if (!amount) return; // nothing to pay — leave unstamped so a same-day life-item change can still be caught
-      const newBalance = Math.round(((user.balance || 0) + amount) * 100) / 100;
-      t.update(userRef, { balance: newBalance, lastLifeAllowanceWeeklyPaid: dateKey });
-      credited = amount;
-    });
-  } catch (e) {
-    return null;
-  }
-  if (credited) {
-    const entry = { type: "life-allowance", to: username, amount: credited, note: "Life event allowance (weekly)" };
-    if (logSink) logSink.push(entry);
-    else await logTxn(classCode, entry);
-  }
-  return credited;
+async function payStudentLifeAllowance(classCode, username, dateKey, frequency, force) {
+  const ref = usersCol().doc(username), room = classesCol().doc(classCode);
+  const stamp = frequency === "weekly" ? "lastLifeAllowanceWeeklyPaid" : "lastLifeAllowanceDailyPaid";
+  return fdb.runTransaction(async tx => {
+    const user = (await tx.get(ref)).data(), cls = (await tx.get(room)).data();
+    if (!cls || cls.archived || cls.cvDeletionPending || user?.role !== "student" || user.classCode !== classCode ||
+        user[stamp] === dateKey || dateKey !== nzDateKey() ||
+        (frequency === "weekly" && !force && jobLogDayOf(dateKey) !== cls.payDay)) return null;
+    const amount = getLifeAllowanceByFrequency(user, frequency);
+    if (!amount) return null;
+    const update = { balance: cleanAmount((Number(user.balance) || 0) + amount), [stamp]: dateKey };
+    commitStudentCredit(tx, room, cls, ref, user, username, update, [{
+      type: "life-allowance", to: username, amount, note: `Life event allowance (${frequency})`
+    }]);
+    return amount;
+  });
 }
 
-// Credits ONE student's DAILY life-item allowance (its own schedule,
-// every calendar day, independent of pay day) in a single transaction.
-async function _payStudentDailyLifeAllowance(classCode, username, dateKey, { logSink = null } = {}) {
-  const userRef = usersCol().doc(username);
-  let credited = null;
-  try {
-    await fdb.runTransaction(async (t) => {
-      credited = null; // only the committed attempt may add a ledger entry
-      const snap = await t.get(userRef);
-      if (!snap.exists) return;
-      const user = snap.data();
-      if (user.role !== "student") return;
-      if (user.lastLifeAllowanceDailyPaid === dateKey) return;
-      const amount = getLifeAllowanceByFrequency(user, "daily");
-      if (!amount) return;
-      const newBalance = Math.round(((user.balance || 0) + amount) * 100) / 100;
-      t.update(userRef, { balance: newBalance, lastLifeAllowanceDailyPaid: dateKey });
-      credited = amount;
-    });
-  } catch (e) {
-    return null;
-  }
-  if (credited) {
-    const entry = { type: "life-allowance", to: username, amount: credited, note: "Life event allowance (daily)" };
-    if (logSink) logSink.push(entry);
-    else await logTxn(classCode, entry);
-  }
-  return credited;
+function _payStudentWeeklyLifeAllowance(classCode, username, dateKey, { force = false } = {}) {
+  return payStudentLifeAllowance(classCode, username, dateKey, "weekly", force);
+}
+
+function _payStudentDailyLifeAllowance(classCode, username, dateKey) {
+  return payStudentLifeAllowance(classCode, username, dateKey, "daily", false);
 }
 
 // Self-apply entry point — student.js, and bank.js for a student. Pays
@@ -299,11 +225,11 @@ async function payMyWageIfDue(username) {
   if (nzDayName() !== cls.payDay) return 0;
   let count = 0;
   if (user.lastWagePaid !== todayKey && _wageMightBePayable(cls, user)) {
-    const r = await _payStudentWage(user.classCode, username, todayKey, { cls });
+    const r = await _payStudentWage(user.classCode, username, todayKey);
     if (r && r.credited) count++;
   }
   if (user.lastLifeAllowanceWeeklyPaid !== todayKey && getLifeAllowanceByFrequency(user, "weekly")) {
-    const credited = await _payStudentWeeklyLifeAllowance(user.classCode, username, todayKey, { cls });
+    const credited = await _payStudentWeeklyLifeAllowance(user.classCode, username, todayKey);
     if (credited) count++;
   }
   return count;
@@ -325,6 +251,75 @@ async function payMyDailyLifeAllowanceIfDue(username) {
 // class-wide autoPayDayIfDue. Sweeps every student, paying whoever's due
 // and hasn't already been paid today (by their own visit or an earlier
 // pass of this same sweep).
+function wagePaidOn(user, day) {
+  return user.lastWagePaid === day || (user.payslips || []).some(s => s?.dateKey === day);
+}
+
+// Only the teacher can create or consume a due-date approval snapshot. Never
+// reconstruct deductions or apply today's rates to a historical pay period.
+async function settleApprovedWages(classCode, username) {
+  const ref = usersCol().doc(username), room = classesCol().doc(classCode);
+  return fdb.runTransaction(async tx => {
+    const user = (await tx.get(ref)).data(), cls = (await tx.get(room)).data();
+    if (!user || user.role !== "student" || user.classCode !== classCode || !cls || cls.archived) return 0;
+    const pending = { ...(user.approvedWageSlips || {}) }, slips = [...(user.payslips || [])];
+    const entries = [];
+    const deductionUpdates = {};
+    let changed = false, balance = Number(user.balance) || 0, last = user.lastWagePaid || "";
+    for (const day of Object.keys(pending).sort()) {
+      if (day >= nzDateKey()) continue;
+      const proof = pending[day], slip = proof?.slip;
+      if (!wagePaidOn(user, day)) {
+        if (day <= (user.wageReviewThrough || "") || day <= last || proof?.classCode !== classCode ||
+            slip?.dateKey !== day || !Number.isSafeInteger(Math.round(slip.net * 100)) ||
+            !(slip.net >= 0) || (slip.kiwi && !proof.adjustments?.kiwiSaver) ||
+            (slip.studentLoan && !proof.adjustments?.loans)) continue;
+        const changes = Object.entries(proof.adjustments || {});
+        if (changes.some(([key, delta]) => !["kiwiSaver","loans"].includes(key) ||
+          JSON.stringify(deductionUpdates[key] ?? user[key] ?? null) !== JSON.stringify(delta.before))) continue;
+        for (const [key, delta] of changes) deductionUpdates[key] = delta.after;
+        balance = cleanAmount(balance + slip.net);
+        last = day;
+        slips.unshift({ ...slip, ts: Date.now() });
+        entries.unshift(buildLedgerEntry({ type: "wage", to: username, amount: slip.net, note: "Approved pay for " + day }));
+      }
+      delete pending[day];
+      changed = true;
+    }
+    if (!changed) return 0;
+    const updates = { approvedWageSlips: pending };
+    if (entries.length) {
+      Object.assign(updates, deductionUpdates, { balance, lastWagePaid: last, payslips: slips.slice(0, PAYSLIPS_MAX) });
+      tx.update(room, { txns: appendBudgetLedger(tx, room, cls, entries) });
+      updates.reportAccounting = reportAccountingView({ ...user, username }, entries.concat(cls.txns || []));
+    }
+    tx.update(ref, updates);
+    return entries.length;
+  });
+}
+
+function wageReviewPeriod(user, cls) {
+  if (cls.archived) return null;
+  const yesterday = dateKeyPlusDays(nzDateKey(), -1);
+  const through = user.wageReviewThrough || "";
+  const dates = new Set(Object.keys(user.approvedWageSlips || {}).filter(day =>
+    day <= yesterday && day > through && !wagePaidOn(user, day)));
+  if (cls.payDay && (user.jobId || user.jobTaskApproval || user.lastWagePaid || user.payslips?.length)) {
+    let day = yesterday;
+    for (let i = 0; i < 7 && jobLogDayOf(day) !== cls.payDay; i++) day = dateKeyPlusDays(day, -1);
+    const started = Math.max(Number(user.joinedAt) || 0, Number(cls.createdAt) || 0);
+    const first = started > 0 ? nzDateKey(new Date(started)) : day;
+    while (jobLogDayOf(day) === cls.payDay && day >= first && day > through) {
+      if (!wagePaidOn(user, day)) dates.add(day);
+      day = dateKeyPlusDays(day, -7);
+    }
+  }
+  const sorted = [...dates].sort();
+  if (!sorted.length) return null;
+  const latest = sorted[sorted.length - 1];
+  return { earliest: sorted[0], latest, count: sorted.length, dates: sorted, through: latest };
+}
+
 async function payDayForClassIfDue(classCode) {
   const cls = await getClass(classCode);
   if (!cls || !cls.payDay || cls.archived) return 0;
@@ -343,19 +338,7 @@ async function payDay(classCode) {
   return await _runPayDayForClass(classCode, nzDateKey(), { force: true });
 }
 
-/* ---------------- Class-wide sweeps: several students at once ----------------
-   PERF FIX: the teacher's sweeps used to pay one student at a time, and
-   each payment then wrote its own line into the class's transaction list
-   — roughly six trips to the database per student, one after another, so
-   a pay day for a class of 25 took a long time. Now:
-     - up to SWEEP_PARALLEL students are paid at the same time. Each
-       payment is still its own transaction on that ONE student's doc, so
-       they can't get in each other's way, and the "already paid today"
-       stamp still stops anyone being paid twice;
-     - the transaction-list lines are collected (logSink) and written to
-       the class doc in ONE go at the end (_flushTxnSink) — the class doc
-       is the one thing every payment shares, so writing it 25 times at
-       once would only make them queue and retry. */
+// Limit concurrent work for background jobs that update independent student documents.
 const SWEEP_PARALLEL = 6;
 async function t29RunLimited(items, limit, fn) {
   let next = 0;
@@ -367,33 +350,6 @@ async function t29RunLimited(items, limit, fn) {
   };
   await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
 }
-// Writes collected transaction-list lines to the class doc in one
-// transaction (same shape logTxn writes), then updates each student's
-// report totals. Tried twice — the money has already moved by now, so a
-// busy moment shouldn't lose the record of it.
-async function _flushTxnSink(classCode, sink) {
-  if (!sink.length) return;
-  const now = Date.now();
-  const entries = sink.map((txn, i) => Object.assign({ id: uid("t"), date: nowStr(), ts: now + i }, txn)).reverse();
-  const classRef = classesCol().doc(classCode);
-  let committed = false;
-  for (let tries = 0; tries < 2 && !committed; tries++) {
-    try {
-      committed = await fdb.runTransaction(async (t) => {
-        const snap = await t.get(classRef);
-        if (!snap.exists) return false;
-        const live = snap.data();
-        _autoAppendTxns(live, entries, t, classRef);
-        t.update(classRef, { txns: live.txns });
-        return true;
-      });
-    } catch (e) {
-      if (tries === 1) console.warn("Couldn't record pay day in the transaction list (the money was still paid):", e);
-    }
-  }
-  if (committed) await _autoReportCommitted(entries);
-}
-
 async function _runPayDayForClass(classCode, dateKey, { force = false, cls: precomputedCls } = {}) {
   const cls = precomputedCls || await getClass(classCode);
   if (!cls) return { paidCount: 0, newlyPaid: 0, hasJobs: false, unapprovedCount: 0 };
@@ -419,20 +375,19 @@ async function _runPayDayForClass(classCode, dateKey, { force = false, cls: prec
     }
     toPay.push(student);
   }
-  const sink = [];
-  await t29RunLimited(toPay, SWEEP_PARALLEL, async student => {
-    const r = await _payStudentWage(classCode, student.username, dateKey, { force, cls, logSink: sink });
-    if (r && r.credited) { newlyPaid++; paidCount++; }
-    else if (r && r.skippedUnapproved) { unapprovedCount++; }
-    else if (r && r.skippedNoLogs) { noLogCount++; }
-  });
-  // Life-item recurring allowances: independent of having a job, so this
-  // runs for every student, not just the ones the loop above touched.
-  const allowanceDue = students.filter(student =>
-    student.lastLifeAllowanceWeeklyPaid !== dateKey && getLifeAllowanceByFrequency(student, "weekly"));
-  await t29RunLimited(allowanceDue, SWEEP_PARALLEL, student =>
-    _payStudentWeeklyLifeAllowance(classCode, student.username, dateKey, { cls, logSink: sink }));
-  await _flushTxnSink(classCode, sink);
+  // Payroll transactions share the class ledger. Serialize this sweep's writes
+  // to avoid creating contention between payments from the same browser.
+  for (const student of toPay) {
+    const result = await _payStudentWage(classCode, student.username, dateKey, { force });
+    if (result?.credited) { newlyPaid++; paidCount++; }
+    else if (result?.skippedUnapproved) unapprovedCount++;
+    else if (result?.skippedNoLogs) noLogCount++;
+  }
+  for (const student of students) {
+    if (student.lastLifeAllowanceWeeklyPaid !== dateKey && getLifeAllowanceByFrequency(student, "weekly")) {
+      await _payStudentWeeklyLifeAllowance(classCode, student.username, dateKey, { force });
+    }
+  }
   return { paidCount, newlyPaid, hasJobs, unapprovedCount, noLogCount };
 }
 
@@ -446,16 +401,11 @@ async function dailyLifeAllowanceForClassIfDue(classCode) {
   const todayKey = nzDateKey();
   const students = await getClassStudents(classCode, cls);
   let newlyPaid = 0;
-  // Same "several at once, one log write" approach as pay day above.
-  const due = students.filter(student =>
-    student.lastLifeAllowanceDailyPaid !== todayKey // cheap in-memory skip
-    && getLifeAllowanceByFrequency(student, "daily")); // no daily allowance — nothing to pay
-  const sink = [];
-  await t29RunLimited(due, SWEEP_PARALLEL, async student => {
-    const credited = await _payStudentDailyLifeAllowance(classCode, student.username, todayKey, { logSink: sink });
-    if (credited) newlyPaid++;
-  });
-  await _flushTxnSink(classCode, sink);
+  for (const student of students) {
+    if (student.lastLifeAllowanceDailyPaid !== todayKey && getLifeAllowanceByFrequency(student, "daily")) {
+      if (await _payStudentDailyLifeAllowance(classCode, student.username, todayKey)) newlyPaid++;
+    }
+  }
   return newlyPaid;
 }
 
@@ -1128,54 +1078,39 @@ function computeInterestCredit(cls, student) {
   };
 }
 
-// Credits ONE student's interest, in a single transaction on THEIR OWN
-// /users doc (balance + savings + the lastInterestApplied stamp all move
-// together), then logs it. Returns the credited amounts, or null if
-// someone else's transaction already stamped `dateKey` on this student
-// first (the actual thing that prevents a double payment — see the
-// callers below for why this can race in more than one way). `force`
-// skips the schedule/day check (used by the teacher's manual button);
-// it never skips the "already paid today" check — that one is not
-// optional, or a teacher clicking the button twice would double-pay.
-async function _creditStudentInterest(classCode, username, dateKey, { force = false, cls: precomputedCls, logSink = null } = {}) {
-  const userRef = usersCol().doc(username);
-  let credited = null;
-  try {
-    await fdb.runTransaction(async (t) => {
-      credited = null; // another device may have paid it before this retry
-      const snap = await t.get(userRef);
-      if (!snap.exists) return;
-      const user = snap.data();
-      if (user.role !== "student") return; // interest is a student-only concept
-      if (user.lastInterestApplied === dateKey) return; // ALREADY paid today — this is the actual double-pay guard
-      const cls = precomputedCls || await getClass(classCode);
-      if (!cls) return;
-      if (!force && !isInterestDueForUser(cls, user, dateKey)) return;
-      const credit = computeInterestCredit(cls, user);
-      if (credit.savingsNet <= 0 && credit.cashNet <= 0 && !credit.acct.changed) return; // nothing to pay — leave unstamped so a same-day rate change can still catch them
-      let upd = { savings: credit.newSavings, balance: credit.newBalance, lastInterestApplied: dateKey };
-      if (credit.acct.accounts) upd.bankAccounts = credit.acct.accounts;
-      upd = acctStoreFields(user, upd);
-      t.update(userRef, upd);
-      credited = credit;
-    });
-  } catch (e) {
-    console.warn("Interest could not be paid to " + username + " (will retry on the next load):", e);
-    return null;
+function interestLines(username, credit) {
+  const lines = [];
+  function earned(type, net, tax, note) {
+    if (net > 0) lines.push({ type, to: username, amount: net,
+      note: note + (tax > 0 ? ' (' + fmtMoney(tax) + ' tax withheld)' : '') });
   }
-  if (!credited) return null;
-  const log = async entry => { if (logSink) logSink.push(entry); else await logTxn(classCode, entry); };
-  if (credited.savingsNet > 0) {
-    await log({ type: "interest", to: username, amount: credited.savingsNet, note: "Savings account interest" + (credited.savingsTaxAmount > 0 ? ` (${fmtMoney(credited.savingsTaxAmount)} tax withheld)` : "") });
+  earned('interest', credit.savingsNet, credit.savingsTaxAmount, 'Savings account interest');
+  for (const item of credit.acct.lines) {
+    if (item.kind === 'fee') {
+      lines.push({ type: 'account-fee', from: username, amount: item.amount, note: 'Account fee: ' + item.name });
+    } else {
+      earned('interest', item.net, item.tax, item.name + ' interest' + (item.bonus ? ' (incl. no-withdrawal bonus)' : ''));
+    }
   }
-  for (const l of credited.acct.lines) {
-    if (l.kind === "interest") await log({ type: "interest", to: username, amount: l.net, note: `${l.name} interest${l.bonus ? " (incl. no-withdrawal bonus)" : ""}` + (l.tax > 0 ? ` (${fmtMoney(l.tax)} tax withheld)` : "") });
-    else await log({ type: "account-fee", from: username, amount: l.amount, note: `Account fee: ${l.name}` });
-  }
-  if (credited.cashNet > 0) {
-    await log({ type: "cash-interest", to: username, amount: credited.cashNet, note: "Cash balance interest" + (credited.cashTaxAmount > 0 ? ` (${fmtMoney(credited.cashTaxAmount)} tax withheld)` : "") });
-  }
-  return credited;
+  earned('cash-interest', credit.cashNet, credit.cashTaxAmount, 'Cash balance interest');
+  return lines;
+}
+
+// Re-read the class terms and the student's accounts on each transaction attempt.
+async function _creditStudentInterest(classCode, username, dateKey, { force = false } = {}) {
+  const ref = usersCol().doc(username), room = classesCol().doc(classCode);
+  return fdb.runTransaction(async tx => {
+    const user = (await tx.get(ref)).data(), cls = (await tx.get(room)).data();
+    if (!cls || cls.archived || cls.cvDeletionPending || user?.role !== "student" ||
+        user.classCode !== classCode || dateKey !== nzDateKey() || user.lastInterestApplied >= dateKey ||
+        (!force && !isInterestDueForUser(cls, user, dateKey))) return null;
+    const credit = computeInterestCredit(cls, user);
+    if (credit.savingsNet <= 0 && credit.cashNet <= 0 && !credit.acct.changed) return null;
+    const fields = { savings: credit.newSavings, balance: credit.newBalance, lastInterestApplied: dateKey };
+    if (credit.acct.accounts) fields.bankAccounts = credit.acct.accounts;
+    commitStudentCredit(tx, room, cls, ref, user, username, acctStoreFields(user, fields), interestLines(username, credit));
+    return credit;
+  });
 }
 
 // Manual "Apply Interest" button (teacher.js) — pays every student who
@@ -1191,12 +1126,10 @@ async function applyInterest(classCode) {
   const todayKey = nzDateKey();
   const students = await getClassStudents(classCode, cls);
   let count = 0;
-  const sink = [];
-  await t29RunLimited(students, SWEEP_PARALLEL, async student => {
-    const credited = await _creditStudentInterest(classCode, student.username, todayKey, { force: true, cls, logSink: sink });
-    if (credited) count++;
-  });
-  await _flushTxnSink(classCode, sink);
+  for (const student of students) {
+    if (student.lastInterestApplied >= todayKey || !_interestMightBePayable(cls, student)) continue;
+    if (await _creditStudentInterest(classCode, student.username, todayKey, { force: true })) count++;
+  }
   return count;
 }
 
@@ -2351,9 +2284,10 @@ async function removeTermDepositPlan(classCode, planId) {
 }
 async function openTermDeposit(username, classCode, planId, amount) {
   amount = cleanAmount(amount);
+  if (!Number.isFinite(amount) || amount <= 0) return { ok: false, error: "Enter a deposit amount greater than zero." };
   const userRef = usersCol().doc(username);
   const classRef = classesCol().doc(classCode);
-  let planSnapshot = null;
+  let entry;
   try {
     await fdb.runTransaction(async (t) => {
       const userSnap = await t.get(userRef);
@@ -2361,6 +2295,7 @@ async function openTermDeposit(username, classCode, planId, amount) {
       if (!userSnap.exists || !classSnap.exists) throw new Error("NOT_FOUND");
       const user = userSnap.data();
       const cls = withNewModuleDefaults(classSnap.data());
+      if (cls.archived || user.classCode !== classCode) throw new Error("NOT_FOUND");
       const plan = cls.termDepositPlans.find(p => p.id === planId && p.active);
       if (!plan) throw new Error("NOT_FOUND");
       if (!(amount > 0) || amount < plan.minAmount) throw new Error("MIN");
@@ -2368,7 +2303,7 @@ async function openTermDeposit(username, classCode, planId, amount) {
       if (!isTeacher && user.balance < amount) throw new Error("BROKE");
       const todayKey = nzDateKey();
       const matureKey = dateKeyPlusDays(todayKey, plan.days);
-      planSnapshot = { id: plan.id, name: plan.name, days: plan.days, rate: plan.rate, earlyFeePct: plan.earlyFeePct };
+      const planSnapshot = { id: plan.id, name: plan.name, days: plan.days, rate: plan.rate, earlyFeePct: plan.earlyFeePct };
       user.termDeposits = user.termDeposits || [];
       user.termDeposits.push({
         id: uid("tdo"), planId: plan.id, plan: planSnapshot, amount,
@@ -2383,18 +2318,20 @@ async function openTermDeposit(username, classCode, planId, amount) {
       });
       if (!isTeacher) t.update(userRef, { balance: Math.round((user.balance - amount) * 100) / 100, termDeposits: user.termDeposits });
       else t.update(userRef, { termDeposits: user.termDeposits });
+      entry = buildLedgerEntry({ type: "term-deposit-open", from: username, amount, note: `Opened term deposit: ${plan.name}` });
+      t.update(classRef, { txns: appendBudgetLedger(t, classRef, cls, [entry]) });
     });
   } catch (e) {
     if (e.message === "MIN") return { ok: false, error: "That's below the minimum amount for this plan." };
     if (e.message === "BROKE") return { ok: false, error: "You don't have enough money for that." };
     return { ok: false, error: "Something went wrong. Please try again." };
   }
-  await logTxn(classCode, { type: "term-deposit-open", from: username, amount, note: `Opened term deposit: ${planSnapshot.name}` });
+  await _autoReportCommitted([entry]);
   return { ok: true };
 }
 async function withdrawTermDepositEarly(username, depositId) {
   const userRef = usersCol().doc(username);
-  let payout = 0, principal = 0, fee = 0, name = "";
+  let entry;
   try {
     await fdb.runTransaction(async (t) => {
       const snap = await t.get(userRef);
@@ -2403,19 +2340,24 @@ async function withdrawTermDepositEarly(username, depositId) {
       user.termDeposits = user.termDeposits || [];
       const dep = user.termDeposits.find(d => d.id === depositId);
       if (!dep) throw new Error("NOT_FOUND");
-      name = dep.plan.name;
-      principal = dep.amount;
+      if (dep.matureDate && dep.matureDate <= nzDateKey()) throw new Error("MATURE");
+      const classRef = classesCol().doc(user.classCode);
+      const cls = (await t.get(classRef)).data();
+      if (!cls || cls.archived) throw new Error("NOT_FOUND");
       const feePct = Math.min(100, Math.max(0, Number(dep.plan.earlyFeePct) || 0));
-      fee = Math.round(dep.amount * (feePct / 100) * 100) / 100;
-      payout = Math.round((dep.amount - fee) * 100) / 100;
+      const fee = Math.round(dep.amount * (feePct / 100) * 100) / 100;
+      const payout = Math.round((dep.amount - fee) * 100) / 100;
+      if (!Number.isFinite(payout) || payout < 0) throw new Error("INVALID");
       user.termDeposits = user.termDeposits.filter(d => d.id !== depositId);
       t.update(userRef, { balance: Math.round(((Number(user.balance) || 0) + payout) * 100) / 100, termDeposits: user.termDeposits });
+      entry = buildLedgerEntry({ type: "term-deposit-early", to: username, amount: payout, principal: dep.amount, fee, note: `Withdrew early from: ${dep.plan.name}` });
+      t.update(classRef, { txns: appendBudgetLedger(t, classRef, cls, [entry]) });
     });
   } catch (e) {
+    if (e.message === "MATURE") return { ok: false, error: "This deposit has matured. Refresh the page to collect the maturity payout." };
     return { ok: false, error: "Something went wrong. Please try again." };
   }
-  const classUser = await getUser(username);
-  if (classUser) await logTxn(classUser.classCode, { type: "term-deposit-early", to: username, amount: payout, principal, fee, note: `Withdrew early from: ${name}` });
+  await _autoReportCommitted([entry]);
   return { ok: true };
 }
 async function processTermDeposits(classCode) {
@@ -2453,6 +2395,7 @@ function termDepositPayout(d) {
   return Math.round(d.amount * Math.pow(1 + d.plan.rate / 100, weeks) * 100) / 100;
 }
 async function _matureTermDepositsFor(classCode, students, todayKey) {
+  const classRef = classesCol().doc(classCode);
   let matured = 0, failed = false;
   for (const student of students) {
     const deposits = student.termDeposits || [];
@@ -2469,6 +2412,8 @@ async function _matureTermDepositsFor(classCode, students, todayKey) {
         const liveDeposits = user.termDeposits || [];
         const liveDue = liveDeposits.filter(d => d.matureDate <= todayKey);
         if (liveDue.length === 0) return;
+        const cls = (await t.get(classRef)).data();
+        if (!cls || cls.archived || (user.classCode && user.classCode !== classCode)) return;
         let bal = Number(user.balance) || 0;
         liveDue.forEach(d => {
           // Deposits opened under the weekly-compounding model (flagged at
@@ -2481,21 +2426,22 @@ async function _matureTermDepositsFor(classCode, students, todayKey) {
           // flat payout they were promised: rate applied once, not
           // compounded per week.
           const payout = termDepositPayout(d);
+          if (!Number.isFinite(payout) || payout < 0) throw new Error("Invalid term deposit payout");
           const interest = Math.round((payout - d.amount) * 100) / 100;
           bal += payout;
-          notes.push({ note: `${d.plan.name} matured: ${fmtMoney(d.amount)} + ${fmtMoney(interest)} interest`, amount: payout, principal: d.amount, interest });
+          notes.push(buildLedgerEntry({ type: "term-deposit-mature", to: student.username, note: `${d.plan.name} matured: ${fmtMoney(d.amount)} + ${fmtMoney(interest)} interest`, amount: payout, principal: d.amount, interest }));
         });
-        const remaining = liveDeposits.filter(d => d.matureDate > todayKey);
+        const settled = new Set(liveDue);
+        const remaining = liveDeposits.filter(d => !settled.has(d));
         t.update(userRef, { balance: Math.round(bal * 100) / 100, termDeposits: remaining });
+        t.update(classRef, { txns: appendBudgetLedger(t, classRef, cls, notes.slice().reverse()) });
       });
     } catch (e) {
       failed = true;
       console.warn("Term deposit payout failed:", e);
       continue;
     }
-    for (const n of notes) {
-      await logTxn(classCode, { type: "term-deposit-mature", to: student.username, amount: n.amount, principal: n.principal, interest: n.interest, note: n.note });
-    }
+    await _autoReportCommitted(notes);
     if (notes.length) matured += notes.length;
   }
   return { matured, failed };
@@ -2632,7 +2578,7 @@ async function applyMyInterestIfDue(username) {
   // double payment — is the fresh re-check inside _creditStudentInterest.
   if (!isInterestDueForUser(cls, user, todayKey)) return 0;
   if (!_interestMightBePayable(cls, user)) return 0;
-  const credited = await _creditStudentInterest(user.classCode, username, todayKey, { cls });
+  const credited = await _creditStudentInterest(user.classCode, username, todayKey);
   return credited ? 1 : 0;
 }
 
@@ -2642,20 +2588,11 @@ async function applyInterestToClassIfDue(classCode) {
   const todayKey = nzDateKey();
   const students = await getClassStudents(classCode, cls);
   let count = 0;
-  // Cheap in-memory skip before opening a transaction, same reasoning
-  // as applyMyInterestIfDue above — students who already got paid
-  // today (whether by their own visit or an earlier pass of this same
-  // loop) are the common case, and this check is free. The rest are paid
-  // several at a time, like pay day (see t29RunLimited).
-  const due = students.filter(student =>
-    isInterestDueForUser(cls, student, todayKey)
-    && _interestMightBePayable(cls, student)); // e.g. nothing in savings — nothing to pay
-  const sink = [];
-  await t29RunLimited(due, SWEEP_PARALLEL, async student => {
-    const credited = await _creditStudentInterest(classCode, student.username, todayKey, { cls, logSink: sink });
-    if (credited) count++;
-  });
-  await _flushTxnSink(classCode, sink);
+  for (const student of students) {
+    if (isInterestDueForUser(cls, student, todayKey) && _interestMightBePayable(cls, student)) {
+      if (await _creditStudentInterest(classCode, student.username, todayKey)) count++;
+    }
+  }
   return count;
 }
 
@@ -5304,7 +5241,7 @@ async function writeParentView(username, classCode, expectedToken, makeLink) {
     const us = await t.get(userRef), cs = await t.get(classRef);
     if (!us.exists || !cs.exists) throw new Error("Student or class unavailable");
     const user = us.data(), cls = withNewModuleDefaults(cs.data());
-    if (user.role !== "student" || user.classCode !== classCode) throw new Error("Student changed class");
+    if (user.role !== "student" || user.classCode !== classCode || user.cvDeletionPending || cls.cvDeletionPending) throw new Error("Student or class unavailable");
     if (!makeLink && user.parentViewToken !== expectedToken) return null;
     const token = user.parentViewToken || candidate;
     if (!token) return null;
@@ -5383,15 +5320,6 @@ async function refreshParentViewsForClass(classCode) {
   } catch (e) {
     console.warn("Family link refresh skipped:", e);
   }
-}
-
-// Used when a student or a whole class is deleted, so a family link can't
-// outlive the account it shows. Best-effort — never blocks the deletion.
-async function _deleteParentViewFor(username) {
-  try {
-    const student = await getUser(username);
-    if (student && student.parentViewToken) await parentViewsCol().doc(student.parentViewToken).delete();
-  } catch (e) { /* the link just keeps showing its last summary */ }
 }
 
 
@@ -6033,13 +5961,23 @@ async function setCardEventsPref(username, on) {
 // its normal type (so cash-flow views stay right); the card part is a
 // "card-purchase" tagged with its category (cat) so budgets and reports
 // still file it under Transport, Insurance, etc.
-async function logPurchaseTxn(classCode, username, pay, cat, txn) {
-  const card = (pay && pay.card) || 0, cash = pay ? pay.cash : (Number(txn.amount) || 0);
-  if (!(card > 0.004)) { await logTxn(classCode, Object.assign({ from: username }, txn, { amount: cash })); return; }
+function purchaseTxnParts(username, pay, cat, txn) {
+  const card = pay?.card || 0, cash = pay ? pay.cash : (Number(txn.amount) || 0);
+  const cashEntry = Object.assign({ from: username }, txn, { amount: cash });
+  if (!(card > 0.004)) return [cashEntry];
   const split = cash > 0.004;
-  if (split) await logTxn(classCode, Object.assign({ from: username }, txn, { amount: cash, note: `${txn.note} (cash part: ${fmtMoney(card)} went on the credit card)` }));
-  await logTxn(classCode, { type: "card-purchase", cat, surprise: !!txn.surprise, scheduled: !!txn.scheduled, from: username, amount: card,
-    note: `${txn.note} (credit card${split ? `, ${fmtMoney(cash)} paid in cash` : ""})` });
+  const entries = [];
+  if (split) {
+    cashEntry.note += ' (cash part: ' + fmtMoney(card) + ' went on the credit card)';
+    entries.push(cashEntry);
+  }
+  entries.push({ type: "card-purchase", cat, surprise: !!txn.surprise, scheduled: !!txn.scheduled, from: username, amount: card,
+    note: txn.note + ' (credit card' + (split ? ', ' + fmtMoney(cash) + ' paid in cash' : '') + ')' });
+  return entries;
+}
+
+async function logPurchaseTxn(classCode, username, pay, cat, txn) {
+  for (const part of purchaseTxnParts(username, pay, cat, txn)) await logTxn(classCode, part);
 }
 function cardVouchersOf(card, todayKey) {
   if (!card || card.status !== "active") return [];
@@ -7124,11 +7062,16 @@ async function moveBankMoney(username, classCode, fromId, toId, amount) {
       if (fromId !== mainL) logs.push({ type: "savings-withdraw", to: username, amount, note });
       if (toId !== mainL) logs.push({ type: "savings-deposit", from: username, amount, note });
       if (mv.fee > 0) logs.push({ type: "account-fee", from: username, amount: mv.fee, note: `Withdrawal fee: ${mv.feeName}` });
+      if (t29SvActive()) logs = [];
+      else {
+        logs = logs.map(buildLedgerEntry).reverse();
+        t.update(classRef, { txns: appendBudgetLedger(t, classRef, cls, logs) });
+      }
     });
   } catch (e) {
     return { ok: false, error: acctMoveError(e) || "Something went wrong. Please try again." };
   }
-  for (const l of logs) await logTxn(classCode, l);
+  await _autoReportCommitted(logs);
   return { ok: true };
 }
 
@@ -7143,18 +7086,20 @@ async function sendMoneyFrom(fromUser, toUser, amount, note, sourceId) {
   if (fromUser === toUser) return { ok: false, error: "You can't send money to yourself." };
   const fromRef = usersCol().doc(fromUser), toRef = usersCol().doc(toUser);
   let classCode = "", via = "", fee = 0, feeName = "", fromName = "";
+  let entries;
   try {
     await fdb.runTransaction(async (t) => {
       fee = 0;
       const fs = await t.get(fromRef), ts = await t.get(toRef);
       if (!fs.exists || !ts.exists) throw new Error("NO_USER");
       const from = fs.data(), to = ts.data();
-      if (from.classCode !== to.classCode) throw new Error("OTHER_CLASS");
       if (from.role === "teacher") throw new Error("NO_USER"); // teachers only ever pay from their unlimited balance
       classCode = from.classCode;
-      const cs = await t.get(classesCol().doc(classCode));
+      const classRef = classesCol().doc(classCode);
+      const cs = await t.get(classRef);
       if (!cs.exists) throw new Error("NO_USER");
       const cls = withNewModuleDefaults(cs.data());
+      if (to.role === "teacher" ? toUser !== cls.teacher : from.classCode !== to.classCode) throw new Error("OTHER_CLASS");
       if (sourceId === "card") {
         if (toUser !== cls.teacher) throw new Error("CARD_TEACHER_ONLY");
         cardPayInTxn(from, cls, amount, { useCard: true });
@@ -7166,6 +7111,9 @@ async function sendMoneyFrom(fromUser, toUser, amount, note, sourceId) {
         via = "from " + mv.fromName; fee = mv.fee; feeName = mv.feeName; fromName = mv.fromName;
       }
       t.update(toRef, { balance: acctRound((to.balance || 0) + amount) });
+      entries = [buildLedgerEntry({ type: "transfer", from: fromUser, to: toUser, amount, note: (note ? note + " " : "") + `(paid ${via})` })];
+      if (fee > 0) entries.push(buildLedgerEntry({ type: "account-fee", from: fromUser, amount: fee, note: `Withdrawal fee: ${feeName}` }));
+      t.update(classRef, { txns: appendBudgetLedger(t, classRef, cls, entries) });
     });
   } catch (e) {
     const m = acctMoveError(e) || cardPayError(e);
@@ -7174,8 +7122,7 @@ async function sendMoneyFrom(fromUser, toUser, amount, note, sourceId) {
     if (e.message === "OTHER_CLASS") return { ok: false, error: "You can only send money within your own class." };
     return { ok: false, error: "Something went wrong. Please try again." };
   }
-  await logTxn(classCode, { type: "transfer", from: fromUser, to: toUser, amount, note: (note ? note + " " : "") + `(paid ${via})` });
-  if (fee > 0) await logTxn(classCode, { type: "account-fee", from: fromUser, amount: fee, note: `Withdrawal fee: ${feeName}` });
+  await _autoReportCommitted(entries);
   return { ok: true, fee, fromName };
 }
 

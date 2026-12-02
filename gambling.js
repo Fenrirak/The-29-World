@@ -562,7 +562,7 @@ async function gaBuyIn() {
     box.innerHTML = `<div class="success-msg">Bought in ${fmtMoney(Number(amount))}.</div>`;
     // Not awaited: the message above is already showing, and the button shouldn't stay disabled waiting on reads.
     refreshGamblingAccountCard();
-    (typeof gamblingLedgerSettled === "function" ? gamblingLedgerSettled() : Promise.resolve()).then(refreshGamblingAccountRecent);
+    refreshGamblingAccountRecent();
   } catch (e) {
     box.innerHTML = `<div class="error-msg">Something went wrong. Please try again.</div>`;
   } finally {
@@ -593,7 +593,7 @@ async function gaCashOut() {
     box.innerHTML = `<div class="success-msg">Cashed out ${fmtMoney(res.amount)} to your cash balance.</div>`;
     // Not awaited: the message above is already showing, and the button shouldn't stay disabled waiting on reads.
     refreshGamblingAccountCard();
-    (typeof gamblingLedgerSettled === "function" ? gamblingLedgerSettled() : Promise.resolve()).then(refreshGamblingAccountRecent);
+    refreshGamblingAccountRecent();
   } catch (e) {
     box.innerHTML = `<div class="error-msg">Something went wrong. Please try again.</div>`;
   } finally {
@@ -634,9 +634,7 @@ async function spin() {
     // underneath the animation instead of waiting for the animation to
     // finish first — on a slow connection this hides most or all of that
     // fetch behind time already being spent watching the wheel spin.
-    // The activity-log write runs in the background too, so wait for it before re-reading recent bets.
-    const renderPromise = (typeof gamblingLedgerSettled === "function" ? gamblingLedgerSettled() : Promise.resolve())
-      .then(() => render()).catch(e => console.warn("render after spin failed:", e));
+    const renderPromise = render().catch(e => console.warn("render after spin failed:", e));
     await showRouletteAnimation(res.spin);
     await renderPromise;
 
@@ -925,7 +923,7 @@ async function bjDoInsurance(take) {
   const insuranceBtns = document.querySelectorAll("#bjInsuranceArea button");
   insuranceBtns.forEach(b => b.disabled = true);
   try {
-    const res = await blackjackInsurance(CURRENT.username, CURRENT.classCode, take);
+    const res = await blackjackInsurance(CURRENT.username, CURRENT.classCode, take, CURRENT_ROUND?.version);
     if (!res.ok) {
       document.getElementById("bjRoundMsg").innerHTML = `<div class="error-msg">${res.error}</div>`;
       return;
@@ -989,7 +987,7 @@ async function bjDoAction(action) {
   // permanently unresponsive until a full page reload.
   try {
     bjSetButtonsDisabled(BJ_ACTION_BTN_IDS, true);
-    const res = await blackjackAction(CURRENT.username, CURRENT.classCode, action);
+    const res = await blackjackAction(CURRENT.username, CURRENT.classCode, action, CURRENT_ROUND?.version);
     const token = DEAL_TOKEN;
     if (!res.ok) {
       document.getElementById("bjRoundMsg").innerHTML = `<div class="error-msg">${res.error}</div>`;
@@ -1028,7 +1026,7 @@ async function bjFinalizeRound(round) {
   SHOW_RESULTS = true;
   renderBlackjackRound(bjBuildDisplayRound());
   document.getElementById("bjNewRoundBtn").classList.remove("hidden");
-  let msg = round.netChange >= 0
+  let msg = round.netChange === 0 ? '<div class="success-msg">You broke even this round.</div>' : round.netChange > 0
     ? `<div class="success-msg">You WON ${fmtMoney(round.netChange)} this round!</div>`
     : `<div class="error-msg">You lost ${fmtMoney(Math.abs(round.netChange))} this round.</div>`;
   if (round.hitWinLimit && round.winLimitMessage) {
@@ -1051,8 +1049,7 @@ async function bjFinalizeRound(round) {
   // too, so the combined Account-tab list picks up this hand immediately
   // instead of waiting for the next full render() (e.g. "New round").
   await Promise.all([
-    (typeof bjLedgerSettled === "function" ? bjLedgerSettled() : Promise.resolve())
-      .then(() => getClassCached(CURRENT.classCode))
+    getClass(CURRENT.classCode)
       .then(cls => { CLS = cls; renderRecentBlackjack(cls); renderGamblingAccountRecent(cls); }),
     refreshGamblingAccountCardIfVisible()
   ]);
@@ -1280,7 +1277,7 @@ function bjShowRoundStatic(round) {
   if (round.phase === "playing") { document.getElementById("bjActionArea").classList.remove("hidden"); bjUpdateActionButtons(); }
   if (round.phase === "done") {
     document.getElementById("bjNewRoundBtn").classList.remove("hidden");
-    let msg = round.netChange >= 0
+    let msg = round.netChange === 0 ? '<div class="success-msg">You broke even this round.</div>' : round.netChange > 0
       ? `<div class="success-msg">You WON ${fmtMoney(round.netChange)} this round!</div>`
       : `<div class="error-msg">You lost ${fmtMoney(Math.abs(round.netChange))} this round.</div>`;
     if (round.hitWinLimit && round.winLimitMessage) {

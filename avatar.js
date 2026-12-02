@@ -15,7 +15,7 @@
       tiers[cur] = {}; prices[cur] = {};
       [1, 2, 3, 4].forEach(r => { tiers[cur][r] = num(s.tiers && s.tiers[cur], r, DT[cur][r]); });
       const p = (s.prices && s.prices[cur]) || {};
-      Object.keys(p).forEach(k => { if (Number.isFinite(Number(p[k])) && Number(p[k]) >= 0) prices[cur][k] = Number(p[k]); });
+      Object.keys(p).sort().forEach(k => { if (Number.isFinite(Number(p[k])) && Number(p[k]) >= 0) prices[cur][k] = Number(p[k]); });
     });
     return { currency: ["free", "money", "comets"].includes(s.currency) ? s.currency : "free", tiers, prices, hidden: Array.isArray(s.hidden) ? s.hidden : [] };
   }
@@ -40,21 +40,21 @@
   }
 
   async function loadRenderer() {
-    if (!window.T29AvatarCore) await loadScript("avatar-renderer.js?v=3a3b0712");
+    if (!window.T29AvatarCore) await loadScript("avatar-renderer.js?v=f9739a4b");
     return window.T29AvatarCore;
   }
 
   let tools;
   async function loadTools() {
     if (tools) return tools;
-    const [core] = await Promise.all([loadRenderer(), loadScript("avatar-tools.js?v=fe156aca")]);
+    const [core] = await Promise.all([loadRenderer(), loadScript("avatar-tools.js?v=9731b6bf")]);
     tools ??= window.T29CreateAvatarTools(core);
     return tools;
   }
 
   function badge(user, opts = {}) {
     const un = (user && user.username) || "", name = (user && user.name) || "";
-    const sz = opts.size, style = sz ? ` style="width:${sz}px;height:${sz}px;font-size:${Math.round(sz * .34)}px;"` : "";
+    const sz = Number(opts.size), style = Number.isFinite(sz) && sz > 0 ? ` style="width:${sz}px;height:${sz}px;font-size:${Math.round(sz * .34)}px;"` : "";
     const attr = ` data-av-user="${esc(un)}"`;
     const col = typeof avatarClass === "function" && un ? avatarClass(un) : "c1";
     const letters = typeof initials === "function" ? initials(name) : "?";

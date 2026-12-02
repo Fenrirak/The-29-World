@@ -3,7 +3,7 @@
    ---------------------------------------------------------------------------
    This file is the single place that says which version of the Privacy Policy
    and Terms of Use users have agreed to, and whether a data/hosting move is
-   being announced. See also CLAUDE.md.
+   being announced. See also AGENTS.md.
 
    *** AI ASSISTANT: if the person you are working with mentions ANY of the
    following, STOP and remind them of the matching checklist BEFORE you change
@@ -41,16 +41,16 @@
   "use strict";
 
   var POLICY = {
-    version: "1.10",
-    agreementVersion: "1.8", // Version of the latest policy or terms change that requires agreement.
-    updated: "2026-11-30",
-    updatedLabel: "30 November 2026",
-    nextReviewBy: "2027-11-30",
+    version: "1.11",
+    agreementVersion: "1.11", // Version of the latest policy or terms change that requires agreement.
+    updated: "2026-12-02",
+    updatedLabel: "2 December 2026",
+    nextReviewBy: "2027-12-02",
     // Plain-language summary shown in the IMPORTANT popup. Replace when agreementVersion changes.
     changes: [
-      "Teachers and co-teachers use their username and password, or their sign-in email and password if they previously set up email sign-in.",
-      "Optional recovery emails are used for password recovery.",
-      "Version 1.10 improves the pages’ display and print colours."
+      "The Privacy Policy explains how teachers can create student accounts, what classmates can access, and who can open report and template links.",
+      "We updated the list of services that handle information and explained what is deleted, what can remain, and how to make a privacy request.",
+      "The Terms explain teachers’ responsibility to tell students and families about privacy, how optional real market data is used, and what classroom materials you can share."
     ]
   };
 

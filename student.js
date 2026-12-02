@@ -928,6 +928,7 @@ function showPromotionPopup(promo) {
   if (existing) existing.remove();
   const overlay = document.createElement("div");
   overlay.id = "t29LevelupOverlay";
+  overlay.promotionOffer = promo;
   overlay.style.cssText = "position:fixed;inset:0;background:rgba(14,27,55,0.72);z-index:600;display:flex;align-items:center;justify-content:center;padding:20px;";
   overlay.innerHTML = `
     <div class="levelup-card-card">
@@ -953,11 +954,18 @@ function showPromotionPopup(promo) {
 
 async function respondPromotionPopup(accept) {
   const overlay = document.getElementById("t29LevelupOverlay");
-  if (overlay) overlay.querySelectorAll("button").forEach(b => b.disabled = true);
+  if (!overlay) return;
+  const buttons = overlay.querySelectorAll("button");
+  buttons.forEach(b => b.disabled = true);
   try {
-    await respondToPromotion(CURRENT.username, accept);
-  } catch (e) {}
-  if (overlay) overlay.remove();
+    const result = await respondToPromotion(CURRENT.username, accept, overlay.promotionOffer);
+    if (!result.ok) alert(result.error);
+  } catch (e) {
+    buttons.forEach(b => b.disabled = false);
+    alert("Your response could not be saved. Check your connection and try again.");
+    return;
+  }
+  overlay.remove();
   await render();
 }
 

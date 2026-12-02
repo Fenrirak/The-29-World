@@ -5,21 +5,22 @@ Copyright © 2026 Nathan Chuantao Liu. All rights reserved.
 
 "29 World™" is a classroom economy simulator (the "Work"). Nathan
 Chuantao Liu (the "Owner") is its author and copyright owner, and he
-asserts his moral right to be identified as the author of the Work.
+asserts his right to be identified as the author where that right
+applies under the Copyright Act 1994.
 
 Website: https://fenrirak.github.io/The-29-World/
 Contact: Nathan.liu1211@gmail.com
 
-Last updated: 25 November 2026
+Last updated: 2 December 2026
 
 
 1. WHAT THIS LICENCE COVERS
 
-"Software" means everything in this repository and on the website,
-including the source code (HTML, CSS and JavaScript), page designs,
-text, icons, avatar and other artwork, simulation data, worksheets,
-images, and the name and logo of 29 World™. It does not include the
-Third-Party Components listed in section 9.
+"Software" means the original 29 World™ material in this repository
+and on the website that the Owner owns, including source code, page
+designs, text, artwork, simulation content and worksheets. Sections
+5, 6 and 9 explain the treatment of branding, user content and
+third-party materials.
 
 
 2. OWNERSHIP
@@ -33,8 +34,11 @@ Zealand) and equivalent laws in other countries.
 3. WHAT YOU MAY DO
 
 (a) Use the website. Teachers, students and parents may use the
-    website as it is meant to be used, under the Terms of Use
-    (terms.html) and the Privacy Policy (privacy.html).
+    website under the Terms of Use (terms.html). This includes using
+    the built-in tools to print or export materials for classroom use
+    and sharing classroom records with people authorised to receive
+    them. The Privacy Policy (privacy.html) explains how personal
+    information is handled.
 
 (b) Read the code. You may view the source code in your browser or on
     GitHub.
@@ -42,9 +46,9 @@ Zealand) and equivalent laws in other countries.
 (c) Fork on GitHub. This repository is public. GitHub's Terms of
     Service allow other GitHub users to view and fork public
     repositories using GitHub's own features, and this licence does not
-    take that away. A fork is still subject to this licence: nothing
-    here lets you publish, host, deploy or use a fork outside GitHub's
-    own features.
+    take that away. The terms that apply to use and reproduction
+    through GitHub's features are in GitHub's Terms of Service. Any
+    additional rights to use the Software are set out in this licence.
 
 (d) Evaluate locally. You may download a copy and run it privately on
     your own computer, for the sole purpose of evaluating it (reading,
@@ -62,11 +66,12 @@ Zealand) and equivalent laws in other countries.
 
 4. WHAT YOU MAY NOT DO
 
-Unless the Owner gives you written permission, you may not:
+Outside the permissions in section 3, you need the Owner's written
+permission to do any of the following.
 
-  - copy or reproduce the Software, except as allowed in section 3;
+  - copy or reproduce the Software;
   - modify, adapt, translate or create derivative works from the
-    Software, except for the private edits allowed in section 3(d);
+    Software;
   - publish, distribute, share, upload, deploy or host the Software or
     any part of it, including a copy of the website under another name
     or address;
@@ -83,18 +88,19 @@ Unless the Owner gives you written permission, you may not:
 
 5. NAME AND LOGO
 
-This licence does not give you any right to use the name "29 World™",
-its wordmark, logo or icons. You must not use them in a way
-that suggests the Owner has endorsed you or that you are connected to
-him or to the website.
+You may identify the app by name and keep its branding on permitted
+classroom materials and copies. Any other use of its name, wordmark,
+logo or icons needs permission unless the law allows it. Do not use
+them to imply endorsement by or affiliation with 29 World™.
 
 
 6. CONTENT ENTERED BY USERS
 
-Names, messages, marketplace listings, class settings and other content
-that teachers and students enter into the website stay theirs, as
-described in section 9 of the Terms of Use. That content is not part of
-the Software and is not licensed by this document.
+Teachers and students retain any rights they have in the messages,
+marketplace listings, class settings and other content they provide.
+Section 9 of the Terms of Use gives the Owner permission to handle
+that content as needed to operate the website. Personal information
+is handled as described in the Privacy Policy.
 
 
 7. CONTRIBUTIONS AND FEEDBACK
@@ -119,8 +125,9 @@ or by updating this file.
 
 9. THIRD-PARTY COMPONENTS
 
-These components are not covered by this licence. They stay under their
-own licences, which continue to apply to them.
+Third-party components, including the ones below, remain subject to
+their own licences. Third-party names, marks and market data are
+subject to their respective owners' rights and any applicable terms.
 
   Selawik (fonts)
     Copyright 2015 Microsoft Corporation, with Reserved Font Name Selawik
@@ -153,14 +160,11 @@ Google and Firebase are trademarks of Google LLC.
 
 10. NO WARRANTY
 
-The Software is provided "as is", without any promise that it will be
-available, error-free or suitable for any purpose. It is an educational
-tool that uses play money only, and nothing in it is financial,
-investment, tax or legal advice (see the Terms of Use). To the extent
-the law allows, the Owner is not responsible for any loss that comes
-from using the Software. Nothing in this licence limits any rights you
-have under New Zealand law that cannot be excluded, including under the
-Consumer Guarantees Act 1993 where it applies.
+The Software is an educational tool that uses play money only. Its
+availability, accuracy and use are described in the Terms of Use.
+Your rights and remedies under applicable law still apply, including
+under the Consumer Guarantees Act 1993 and Fair Trading Act 1986
+where they apply.
 
 
 11. RELATIONSHIP TO OTHER DOCUMENTS
@@ -179,8 +183,8 @@ Zealand have non-exclusive jurisdiction over any dispute about it.
 
 13. CHANGES
 
-The Owner may update this licence. The latest version in this
-repository is the one that applies.
+The Owner may update this licence for future use. The update date
+appears at the top of the licence.
 
 
 14. PERMISSION AND QUESTIONS

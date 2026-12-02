@@ -892,8 +892,7 @@ async function createClassFromBaseTemplate(teacherUsername, className, terms) {
   const code = await _freshClassCode();
   const cls = _cloneDoc(t29ApplyBaseTemplate(defaultClassData(code, className.trim(), teacherUsername), terms));
 
-  await classesCol().doc(code).set(cls);
-  await usersCol().doc(teacherUsername).update({ classCode: code });
+  await saveNewTeacherClass(cls, teacherUsername);
   return { ok: true, code };
 }
 
@@ -909,7 +908,7 @@ async function applyBaseTemplateToClass(classCode, terms) {
     const cls = _cloneDoc(t29ApplyBaseTemplate(defaultClassData(classCode, existing.name, existing.teacher), terms));
     cls.createdAt = existing.createdAt || cls.createdAt;
     cls.coTeachers = existing.coTeachers || [];
-    cls.coTeacherCode = existing.coTeacherCode || null;
+    cls.hasCoTeacherInvite = !!existing.hasCoTeacherInvite;
     t.set(ref, cls);
     return { ok: true };
   });

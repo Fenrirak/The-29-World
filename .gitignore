@@ -1,0 +1,5 @@
+.audit/
+outputs/
+browser-test-accounts.md
+node_modules/
+__pycache__/

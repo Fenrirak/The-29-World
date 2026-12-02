@@ -133,13 +133,20 @@ function _wrapQuerySnap(snap) {
     metadata: { fromCache: !!snap.metadata?.fromCache, hasPendingWrites: !!snap.metadata?.hasPendingWrites } };
 }
 
+function _listenWrapped(ref, wrap, defaultOptions, optionsOrNext, nextOrError, onError) {
+  const hasOptions = typeof optionsOrNext !== "function";
+  const options = hasOptions ? optionsOrNext : defaultOptions;
+  const next = hasOptions ? nextOrError : optionsOrNext;
+  const error = hasOptions ? onError : nextOrError;
+  return onSnapshot(ref, options, snap => next(wrap(snap)), err => { if (error) error(err); });
+}
+
 function _wrapQueryRef(ref) {
   return {
     where(field, op, value) { return _wrapQueryRef(query(ref, where(field, op, value))); },
     async get(opts) { return _wrapQuerySnap(await (opts && opts.source === "server" ? getDocsFromServer(ref) : getDocs(ref))); },
-    onSnapshot(next, error) {
-      return onSnapshot(ref, { includeMetadataChanges: true },
-        snap => next(_wrapQuerySnap(snap)), err => { if (error) error(err); });
+    onSnapshot(...args) {
+      return _listenWrapped(ref, _wrapQuerySnap, { includeMetadataChanges: true }, ...args);
     }
   };
 }
@@ -157,12 +164,8 @@ function _wrapDocRef(realRef, db) {
     },
     // Live listener on this one document. Returns the function that stops it.
     // Billed one read when it starts and one per change after that, instead of one per poll.
-    onSnapshot(optionsOrNext, nextOrError, onError) {
-      const hasOptions = typeof optionsOrNext !== "function";
-      const options = hasOptions ? optionsOrNext : {};
-      const next = hasOptions ? nextOrError : optionsOrNext;
-      const error = hasOptions ? onError : nextOrError;
-      return onSnapshot(realRef, options, snap => next(_wrapSnap(snap)), err => { if (error) error(err); });
+    onSnapshot(...args) {
+      return _listenWrapped(realRef, _wrapSnap, {}, ...args);
     },
     set(data, options) {
       return _t29Guarded(realRef, "set", data, () => _t29DirectWrite(db, realRef, "set", data, options));

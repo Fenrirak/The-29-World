@@ -47,7 +47,7 @@ async function openBulkAddTools(button) {
   button.disabled = true;
   button.textContent = "Loading student tools…";
   try {
-    await t29LoadScript("bulk-students.js?v=acf03810");
+    await t29LoadScript("bulk-students.js?v=a0e80b71");
     await openBulkAdd();
   } catch (e) {
     t29Toast("Couldn’t open Add students. Please try again.");
@@ -238,6 +238,7 @@ async function render() {
   teacherP.catch(() => {}); // surfaced where it's awaited below
   // Pass the class doc already in hand, so this doesn't read it again first.
   const students = await getClassStudents(CLASS_CODE, cls);
+  await showWageReview(students, cls);
   document.getElementById("statStudents").textContent = students.length;
   // Average credit score across the class (see creditScoreOf in data-money.js).
   const creditAvg = creditClassAverage(cls, students);
@@ -727,9 +728,70 @@ async function saveLifestyle() {
   await render();
 }
 
+async function showWageReview(students, cls) {
+  const panel = document.getElementById("wageReviewPanel"), list = document.getElementById("wageReviewList");
+  if (!panel || !list) return;
+  const fragment = document.createDocumentFragment();
+  for (let student of students) {
+    let settlementFailed = false;
+    if (!cls.archived && Object.keys(student.approvedWageSlips || {}).some(day => day < nzDateKey())) {
+      try {
+        await settleApprovedWages(CLASS_CODE, student.username);
+        const fresh = await getUser(student.username);
+        if (fresh) Object.assign(student, fresh);
+      } catch { settlementFailed = true; }
+    }
+    const period = wageReviewPeriod(student, cls);
+    if (!period) continue;
+    const row = document.createElement("div"), done = document.createElement("button");
+    row.textContent = student.name + " · " + period.earliest + (period.count > 1 ? " to " + period.latest + " (" + period.count + " dates)" : "") + " ";
+    if (period.count > 1) {
+      const details = document.createElement("details"), summary = document.createElement("summary");
+      summary.textContent = "Show individual paydays";
+      details.append(summary, document.createTextNode(period.dates.join(", ")));
+      row.appendChild(details);
+    }
+    if (settlementFailed) {
+      row.append("Payment status could not be verified. Refresh to retry before making an adjustment.");
+      fragment.appendChild(row);
+      continue;
+    }
+    done.className = "btn small secondary";
+    done.textContent = "Mark reviewed";
+    done.addEventListener("click", async () => {
+      if (!await t29Confirm("Have you checked these paydays and made any necessary adjustments for " + student.name + "?")) return;
+      done.disabled = true;
+      try {
+        const ref = usersCol().doc(student.username);
+        await fdb.runTransaction(async tx => {
+          const live = (await tx.get(ref)).data(), room = (await tx.get(classesCol().doc(CLASS_CODE))).data();
+          if (live?.classCode !== CLASS_CODE || !room || room.archived ||
+              JSON.stringify(wageReviewPeriod(live, room)?.dates) !== JSON.stringify(period.dates)) throw new Error("Review changed");
+          const pending = { ...(live.approvedWageSlips || {}) };
+          // A new approval since the teacher read the list requires a fresh review.
+          if (JSON.stringify(pending) !== JSON.stringify(student.approvedWageSlips || {})) throw new Error("Approval changed");
+          for (const day of Object.keys(pending)) if (day <= period.through) delete pending[day];
+          tx.update(ref, { wageReviewThrough: [live.wageReviewThrough || "",period.through].sort()[1], approvedWageSlips: pending });
+        });
+        row.remove(); panel.hidden = !list.childElementCount;
+      } catch { done.disabled = false; t29Toast("Couldn’t save this review. Refresh and try again.", {type:"error"}); }
+    });
+    row.appendChild(done); fragment.appendChild(row);
+  }
+  list.replaceChildren(fragment); panel.hidden = !list.childElementCount;
+}
+
 async function runPayDay() {
   const runStart = Date.now() - 1000;
-  const { newlyPaid, hasJobs, unapprovedCount, noLogCount = 0 } = await payDay(CLASS_CODE);
+  let result;
+  try {
+    result = await payDay(CLASS_CODE);
+  } catch (error) {
+    console.error("Pay day stopped", error);
+    alert("Pay day stopped before all payments could be checked. Run it again when the connection is available. Completed payments will be skipped.");
+    return;
+  }
+  const { newlyPaid, hasJobs, unapprovedCount, noLogCount = 0 } = result;
   const noLogNote = noLogCount ? ` ${noLogCount} student(s) logged no days this pay cycle, so earned no pay.` : "";
   if (newlyPaid > 0) await t29NotifyRunPayments(CLASS_CODE, runStart, "payday");
   if (!hasJobs) {
@@ -791,7 +853,14 @@ async function startStudentView() {
 }
 async function runInterest() {
   const runStart = Date.now() - 1000;
-  const count = await applyInterest(CLASS_CODE);
+  let count;
+  try {
+    count = await applyInterest(CLASS_CODE);
+  } catch (error) {
+    console.error("Interest run stopped", error);
+    alert("Interest payments stopped before every account could be checked. Run interest again to finish. Completed payments will be skipped.");
+    return;
+  }
   if (count > 0) await t29NotifyRunPayments(CLASS_CODE, runStart, "interest");
   // count only reflects students who HADN'T already been paid today —
   // anyone already covered (their own visit, or an earlier automatic
@@ -817,10 +886,12 @@ async function renderCoTeachers(cls) {
     </div>`));
   let html = `<div class="auto-row"><div class="auto-details"><strong>${await label(cls.teacher)}</strong><div class="muted-small">Owner</div></div></div>${rows.join("")}`;
   if (isOwner) {
+    const invite = cls.hasCoTeacherInvite && co.length < T29_MAX_CO_TEACHERS
+      ? (await fdb.collection("coTeacherInvites").doc(cls.code).get()).data()?.secret : null;
     if (co.length >= T29_MAX_CO_TEACHERS) {
       html += `<p class="muted-small">This class has the maximum of ${T29_MAX_CO_TEACHERS} co-teachers. Remove one to invite someone else.</p>`;
-    } else if (cls.coTeacherCode) {
-      const code = `${cls.code}-${cls.coTeacherCode}`;
+    } else if (invite) {
+      const code = `${cls.code}-${invite}`;
       html += `
         <label for="coTeacherCodeInput">Co-teacher code (works once)</label>
         <input id="coTeacherCodeInput" readonly value="${escapeHtml(code)}" onclick="this.select()">

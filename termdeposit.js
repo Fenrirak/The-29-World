@@ -1,4 +1,5 @@
-let CURRENT, IS_TEACHER, PLANS = [];
+let CURRENT, IS_TEACHER, PLANS = [], planSignature;
+const pendingDeposits = new Set();
 
 function paintChrome() {
   paintIconSlots();
@@ -66,6 +67,34 @@ async function render() {
   // instead of waiting on one before starting the other.
   const [me, cls] = await Promise.all([getUserCached(CURRENT.username), getClassCached(CURRENT.classCode)]);
   const plans = (cls.termDepositPlans || []).filter(p => p.active);
+  // Background reconciliation can finish while the student is entering an amount.
+  const signature = JSON.stringify(plans);
+  if (signature !== planSignature) {
+    renderPlans(plans);
+    planSignature = signature;
+  }
+
+  if (!IS_TEACHER) {
+    const deposits = me.termDeposits || [];
+    document.getElementById("noMine").classList.toggle("hidden", deposits.length > 0);
+    const box = document.getElementById("myDeposits");
+    box.innerHTML = "";
+    deposits.forEach(d => {
+      const row = document.createElement("div");
+      row.className = "auto-row";
+      row.innerHTML = `
+        <div class="auto-details"><strong>${fmtMoney(d.amount)}</strong> in ${escapeHtml(d.plan.name)}
+          <div class="muted-small">Matures ${escapeHtml(d.matureDate || "date unavailable")} &middot; ${Math.min(100, Math.max(0, Number(d.plan.earlyFeePct) || 0))}% fee if withdrawn early</div>
+        </div>
+        <button class="btn small coral" type="button">Withdraw early</button>
+      `;
+      row.querySelector("button").addEventListener("click", () => withdrawEarly(d.id));
+      box.appendChild(row);
+    });
+  }
+}
+
+function renderPlans(plans) {
   PLANS = plans;
 
   const list = document.getElementById("planList");
@@ -79,42 +108,32 @@ async function render() {
       <div class="flex-between">
         <div>
           <h4>${escapeHtml(p.name)}</h4>
-          <p class="muted-small">Minimum ${fmtMoney(p.minAmount)} &middot; ${p.days} days &middot; ${p.rate}% interest/week (compounds to maturity) &middot; ${Math.min(100, Math.max(0, Number(p.earlyFeePct) || 0))}% fee if broken early</p>
+          <p class="muted-small">Minimum ${fmtMoney(p.minAmount)} &middot; ${Number(p.days)} days &middot; ${Number(p.rate)}% interest/week (compounds to maturity) &middot; ${Math.min(100, Math.max(0, Number(p.earlyFeePct) || 0))}% fee if broken early</p>
         </div>
         <div>
           ${IS_TEACHER
             ? `<div class="row-flex" style="gap:8px;">
-                 <button class="btn small" onclick="openEditPlan('${p.id}')">Edit</button>
-                 <button class="btn small coral" onclick="deletePlan('${p.id}')">Remove</button>
+                 <button class="btn small" type="button" data-edit>Edit</button>
+                 <button class="btn small coral" type="button" data-remove>Remove</button>
                </div>`
             : `<div class="row-flex" style="gap:8px;">
-                 <input type="number" min="${p.minAmount}" step="0.01" id="amt-${p.id}" aria-label="Deposit amount for ${escapeHtml(p.name)}" placeholder="Amount" style="max-width:140px;">
-                 <button class="btn small gold" id="depositBtn-${p.id}" onclick="openDeposit('${p.id}')">Deposit</button>
+                 <input type="number" min="${Number(p.minAmount)}" step="0.01" id="amt-${escapeHtml(p.id)}" aria-label="Deposit amount for ${escapeHtml(p.name)}" placeholder="Amount" style="max-width:140px;">
+                 <button class="btn small gold" type="button" id="depositBtn-${escapeHtml(p.id)}">Deposit</button>
                </div>`}
         </div>
       </div>
-      <div id="msg-${p.id}"></div>
+      <div id="msg-${escapeHtml(p.id)}" role="status"></div>
     `;
+    if (IS_TEACHER) {
+      div.querySelector("[data-edit]").addEventListener("click", () => openEditPlan(p.id));
+      div.querySelector("[data-remove]").addEventListener("click", () => deletePlan(p.id));
+    } else {
+      const button = div.querySelector("button");
+      button.disabled = pendingDeposits.has(p.id);
+      button.addEventListener("click", () => openDeposit(p.id));
+    }
     list.appendChild(div);
   });
-
-  if (!IS_TEACHER) {
-    const deposits = me.termDeposits || [];
-    document.getElementById("noMine").classList.toggle("hidden", deposits.length > 0);
-    const box = document.getElementById("myDeposits");
-    box.innerHTML = "";
-    deposits.forEach(d => {
-      const row = document.createElement("div");
-      row.className = "auto-row";
-      row.innerHTML = `
-        <div class="auto-details"><strong>${fmtMoney(d.amount)}</strong> in ${escapeHtml(d.plan.name)}
-          <div class="muted-small">Matures ${d.matureDate} &middot; ${Math.min(100, Math.max(0, Number(d.plan.earlyFeePct) || 0))}% fee if withdrawn early</div>
-        </div>
-        <button class="btn small coral" onclick="withdrawEarly('${d.id}')">Withdraw early</button>
-      `;
-      box.appendChild(row);
-    });
-  }
 }
 
 async function addPlan(e) {
@@ -179,18 +198,27 @@ async function openDeposit(id) {
   // Same double-tap guard as buy() in market.js — no confirm() here to
   // absorb an eager double-click before the first deposit's result shows.
   const btn = document.getElementById("depositBtn-" + id);
-  if (btn && btn.disabled) return;
+  if (pendingDeposits.has(id)) return;
+  pendingDeposits.add(id);
   if (btn) btn.disabled = true;
   try {
     const amt = document.getElementById("amt-" + id).value;
     const res = await openTermDeposit(CURRENT.username, CURRENT.classCode, id, amt);
-    if (!res.ok) { document.getElementById("msg-" + id).innerHTML = `<div class="error-msg">${res.error}</div>`; return; }
+    if (!res.ok) {
+      const message = document.getElementById("msg-" + id);
+      if (message) message.innerHTML = `<div class="error-msg">${escapeHtml(res.error)}</div>`;
+      return;
+    }
+    const input = document.getElementById("amt-" + id);
+    if (input) input.value = "";
     await render();
     // render() rebuilds the plan's card (and its message box), so the
     // message goes in afterwards.
     flashMsg(document.getElementById("msg-" + id), `<div class="success-msg">Locked in!</div>`);
   } finally {
-    if (btn) btn.disabled = false;
+    pendingDeposits.delete(id);
+    const currentButton = document.getElementById("depositBtn-" + id);
+    if (currentButton) currentButton.disabled = false;
   }
 }
 
