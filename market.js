@@ -705,7 +705,7 @@ async function openCo(e) {
   const res = await openCompany(CLASS_CODE, name, price, shares);
   const box = document.getElementById("coMsg");
   if (res.ok) {
-    box.innerHTML = `<div class="success-msg">${name} is now listed!</div>`;
+    box.innerHTML = `<div class="success-msg">${escapeHtml(name)} is now listed!</div>`;
     document.getElementById("coName").value = "";
     document.getElementById("coPrice").value = "";
     document.getElementById("coShares").value = "";

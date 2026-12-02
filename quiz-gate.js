@@ -109,11 +109,11 @@ async function t29OpenQuizForModule(moduleKey) {
 
 function qgQuestionsHtml(quiz) {
   return quiz.questions.map((q, i) => `
-    <div class="quiz-question" id="qg-q-${q.id}">
+    <div class="quiz-question" id="qg-q-${qgEsc(q.id)}">
       <p class="qtext">${i + 1}. ${qgEsc(q.text)}</p>
       ${q.options.map((opt, j) => `
-        <label class="quiz-option" id="qg-opt-${q.id}-${j}">
-          <input type="radio" name="qg-ans-${q.id}" value="${j}" onchange="qgMarkChosen('${q.id}', ${j})">
+        <label class="quiz-option" id="qg-opt-${qgEsc(q.id)}-${j}">
+          <input type="radio" name="qg-ans-${qgEsc(q.id)}" value="${j}" onchange="qgMarkChosen(QG_QUIZ.questions[${i}].id, ${j})">
           <span>${qgEsc(opt)}</span>
         </label>`).join("")}
     </div>`).join("");
@@ -161,10 +161,10 @@ async function qgSubmit() {
   const session = await getSessionUser();
   if (!session) return;
 
-  const answers = {};
+  const answers = Object.create(null);
   let unanswered = 0;
   QG_QUIZ.questions.forEach(q => {
-    const checked = document.querySelector(`input[name="qg-ans-${q.id}"]:checked`);
+    const checked = document.querySelector(`input[name="qg-ans-${CSS.escape(String(q.id))}"]:checked`);
     if (checked) answers[q.id] = Number(checked.value);
     else unanswered++;
   });
@@ -173,9 +173,15 @@ async function qgSubmit() {
   QG_SUBMITTING = true;
   const btn = document.getElementById("qgSubmit");
   btn.disabled = true;
-  const res = await submitQuizAttempt(session.username, session.classCode, QG_QUIZ.id, answers);
-  QG_SUBMITTING = false;
-  btn.disabled = false;
+  let res;
+  try {
+    res = await submitQuizAttempt(session.username, session.classCode, QG_QUIZ.id, answers);
+  } catch {
+    res = { ok: false, error: "Couldn’t confirm your result. Check your connection and try again." };
+  } finally {
+    QG_SUBMITTING = false;
+    btn.disabled = false;
+  }
   if (!res.ok) {
     document.getElementById("qgMsg").innerHTML = `<div class="error-msg">${qgEsc(res.error)}</div>`;
     return;

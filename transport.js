@@ -445,11 +445,13 @@ async function autoSettleZeroTransport() {
   TRANSPORT_AUTO_SETTLING = true;
   TRANSPORT_AUTO_SETTLE_TRIED = true;
   try {
-    await payTransportExpenses(CURRENT.username, CURRENT.classCode);
+    await payTransportExpenses(CURRENT.username, CURRENT.classCode, {zeroOnly:true});
+    await render();
+  } catch (err) {
+    console.warn("Could not refresh transport settlement", err);
   } finally {
     TRANSPORT_AUTO_SETTLING = false;
   }
-  await render();
 }
 
 function renderTransportExpenses(me, cls) {
@@ -468,7 +470,7 @@ function renderTransportExpenses(me, cls) {
     // Nothing owed this cycle — settle it in the background (see
     // autoSettleZeroTransport) instead of asking for a click on a $0 charge.
     autoSettleZeroTransport();
-    statusBadge = `<span class="badge mint">Paid this week</span>`;
+    statusBadge = `<span class="badge navy">Nothing owed</span>`;
     actionHtml = `<p class="muted-small">Nothing owed this week. Next check ${DAY_FULL[dueDay]}.</p>`;
   } else if (overdue) {
     statusBadge = `<span class="badge coral">Overdue</span>`;

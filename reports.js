@@ -783,7 +783,7 @@ function reportToRows(report) {
 function downloadCSV(rows, filename) {
   const csv = rows.map(r => r.map(v => {
     let text = String(v === undefined || v === null ? "" : v);
-    if (typeof v === "string" && /^\s*[=+\-@]/.test(text)) text = "'" + text;
+    if (typeof v === "string" && /^\s*[=+\-@\t\r]/.test(text)) text = "'" + text;
     return `"${text.replace(/"/g, '""')}"`;
   }).join(",")).join("\r\n");
   const blob = new Blob(["\ufeff" + csv], { type: "text/csv;charset=utf-8;" });

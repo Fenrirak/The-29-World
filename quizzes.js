@@ -122,9 +122,9 @@ async function renderTeacher() {
           </div>
         </div>
         <div style="display:flex;flex-direction:column;gap:8px;align-items:flex-end;">
-          <button class="btn small secondary" onclick="startEditQuiz('${q.id}')">${icon("edit", 13)} Edit</button>
-          <button class="btn small secondary" onclick="toggleQuizActive('${q.id}', ${!q.active})">${q.active ? "Pause" : "Activate"}</button>
-          <button class="btn small coral" onclick="deleteQuiz('${q.id}')">${icon("trash", 13)} Remove</button>
+          <button class="btn small secondary" onclick="startEditQuiz('${escapeJsAttr(q.id)}')">${icon("edit", 13)} Edit</button>
+          <button class="btn small secondary" onclick="toggleQuizActive('${escapeJsAttr(q.id)}', ${!q.active})">${q.active ? "Pause" : "Activate"}</button>
+          <button class="btn small coral" onclick="deleteQuiz('${escapeJsAttr(q.id)}')">${icon("trash", 13)} Remove</button>
         </div>
       </div>
     </div>
@@ -144,7 +144,7 @@ async function renderTeacher() {
     if (!r) return { cls: od ? "od" : "none", txt: od ? "Overdue" : "—", tip: "Not tried" + (od ? " (overdue)" : ""), has: false };
     return { cls: r.passed ? "pass" : od ? "od" : "fail", txt: r.bestPct + "%", tip: `${r.passed ? "Passed" : "Not passed yet"} · best ${r.bestPct}% · ${tries}`, has: true };
   };
-  const reset = (s, q) => `<button class="qr-reset" type="button" onclick="resetResult('${escapeJsAttr(s.username)}','${q.id}')">Reset</button>`;
+  const reset = (s, q) => `<button class="qr-reset" type="button" onclick="resetResult('${escapeJsAttr(s.username)}','${escapeJsAttr(q.id)}')">Reset</button>`;
   const bar = (n) => `<span class="qr-bar" aria-hidden="true"><i style="width:${Math.round(n / quizzes.length * 100)}%"></i></span>`;
   wrap.innerHTML = `
     <div class="qr-desktop table-scroll">

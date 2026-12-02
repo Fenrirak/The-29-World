@@ -964,6 +964,7 @@ async function payTransportExpenses(username, classCode, opts) {
       if ((user.transportLastWeekPaid || null) === weekKey) throw new Error("ALREADY_PAID");
       breakdown = transportWeeklyAmount(cls, Object.assign({ username }, user));
       const amt = breakdown.total;
+      if (opts?.zeroOnly && amt !== 0) throw new Error("AMOUNT_CHANGED");
       payRes = { card: 0, cash: amt };
       if (amt > 0) payRes = cardPayInTxn(user, cls, amt, opts, true);
       const update = { transportLastWeekPaid: weekKey };
@@ -4899,6 +4900,11 @@ function quizPassMarkOrDefault(v) {
   return Number.isFinite(n) ? n : QUIZ_DEFAULT_PASS_MARK;
 }
 
+function quizRewardAmount(value) {
+  const cents = Math.round(Number(value) * 100);
+  return Number.isSafeInteger(cents) && cents > 0 ? cents / 100 : 0;
+}
+
 function normalizeQuiz(q, existing) {
   const questions = (q.questions || []).slice(0, QUIZ_MAX_QUESTIONS).map(raw => {
     const typed = (raw.options || []).map(o => String(o || "").trim());
@@ -4926,7 +4932,7 @@ function normalizeQuiz(q, existing) {
     // A pass mark of 0 is allowed (anyone who finishes passes) — only a
     // missing one falls back to the default.
     passMark: Math.max(0, Math.min(100, quizPassMarkOrDefault(q.passMark))),
-    reward: Math.max(0, Math.round((Number(q.reward) || 0) * 100) / 100),
+    reward: quizRewardAmount(q.reward),
     active: q.active === undefined ? true : !!q.active,
     // Optional due date (NZ date, "YYYY-MM-DD"). Past it, the teacher is told who hasn't passed.
     deadline: quizCleanDeadline(q.deadline),
@@ -5112,7 +5118,8 @@ async function submitQuizAttempt(username, classCode, quizId, answers) {
       const results = user.quizResults || {};
       const prev = results[quizId] || { passed: false, bestPct: 0, attempts: 0, rewarded: false };
       const newlyPassed = passed && !prev.passed;
-      const payReward = newlyPassed && quiz.reward > 0 && !prev.rewarded && user.role !== "teacher";
+      const reward = quizRewardAmount(quiz.reward);
+      const payReward = newlyPassed && reward > 0 && !prev.rewarded && user.role !== "teacher";
       results[quizId] = {
         passed: prev.passed || passed,
         bestPct: Math.max(prev.bestPct || 0, pct),
@@ -5126,8 +5133,8 @@ async function submitQuizAttempt(username, classCode, quizId, answers) {
       // The reward is paid once, on the first pass ever — retaking a quiz
       // you've already passed can never farm it again.
       if (payReward) {
-        rewardPaid = quiz.reward;
-        update.balance = Math.round((user.balance + quiz.reward) * 100) / 100;
+        rewardPaid = reward;
+        update.balance = Math.round((Number(user.balance || 0) + reward) * 100) / 100;
       }
       t.update(userRef, update);
       outcome = { ok: true, correct, total, pct, passed, newlyPassed, passMark: quiz.passMark, review };
