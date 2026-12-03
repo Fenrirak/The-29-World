@@ -128,4 +128,4 @@ function applyRealQuote(co, q, day) {
   return true;
 }
 
-if (typeof module !== "undefined") module.exports = { REAL_STOCKS, validRealQuote, applyRealQuote, realCloses, seedRealHistory };
+if (typeof module !== "undefined") module.exports = { REAL_STOCKS, listingQuote, validRealQuote, applyRealQuote, realCloses, seedRealHistory };

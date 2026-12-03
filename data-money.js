@@ -1202,6 +1202,8 @@ async function addLoanTier(classCode, tier) {
       max: Math.max(0, Number(tier.max) || 0),
       termWeeks: Math.max(1, Number(tier.termWeeks) || 1),
       rate: Math.max(0, Number(tier.rate) || 0),
+      minCreditScore: lendingMinScore(tier.minCreditScore),
+      checkAffordability: tier.checkAffordability === true,
       active: true
     });
     t.update(classRef, { loanTiers: cls.loanTiers });
@@ -1219,6 +1221,8 @@ async function updateLoanTier(classCode, tierId, tier) {
     existing.max = Math.max(0, Number(tier.max) || 0);
     existing.termWeeks = Math.max(1, Number(tier.termWeeks) || 1);
     existing.rate = Math.max(0, Number(tier.rate) || 0);
+    existing.minCreditScore = lendingMinScore(tier.minCreditScore);
+    existing.checkAffordability = tier.checkAffordability === true;
     t.update(classRef, { loanTiers: cls.loanTiers });
   });
 }
@@ -1308,37 +1312,156 @@ function loanLimitForAmount(cls, loans, amount) {
   return "";
 }
 
-async function takeLoan(username, classCode, amount) {
+function lendingMinScore(value) {
+  return Math.min(CREDIT_MAX, Math.max(0, Math.round(Number(value) || 0)));
+}
+
+function lendingCreditCheck(minimum, score) {
+  return minimum === 0 || (score !== null && score >= minimum);
+}
+
+// A credit limit represents potential debt. Budget for a repayment that
+// reduces principal even when a plan's statement minimum is very small.
+function cardWeeklyCommitment(plan) {
+  const limit = Number(plan.limit) || 0;
+  const repaymentPct = Math.max(Number(plan.minPct) || 0, (Number(plan.rate) || 0) + 2);
+  const weekly = limit * repaymentPct / 200 + (Number(plan.monthlyFee) || 0) / 4;
+  return Math.ceil(weekly * 100 - 1e-8) / 100;
+}
+
+class LendingOfferError extends Error {}
+
+// The loan charges a week of interest at opening and then every Monday.
+// This estimate assumes one payment before each following Monday, starting this week.
+function loanWeeklyEstimate(amount, rate, weeks, firstInterest = true) {
+  const factor = 1 + rate / 100, principal = Math.round(amount * 100);
+  let low = 1, high = Math.round(principal * (firstInterest ? factor : 1));
+  if (!Number.isSafeInteger(high) || high < 1) return { weekly: 0, total: 0 };
+  // Find the smallest whole-cent payment that repays the loan by the end
+  // of the term. The estimate follows the same rounding as the live charge.
+  const simulate = payment => {
+    let balance = principal, total = 0;
+    for (let i = 0; i < weeks && balance > 0; i++) {
+      if (i > 0 || firstInterest) balance = Math.round((balance / 100) * factor * 100);
+      const paid = Math.min(balance, payment);
+      balance -= paid;
+      total += paid;
+    }
+    return { balance, total };
+  };
+  while (low < high) {
+    const mid = low + Math.floor((high - low) / 2);
+    if (simulate(mid).balance > 0) low = mid + 1;
+    else high = mid;
+  }
+  return { weekly: low / 100, total: simulate(low).total / 100 };
+}
+
+function lendingWeeklyBudget(cls, user, username = user.username) {
+  const today = nzDateKey(), week = isoWeekKey();
+  const { net } = wageCreditEstimate(cls, user, null);
+  const recentPay = (user.payslips || []).filter(p => p.dateKey && p.dateKey <= today && daysBetweenKeys(p.dateKey, today) <= 28)
+    .sort((a, b) => b.dateKey.localeCompare(a.dateKey))[0];
+  const wage = !cls.payDay || !user.jobId ? 0 : recentPay ? Math.min(net, Math.max(0, Number(recentPay.net) || 0))
+    : isJobTaskApprovedThisWeek(user, cls) ? wageCreditEstimate(cls, user, wageAttendance(cls, user)).net : 0;
+  let income = wage + (cls.payDay ? getLifeAllowanceByFrequency(user, "weekly") : 0);
+  let bills = homeContributionOf(cls, username) + transportWeeklyAmount(cls, user).total;
+  (cls.properties || []).forEach(p => {
+    if (p.owner === username) {
+      if (p.occupancy === "rented") income += Number(p.rentPerWeek) || 0;
+      if (p.mortgage?.weeksLeft > 0) bills += mortgageWeekAmount(p.mortgage).total;
+    }
+    if (p.sublet?.tenant === username) bills += Number(p.sublet.price) || 0;
+  });
+  (cls.npcProperties || []).forEach(p => {
+    if (p.tenant === username) bills += Number(p.rentPerWeek) || 0;
+  });
+  // If the mortgage or rent was prepaid or move-in week is free, it still belongs in a normal weekly budget.
+  for (const a of budgetAutomations(cls).filter(a => a.active && a.type !== "savings-transfer")) {
+    const weekly = (Number(a.amount) || 0) * 7 / (FREQ_DAYS[a.frequency] || 7);
+    if (a.studentUser === username) bills += weekly;
+    else if (a.studentUser === cls.teacher && (a.toUser === username || a.toUser === AUTOPAY_ALL_STUDENTS)) income += weekly;
+  }
+  bills += budgetInsuranceInfo(cls, user, username).gap;
+  const overdraft = overdraftBalances(user, cls);
+  bills += overdraft.everyday + overdraft.other;
+  for (const loan of user.loans || []) {
+    if (loan.status !== "active" || loan.kind === "student" || !(loan.owed > 0)) continue;
+    const weeksLeft = Math.min(520, Math.max(1, Math.ceil(daysBetweenKeys(today, loan.dueDate) / 7) || 1));
+    const accrues = loan.weeklyCompounding ? Number(loan.rate) || 0 : 0;
+    const projected = { ...loan };
+    accrueLoanInterest(projected, week);
+    if (weeksLeft === 1 && loan.dueDate <= today) bills += projected.owed;
+    else bills += loanWeeklyEstimate(projected.owed, accrues, weeksLeft, false).weekly;
+  }
+  for (const card of cardsActive(user)) {
+    const plan = cardPlanById(cls, card.planId);
+    if (!plan) continue;
+    const minLeft = cardMinimumRemaining(card.stmt);
+    const limitReserve = cardWeeklyCommitment(plan);
+    bills += Math.max(limitReserve, minLeft > 0.004 && today >= card.stmt.dueKey ? minLeft
+      : Math.max(minLeft, (card.balance * plan.minPct / 100) || 0) / 2);
+  }
+  income = cleanAmount(income);
+  bills = cleanAmount(bills);
+  return { income, bills, spare: cleanAmount(income - bills) };
+}
+
+function bankLoanOffer(cls, user, amount, username = user.username) {
+  if (!(amount > 0) || !Number.isSafeInteger(Math.round(amount * 100))) return { error: "Enter an amount greater than zero." };
+  const tier = findLoanTier(cls, amount);
+  if (!tier) return { error: "That amount is outside the loan ranges your teacher has set." };
+  const limit = loanLimitForAmount(cls, user.loans || [], amount);
+  if (limit === "OVER_MAX") return { error: "That would put you above your class borrowing limit." };
+  if (limit === "OVER_COUNT") return { error: "You already have the maximum number of loans your teacher allows." };
+  const minimum = lendingMinScore(tier.minCreditScore), score = creditScoreOf(cls, user).score;
+  const term = Math.round(Number(tier.termWeeks));
+  const rate = Number(tier.rate);
+  if (!Number.isInteger(term) || term < 1 || term > 520 || !Number.isFinite(rate) || rate < 0 || rate > 100) return { error: "This loan range needs updated terms. Ask your teacher to check it." };
+  const quote = loanWeeklyEstimate(amount, rate, term);
+  if (!(quote.total > 0) || !Number.isSafeInteger(Math.round(quote.total * 100))) return { error: "That loan amount is too high." };
+  const budget = lendingWeeklyBudget(cls, user, username);
+  const creditOK = lendingCreditCheck(minimum, score);
+  const after = cleanAmount(budget.spare - quote.weekly);
+  const budgetCheck = tier.checkAffordability === true;
+  return { tier, ...quote, budget, after, budgetCheck, creditOK, minimum, score,
+    terms: [tier.id, term, rate, minimum, budgetCheck],
+    approved: creditOK && (!budgetCheck || after >= 0) };
+}
+
+async function takeLoan(username, classCode, amount, reviewedTerms) {
   amount = cleanAmount(amount);
   const userRef = usersCol().doc(username);
   const classRef = classesCol().doc(classCode);
-  let tierSnapshot = null, owed = 0;
   try {
-    await fdb.runTransaction(async (t) => {
+    const { owed, entry } = await fdb.runTransaction(async (t) => {
       const userSnap = await t.get(userRef);
       const classSnap = await t.get(classRef);
       if (!userSnap.exists || !classSnap.exists) throw new Error("NOT_FOUND");
       const user = userSnap.data();
       const cls = withNewModuleDefaults(classSnap.data());
-      if (!(amount > 0)) throw new Error("BAD_AMOUNT");
+      if (cls.archived || (!t29SvActive() && (user.role !== "student" || user.classCode !== classCode))) {
+        throw new LendingOfferError("New loans are unavailable for this account.");
+      }
       const existingLoans = user.loans || [];
-      const tier = findLoanTier(cls, amount);
-      if (!tier) throw new Error("NO_TIER");
-      const limit = loanLimitForAmount(cls, existingLoans, amount);
-      if (limit) throw new Error(limit);
+      const offer = bankLoanOffer(cls, user, amount, username);
+      if (offer.error) throw new LendingOfferError(offer.error);
+      if (reviewedTerms && JSON.stringify(offer.terms) !== JSON.stringify(reviewedTerms)) throw new LendingOfferError("The loan terms changed. Review the updated offer.");
+      if (!offer.creditOK) throw new LendingOfferError(`This loan needs a credit score of ${offer.minimum} or higher.`);
+      if (!offer.approved) throw new LendingOfferError("The weekly repayment is above your estimated budget. Try a smaller amount.");
+      const { tier } = offer;
       const todayKey = nzDateKey();
-      const dueDate = dateKeyPlusDays(todayKey, tier.termWeeks * 7);
+      const dueDate = dateKeyPlusDays(todayKey, offer.terms[1] * 7);
       // tier.rate is a WEEKLY rate that compounds live, not a lump sum
       // pre-computed for the whole term up front. The first week's
       // interest is charged right here, the moment the loan is taken out;
       // after that, processLoanInterest() charges the same weekly rate
       // again every Monday for as long as the loan stays active, so
       // paying it off early genuinely saves interest.
-      owed = Math.round(amount * (1 + (tier.rate / 100)) * 100) / 100;
+      const owed = Math.round(amount * (1 + (tier.rate / 100)) * 100) / 100;
       const interestAmt = Math.round((owed - amount) * 100) / 100;
-      tierSnapshot = { id: tier.id, termWeeks: tier.termWeeks, rate: tier.rate };
       const loan = {
-        id: uid("loan"), tierId: tier.id, principal: amount, rate: tier.rate, termWeeks: tier.termWeeks,
+        id: uid("loan"), tierId: tier.id, principal: amount, rate: tier.rate, termWeeks: offer.terms[1],
         interestAmt, owed, takenDate: todayKey, dueDate,
         // Which ISO week this loan last had interest charged for — set to
         // the taking week so the very next Monday job doesn't double-charge
@@ -1353,21 +1476,18 @@ async function takeLoan(username, classCode, amount) {
         // compound weekly.
         weeklyCompounding: true
       };
-      user.loans = existingLoans.concat([loan]);
-      t.update(userRef, { balance: Math.round((user.balance + amount) * 100) / 100, loans: user.loans });
+      const entry = t29SvActive() ? null : buildLedgerEntry({ type: "loan-taken", to: username, amount,
+        note: `Loan taken: ${fmtMoney(owed)} owed so far (${tier.rate}%/week, compounding every Monday until paid off)` });
+      t.update(userRef, { balance: cleanAmount(user.balance + amount), loans: existingLoans.concat([loan]) });
+      if (entry) t.update(classRef, { txns: appendBudgetLedger(t, classRef, cls, [entry]) });
+      return { owed, entry };
     });
+    if (entry) await recordReportActivity(username, entry).catch(e => console.warn("Could not update loan report totals", e));
+    return { ok: true, owed };
   } catch (e) {
-    if (e.message === "BAD_AMOUNT") return { ok: false, error: "Enter an amount greater than zero." };
-    if (e.message === "NO_TIER") return { ok: false, error: "That amount doesn't fall within any of the loan options your teacher has set up." };
-    if (e.message === "OVER_MAX") return { ok: false, error: "That would put your total borrowing above the maximum loan amount your teacher allows." };
-    if (e.message === "OVER_COUNT") return { ok: false, error: "You already have the maximum number of loans open that your teacher allows at once." };
+    if (e instanceof LendingOfferError) return { ok: false, error: e.message };
     return { ok: false, error: "Something went wrong. Please try again." };
   }
-  await logTxn(classCode, {
-    type: "loan-taken", to: username, amount,
-    note: `Loan taken: ${fmtMoney(owed)} owed so far (${tierSnapshot.rate}%/week, compounding every Monday until paid off)`
-  });
-  return { ok: true, owed };
 }
 
 async function repayLoan(username, loanId, amount) {
@@ -1384,6 +1504,11 @@ async function repayLoan(username, loanId, amount) {
       const loan = loans.find(l => l.id === loanId && l.status === "active");
       if (!loan) throw new Error("NOT_FOUND");
       if (user.balance < amount) throw new Error("BROKE");
+      const classRef = classesCol().doc(user.classCode);
+      const sandbox = t29SvActive();
+      const classSnap = sandbox ? null : await t.get(classRef);
+      if (!sandbox && !classSnap.exists) throw new Error("NOT_FOUND");
+      const interest = accrueLoanInterest(loan, isoWeekKey());
       if (amount > loan.owed) throw new Error("TOO_MUCH");
       const paid = amount;
       loan.owed = Math.round((loan.owed - paid) * 100) / 100;
@@ -1393,8 +1518,12 @@ async function repayLoan(username, loanId, amount) {
       // guessing.
       const fullyPaid = loan.owed <= 0;
       if (fullyPaid) { loan.owed = 0; loan.status = "paid"; loan.paidDate = nzDateKey(); }
+      const entries = sandbox ? [] : [buildLedgerEntry({ type: "loan-repayment", from: username, amount: paid,
+        note: fullyPaid ? "Loan fully repaid" : "Loan repayment" })];
+      if (!sandbox && interest?.interest > 0) entries.push(loanInterestEntry(username, interest));
       t.update(userRef, { balance: Math.round((user.balance - amount) * 100) / 100, loans });
-      return { paid, fullyPaid };
+      if (classSnap) t.update(classRef, { txns: appendBudgetLedger(t, classRef, classSnap.data(), entries) });
+      return { entries, fullyPaid, owed: loan.owed };
     });
   } catch (e) {
     if (e.message === "BAD_AMOUNT") return { ok: false, error: "Enter an amount greater than zero." };
@@ -1403,10 +1532,10 @@ async function repayLoan(username, loanId, amount) {
     if (e.message === "TOO_MUCH") return { ok: false, error: "That's more than you owe on this loan. Enter an amount up to what's left." };
     return { ok: false, error: "Something went wrong. Please try again." };
   }
-  const { paid, fullyPaid } = result;
-  const user = await getUser(username);
-  if (user) await logTxn(user.classCode, { type: "loan-repayment", from: username, amount: paid, note: fullyPaid ? "Loan fully repaid" : "Loan repayment" });
-  return { ok: true, fullyPaid };
+  for (const entry of result.entries) {
+    await recordReportActivity(username, entry).catch(e => console.warn("Could not update loan report totals", e));
+  }
+  return { ok: true, fullyPaid: result.fullyPaid, owed: result.owed };
 }
 
 // Charges compounding interest on every still-active loan for each ISO week that
@@ -1432,6 +1561,22 @@ function isoWeeksBetween(fromKey, toKey) {
   return a === null || b === null ? null : Math.round((b - a) / (7 * 86400000));
 }
 
+function accrueLoanInterest(loan, weekKey) {
+  if (loan.status !== "active" || !loan.weeklyCompounding || loan.lastInterestWeek === weekKey) return null;
+  const gap = isoWeeksBetween(loan.lastInterestWeek, weekKey);
+  if (gap !== null && gap <= 0) return null;
+  const weeks = Math.min(52, gap ?? 1);
+  const before = loan.owed;
+  for (let i = 0; i < weeks; i++) loan.owed = cleanAmount(loan.owed * (1 + loan.rate / 100));
+  loan.lastInterestWeek = weekKey;
+  return { interest: cleanAmount(loan.owed - before), owedAfter: loan.owed, weeks };
+}
+
+function loanInterestEntry(username, charge) {
+  return buildLedgerEntry({ type: "loan-interest", to: username, amount: charge.interest,
+    note: (charge.weeks > 1 ? `${charge.weeks} weeks of loan interest` : "Weekly loan interest") + `. Now owe ${fmtMoney(charge.owedAfter)}` });
+}
+
 async function processLoanInterest(classCode) {
   const weekKey = isoWeekKey();
   const selfOnly = t29SessionStudent();
@@ -1441,6 +1586,7 @@ async function processLoanInterest(classCode) {
   try { if (sessionStorage.getItem(doneKey) === "1") return 0; } catch (e) { /* private mode */ }
   const cls = await getClass(classCode);
   if (!cls || cls.archived) return 0;
+  const classRef = classesCol().doc(classCode), sandbox = t29SvActive();
   const students = selfOnly ? [await getUser(selfOnly)].filter(Boolean) : await getClassStudents(classCode);
   let count = 0, failed = false;
   for (const student of students) {
@@ -1448,33 +1594,33 @@ async function processLoanInterest(classCode) {
     const due = loans.filter(l => l.status === "active" && l.weeklyCompounding && l.lastInterestWeek !== weekKey);
     if (due.length === 0) continue;
     const userRef = usersCol().doc(student.username);
-    let charged = [];
+    let entries;
     try {
-      await fdb.runTransaction(async (t) => {
-        charged = []; // reset every attempt — a retried callback would otherwise log the interest twice
+      entries = await fdb.runTransaction(async (t) => {
         const snap = await t.get(userRef);
-        if (!snap.exists) return;
+        if (!snap.exists) return [];
         const user = snap.data();
+        const classSnap = sandbox ? null : await t.get(classRef);
+        if (classSnap && (!classSnap.exists || classSnap.data().archived || user.classCode !== classCode)) return [];
         const liveLoans = user.loans || [];
+        const ledger = [];
+        let changed = false;
         liveLoans.forEach(l => {
-          if (l.status !== "active" || !l.weeklyCompounding || l.lastInterestWeek === weekKey) return;
-          const gap = isoWeeksBetween(l.lastInterestWeek, weekKey);
-          const weeks = gap === null ? 1 : Math.max(0, Math.min(52, gap));
-          const before = l.owed;
-          for (let i = 0; i < weeks; i++) l.owed = Math.round(l.owed * (1 + (l.rate / 100)) * 100) / 100;
-          l.lastInterestWeek = weekKey;
-          const interest = Math.round((l.owed - before) * 100) / 100;
-          if (interest > 0) charged.push({ interest, owedAfter: l.owed, weeks });
+          const charge = accrueLoanInterest(l, weekKey);
+          if (!charge) return;
+          changed = true;
+          if (charge.interest > 0) ledger.push(loanInterestEntry(student.username, charge));
         });
-        t.update(userRef, { loans: liveLoans });
+        if (changed) t.update(userRef, { loans: liveLoans });
+        if (classSnap && ledger.length) t.update(classRef, { txns: appendBudgetLedger(t, classRef, classSnap.data(), ledger) });
+        return ledger;
       });
     } catch (e) { failed = true; continue; }
-    for (const c of charged) {
-      await logTxn(classCode, {
-        type: "loan-interest", to: student.username, amount: c.interest,
-        note: (c.weeks > 1 ? `${c.weeks} weeks of loan interest` : "Weekly loan interest") + `. Now owe ${fmtMoney(c.owedAfter)}`
-      });
-      count++;
+    count += entries.length;
+    if (!sandbox) {
+      for (const entry of entries) {
+        await recordReportActivity(student.username, entry).catch(e => console.warn("Could not update loan report totals", e));
+      }
     }
   }
   if (!failed) { try { sessionStorage.setItem(doneKey, "1"); } catch (e) { /* private mode */ } }
@@ -4244,9 +4390,12 @@ function budgetWeekItems(cls, user, username, records) {
     const due = card.stmt && card.stmt.dueKey;
     const owe = cardStmtRemaining(card);
     if (due && due <= weekEndKey && owe > 0) {
+      const overdue = cardMinimumOverdue(card, todayKey);
       items.push({ key: "card-stmt" + suffix, dir: "out", repay: true, icon: "creditcard", label: name + " statement",
-        amount: owe, primaryStatement: primary, dayKey: due < todayKey ? todayKey : due, status: due < todayKey ? "overdue" : budgetStatus(due, todayKey, false),
-        where: "Bank", note: "Pay on the Bank page. The purchases already count in your budget." });
+        amount: owe, primaryStatement: primary, dayKey: due < todayKey ? todayKey : due,
+        status: overdue ? "overdue" : due < todayKey ? "today" : budgetStatus(due, todayKey, false),
+        where: "Bank", note: overdue ? `Minimum overdue: ${fmtMoney(cardMinimumRemaining(card.stmt))}. The amount shown is the full balance.`
+          : "Full statement balance. Pay on the Bank page." });
     }
     budgetAddCardForecast(cls, card, primary, suffix, name, items, todayKey, weekEndKey);
   }
@@ -5411,6 +5560,15 @@ function cardStmtRemaining(card) {
   if (!card || !card.stmt) return 0;
   return cardRound(Math.max(0, (card.stmt.amount || 0) - (card.stmt.paid || 0)));
 }
+function cardMinimumRemaining(statement) {
+  return statement ? cardRound(Math.max(0, (statement.minDue || 0) - (statement.paid || 0))) : 0;
+}
+function cardMinimumMissed(statement) {
+  return (statement.paidOnTime || 0) < (statement.minDue || 0) - 0.004;
+}
+function cardMinimumOverdue(card, today = nzDateKey()) {
+  return !!card.stmt && today > card.stmt.dueKey && cardMinimumRemaining(card.stmt) > 0.004;
+}
 // The amount that costs lifestyle points: last period's closing balance
 // that is still unpaid — counted from the day it closes, free days included.
 function cardOwedForPenalty(user) { return cardRound(cardsActive(user).reduce((s, c) => s + cardStmtRemaining(c), 0)); }
@@ -5504,6 +5662,8 @@ function cardCleanPlan(p) {
     monthlyFee: cardRound(num(p.monthlyFee, 0, 10000, 0)),
     freeDays: Math.floor(num(p.freeDays, 0, CARD_MAX_FREE_DAYS, 7)),
     minLifestyle: Math.floor(num(p.minLifestyle, 0, 100000, 0)),
+    minCreditScore: lendingMinScore(p.minCreditScore),
+    checkAffordability: p.checkAffordability === true,
     minPct: cardRound(num(p.minPct, 0, 100, 5)),
     lateFee: cardRound(num(p.lateFee, 0, 10000, 5)),
     cashbackPct: cardRound(num(p.cashbackPct, 0, 100, 0)),
@@ -5649,6 +5809,19 @@ async function setCardLifestylePenalty(classCode, { enabled, perAmount, points }
 }
 
 /* ---------------- Applying, approving, closing ---------------- */
+function cardLendingCheck(cls, user, plan, username, budget, score = creditScoreOf(cls, user).score) {
+  const minimum = lendingMinScore(plan.minCreditScore);
+  if (!lendingCreditCheck(minimum, score)) {
+    return `Needs a credit score of ${minimum} or higher. ${score === null ? "No credit history yet." : `Current score: ${score}.`}`;
+  }
+  if (plan.checkAffordability === true) {
+    const weekly = cardWeeklyCommitment(plan);
+    const spare = (budget || lendingWeeklyBudget(cls, user, username)).spare;
+    if (weekly > spare) return `Estimated repayments and fees of ${fmtMoney(weekly)} a week are above the available budget.`;
+  }
+  return "";
+}
+
 async function applyForCreditCard(username, classCode, planId) {
   const userRef = usersCol().doc(username), classRef = classesCol().doc(classCode);
   let status = "pending", planName = "", maxN = 2;
@@ -5668,6 +5841,8 @@ async function applyForCreditCard(username, classCode, planId) {
       if (held.some(c => c.planId === planId)) throw new Error("HAS_PLAN");
       if (held.length >= maxN) throw new Error("MAX");
       if (lifestyleRatingFromData(cls, user, username) < plan.minLifestyle) throw new Error("LIFESTYLE");
+      const reason = cardLendingCheck(cls, user, plan, username);
+      if (reason) throw new LendingOfferError(reason);
       const fresh = st.approval === "instant" ? cardMakeActive(plan, cls, nzDateKey()) : { status: "pending", planId, appliedTs: Date.now() };
       status = fresh.status;
       user.extraCards = (user.extraCards || []).concat([fresh]);
@@ -5675,6 +5850,7 @@ async function applyForCreditCard(username, classCode, planId) {
       t.update(userRef, cardWriteFields(user));
     });
   } catch (e) {
+    if (e instanceof LendingOfferError) return { ok: false, error: e.message };
     const m = { OFF: "Credit cards aren't switched on for this class.",
       HAS_PLAN: "You already have that card (or an application for it).",
       MAX: `You already have the most cards your teacher allows (${maxN}). Cancel or withdraw one before you apply for another.`,
@@ -5696,7 +5872,9 @@ async function approveCreditCard(classCode, username, planId) {
       const pend = cardsHeld(user).find(c => c.status === "pending" && (!planId || c.planId === planId));
       if (!pend) throw new Error("NOT_PENDING");
       const plan = cardPlanById(cls, pend.planId);
-      if (!plan) throw new Error("NOT_FOUND");
+      if (!plan || plan.archived || !cardSettings(cls).enabled) throw new Error("NOT_FOUND");
+      const reason = cardLendingCheck(cls, user, plan, username);
+      if (reason) throw new LendingOfferError(reason);
       const active = cardMakeActive(plan, cls, nzDateKey());
       if (user.creditCard === pend) user.creditCard = active;
       else user.extraCards = (user.extraCards || []).map(c => c === pend ? active : c);
@@ -5705,7 +5883,9 @@ async function approveCreditCard(classCode, username, planId) {
       t.update(userRef, cardWriteFields(user));
       approvedPlan = plan;
     });
-  } catch (e) { return { ok: false, error: "Couldn't approve that card. It may have changed. Refresh and try again." }; }
+  } catch (e) {
+    return { ok: false, error: e instanceof LendingOfferError ? e.message : "Couldn't approve that card. It may have changed. Refresh and try again." };
+  }
   if (approvedPlan) {
     await t29NotifyStudents(classCode, { to: username, icon: "creditcard", tone: "mint",
       title: `Your teacher approved your ${approvedPlan.name} card`,
@@ -6028,9 +6208,9 @@ function cardLateCheck(card, plan, asOfKey, logs) {
   if (!s || s.lateChecked || !(asOfKey > s.dueKey)) return false;
   s.lateChecked = true;
   // Tallies for the credit score: a statement is "on time" when at least the minimum is in by the due date.
-  const missed = (s.paidOnTime || 0) < (s.minDue || 0) - 0.004;
+  const missed = cardMinimumMissed(s);
   if (missed) { card.lateCount = cardLateTally(card, plan) + 1; card.lastLateKey = s.dueKey; }
-  else if ((s.amount || 0) > 0.004) card.onTimeCount = (card.onTimeCount || 0) + 1;
+  else if ((s.minDue || s.paidOnTime || 0) > 0.004) card.onTimeCount = (card.onTimeCount || 0) + 1;
   if (missed && plan.lateFee > 0) {
     card.balance = cardRound(card.balance + plan.lateFee);
     card.lifetime.fees = cardRound((card.lifetime.fees || 0) + plan.lateFee);
@@ -6212,7 +6392,7 @@ function arrangedOverdraftOffers(cls) {
   const saved = cardSettings(cls).arrangedOverdraftOffers;
   const offers = Array.isArray(saved) ? saved : CREDIT_BANDS.filter(b => b.overdraft).reverse();
   return offers.map(offer => ({
-    min: Math.max(CREDIT_MIN, Math.round(cardNumSetting(offer?.min, CREDIT_MIN, CREDIT_MAX))),
+    min: lendingMinScore(offer?.min),
     overdraft: Math.round(cardNumSetting(offer?.overdraft, 0, 1000))
   }));
 }
@@ -6277,7 +6457,7 @@ async function setArrangedOverdraft(username, classCode, limit) {
         if (!debts.accounts.some(a => a.everyday && acctOpenIdsOf(user).includes(a.id))) throw new Error("CLOSED");
         if (debts.everyday > 0 || user.balance < 0) throw new Error("OVERDRAWN");
         const score = creditScoreOf(cls, user).score;
-        if (!arrangedOverdraftOffers(cls).some(b => b.overdraft === limit && limit > 0 && score >= b.min)) throw new Error("INELIGIBLE");
+        if (!arrangedOverdraftOffers(cls).some(b => b.overdraft === limit && limit > 0 && lendingCreditCheck(b.min, score))) throw new Error("INELIGIBLE");
       }
       t.update(userRef, { arrangedOverdraftLimit: limit });
     });
@@ -6308,8 +6488,10 @@ function creditArchiveCard(user, card) {
   if (!card || card.status !== "active") return;
   const h = Object.assign({}, user.creditHistory || {});
   const p = Object.assign({ late: 0, onTime: 0 }, h.past || {});
-  p.late += cardLateTally(card, null); p.onTime += card.onTimeCount || 0;
-  if (card.lastLateKey && card.lastLateKey > (p.lastLateKey || "")) p.lastLateKey = card.lastLateKey;
+  const tally = creditCardTally(card, null, nzDateKey(), true);
+  p.late += tally.late;
+  p.onTime += tally.onTime;
+  if (tally.lastLateKey > (p.lastLateKey || "")) p.lastLateKey = tally.lastLateKey;
   h.past = p; user.creditHistory = h;
 }
 // Late-payment count for a card. Cards from before this was tracked fall back on the late fees they paid.
@@ -6317,6 +6499,22 @@ function cardLateTally(card, plan) {
   if (card.lateCount !== undefined) return card.lateCount;
   const f = (card.lifetime && card.lifetime.lateFees) || 0;
   return f > 0 ? Math.max(1, Math.round(f / ((plan && plan.lateFee) || f))) : 0;
+}
+function creditCardTally(card, plan, today, closing = false) {
+  let late = cardLateTally(card, plan), onTime = card.onTimeCount || 0;
+  let lastLateKey = card.lastLateKey || "";
+  const statement = card.stmt;
+  // A read can happen before the statement job. Include the result now, then
+  // let the job's stored tally take over once it has checked the statement.
+  if (statement && !statement.lateChecked && statement.amount > 0.004) {
+    if (today > statement.dueKey && cardMinimumMissed(statement)) {
+      late++;
+      lastLateKey = statement.dueKey;
+    } else if ((today > statement.dueKey || closing) && (statement.minDue || statement.paidOnTime || 0) > 0.004 && !cardMinimumMissed(statement)) {
+      onTime++;
+    }
+  }
+  return { late, onTime, lastLateKey };
 }
 
 /* ---------------- Overdrafts ---------------- */
@@ -6407,29 +6605,32 @@ function creditScoreOf(cls, user) {
   const n = (c, w) => `${c} ${w}${c === 1 ? "" : "s"}`;
 
   let onTime = past.onTime || 0, late = past.late || 0;
-  let limit = 0, owing = 0, overdueNow = false;
+  let limit = 0, owing = 0, overdueNow = false, hasCardPaymentHistory = false;
   bump(past.lastLateKey);
   cards.forEach(c => {
     const plan = cardPlanById(cls, c.planId);
-    late += cardLateTally(c, plan); onTime += c.onTimeCount || 0;
-    bump(c.lastLateKey);
-    if (c.stmt && cardStmtRemaining(c) > 0.004 && today > c.stmt.dueKey) overdueNow = true;
-    if (plan) limit += plan.limit;
+    const tally = creditCardTally(c, plan, today);
+    late += tally.late; onTime += tally.onTime;
+    bump(tally.lastLateKey);
+    if (cardMinimumOverdue(c, today)) overdueNow = true;
+    const hasHistory = tally.onTime > 0 || tally.late > 0;
+    if (hasHistory) hasCardPaymentHistory = true;
+    if (plan && (hasHistory || c.balance > 0.004)) limit += plan.limit;
     owing += c.balance || 0;
   });
 
   // 1. Paying the card on time (a statement counts as on time when at least the minimum is in by the due date)
   if (onTime > 0) add("ontime", "Statements paid on time", Math.min(200, onTime * 20), `${n(onTime, "statement")} paid on time (up to +200)`);
   if (late > 0) add("late", "Late card payments", -Math.min(330, late * 110), `${n(late, "statement")} without the minimum paid by the due date`);
-  if (overdueNow) add("overdue", "Card payment overdue", -80, "A card statement is past its due date and still owing");
+  if (overdueNow) add("overdue", "Card minimum overdue", -80, "A required minimum payment is still owing");
 
   // 2. How much of the card limit is in use
   const util = limit > 0 ? owing / limit : 0;
   if (limit > 0) {
     const pct = Math.round(util * 100);
-    if (util <= 0.1) add("util", "Low card balance", 80, `${pct}% of your limit in use (10% or less is best)`);
-    else if (util <= 0.3) add("util", "Card balance", 60, `${pct}% of your limit in use`);
-    else if (util <= 0.5) add("util", "Card balance", 0, `${pct}% of your limit in use`);
+    if (util <= 0.1 && hasCardPaymentHistory) add("util", "Low card balance", 80, `${pct}% of the limit on cards with activity`);
+    else if (util <= 0.3 && hasCardPaymentHistory) add("util", "Card balance", 60, `${pct}% of the limit on cards with activity`);
+    else if (util <= 0.5) add("util", "Card balance", 0, `${pct}% of the limit on cards with activity`);
     else if (util <= 0.75) add("util", "High card balance", -70, `${pct}% of your limit in use`);
     else add("util", "Very high card balance", -140, `${pct}% of your limit in use`);
   }
@@ -6443,31 +6644,61 @@ function creditScoreOf(cls, user) {
   if (odEvents > 0) add("odhist", "Past unarranged overdrafts", -Math.min(180, odEvents * 36), `Overdrawn ${n(odEvents, "time")}`);
   if (odDays >= 14) add("oddays", "Long overdrafts", -40, `${n(odDays, "day")} overdrawn in total`);
 
+  // Loans already record their agreed due date and the date they were fully paid.
+  const onTimeLoanDates = [];
+  let loansLate = 0, loanOverdue = false;
+  for (const loan of user?.loans || []) {
+    if (loan.kind === "student" || !loan.dueDate) continue;
+    if (loan.status === "paid" && loan.paidDate) {
+      if (loan.paidDate <= loan.dueDate) onTimeLoanDates.push(loan.paidDate);
+      else { loansLate++; bump(loan.paidDate); }
+    } else if (loan.status === "active" && loan.owed > 0 && today > loan.dueDate) {
+      loansLate++;
+      loanOverdue = true;
+    }
+  }
+  let loansOnTime = 0, lastCountedPayoff = "";
+  // Count a completed payoff even if it was early. Leave a full seven days
+  // between points so a repeat payoff over a weekend does not count twice.
+  for (const date of onTimeLoanDates.sort()) {
+    if (!lastCountedPayoff || daysBetweenKeys(lastCountedPayoff, date) >= 7) {
+      loansOnTime++;
+      lastCountedPayoff = date;
+    }
+  }
+  if (loansOnTime) add("loans-paid", "Bank loans repaid on time", Math.min(100, loansOnTime * 25), `${n(loansOnTime, "payoff")} counted. Only one counts in seven days.`);
+  if (loansLate) add("loans-late", "Late bank loans", -Math.min(180, loansLate * 60), `${n(loansLate, "loan")} past the agreed date`);
+
   // 4. A clean record earns a bonus; after a slip, every clean week wins some points back
-  const anyBad = late > 0 || odEvents > 0 || oweNow > 0.004;
-  const bad = oweNow > 0.004 || overdueNow;
-  if (!anyBad && onTime >= 2) add("clean", "Clean borrowing record", 60, "No late payments or overdrafts");
+  const anyBad = late > 0 || loansLate > 0 || odEvents > 0 || oweNow > 0.004;
+  const bad = oweNow > 0.004 || overdueNow || loanOverdue;
+  if (!anyBad && onTime + loansOnTime >= 2) add("clean", "Clean borrowing record", 60, "No late payments or overdrafts");
   else if (anyBad && !bad && lastBad) {
     const weeks = Math.floor(daysBetweenKeys(lastBad, today) / 7);
     if (weeks > 0) add("streak", "Recovering", Math.min(80, weeks * 16), `${n(weeks, "week")} with no new problems (up to +80)`);
   }
 
-  score = Math.max(CREDIT_MIN, Math.min(CREDIT_MAX, score));
+  const hasHistory = onTime > 0 || loansOnTime > 0 || anyBad;
+  score = hasHistory ? Math.max(CREDIT_MIN, Math.min(CREDIT_MAX, score)) : null;
 
   if (oweNow > 0.004) tips.push("Pay back the unarranged amount to stop the overdraft fees. Move money from savings or put your next pay towards it.");
-  if (overdueNow) tips.push("Pay at least the minimum on your overdue card statement as soon as you can.");
+  if (overdueNow) tips.push("Pay the part of your card minimum that's still overdue.");
+  if (loanOverdue) tips.push("Pay off any bank loan that is past its agreed date.");
   if (limit > 0 && util > 0.3) tips.push("Pay your card down to under 30% of its limit.");
-  if (!tips.length) tips.push(cards.length
+  if (!tips.length) tips.push(!hasHistory
+    ? "Pay the minimum on an existing card statement on time, or repay a bank loan by its due date, to build a record."
+    : cards.length
     ? "Keep paying your statements on time. Each one adds points, up to +200."
     : "A credit card can help your score if you pay it on time and keep the balance low. Unarranged overdrafts cost points.");
-  return { score, band: creditBandOf(score), factors, tips,
-    stats: { onTime, late, util, oweNow, odEvents, limit, owing: cardRound(owing), hasCard: cards.length > 0 } };
+  return { score, band: hasHistory ? creditBandOf(score) : null, factors: hasHistory ? factors : [], tips,
+    stats: { onTime, late, loansLate, util, oweNow, odEvents, limit, owing: cardRound(owing), hasCard: cards.length > 0 } };
 }
 // The whole class at a glance: { avg, n, band } (avg is null when there are no students yet).
 function creditClassAverage(cls, students) {
-  const list = (students || []).filter(s => s && s.role !== "teacher");
+  const list = (students || []).filter(s => s && s.role !== "teacher")
+    .map(s => creditScoreOf(cls, s).score).filter(score => score !== null);
   if (!list.length) return { avg: null, n: 0, band: null };
-  const avg = Math.round(list.reduce((sum, s) => sum + creditScoreOf(cls, s).score, 0) / list.length);
+  const avg = Math.round(list.reduce((sum, score) => sum + score, 0) / list.length);
   return { avg, n: list.length, band: creditBandOf(avg) };
 }
 

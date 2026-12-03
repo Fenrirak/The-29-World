@@ -39,7 +39,7 @@
 <link rel="manifest" href="manifest.json">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <meta name="theme-color" content="#1f2b44">
-<link rel="stylesheet" href="style.css?v=5282b92b">
+<link rel="stylesheet" href="style.css?v=0cd32fef">
 <link rel="preconnect" href="https://www.gstatic.com" crossorigin>
 <link rel="dns-prefetch" href="https://www.gstatic.com">
 <link rel="preconnect" href="https://firestore.googleapis.com" crossorigin>
@@ -110,7 +110,7 @@ if(k.indexOf('role-teacher')>-1){var l=nav.querySelector('a[data-module="budget"
 
   <div id="teacherPanel" class="card hidden">
     <h2 id="hSettings">Loan settings</h2>
-    <p>Set up price ranges, each one has its own term length and interest rate. A student picks an amount, and whichever range it falls into decides their terms. Interest is charged the moment a loan is taken out, then compounds again every Monday for as long as it stays unpaid, the term length is shown to students as the loan's due date, but doesn't cap how long they can take (or stop interest from adding up while they do).</p>
+    <p>Set the amounts, interest and borrowing checks for each loan range. Give your smallest range a minimum score of 0 if you want it to be open to students building their first credit history.</p>
     <div id="tierList"></div>
     <p class="muted-small" id="noTiers">No loan ranges set up yet, students won't be able to borrow until you add at least one.</p>
 
@@ -126,12 +126,22 @@ if(k.indexOf('role-teacher')>-1){var l=nav.querySelector('a[data-module="budget"
         </div>
         <div>
           <label for="tierTerm" id="labTierTerm">Term (weeks)</label>
-          <input id="tierTerm" type="number" min="1" step="1" required>
+          <input id="tierTerm" type="number" min="1" max="520" step="1" required>
         </div>
       </div>
-      <label for="tierRate" id="labTierRate">Interest rate (% per week, compounding)</label>
-      <input id="tierRate" type="number" min="0" step="0.5" style="max-width:200px;" required>
+      <div class="grid grid-2">
+        <div>
+          <label for="tierRate" id="labTierRate">Interest rate (% per week)</label>
+          <input id="tierRate" type="number" min="0" max="100" step="0.01" required>
+        </div>
+        <div>
+          <label for="tierCredit">Minimum credit score</label>
+          <input id="tierCredit" type="number" min="0" max="1000" step="1" value="0" required>
+        </div>
+      </div>
+      <label class="lending-check"><input id="tierBudget" type="checkbox" checked> Require repayments to fit the weekly budget</label>
       <button class="btn gold" type="submit" id="addTierBtn">Add loan range</button>
+      <button class="btn secondary hidden" type="button" id="cancelTierBtn" onclick="resetTierForm()">Cancel edit</button>
     </form>
     <div id="tierMsg"></div>
 
@@ -181,18 +191,18 @@ if(k.indexOf('role-teacher')>-1){var l=nav.querySelector('a[data-module="budget"
     </div>
   </div>
 
-  <div id="studentPanel" class="grid grid-2 hidden">
+  <div id="studentPanel" class="grid grid-2 loan-layout hidden">
     <div class="card">
       <h2 id="hTake">Take out a loan</h2>
-      <div id="loanOptionsList"></div>
+      <details class="lending-options" id="loanOptions"><summary>See loan ranges</summary><div id="loanOptionsList"></div></details>
       <p class="muted-small" id="noTiersStudent">Your teacher hasn't set up any loan options yet.</p>
       <form onsubmit="return takeLoanForm(event)" style="margin-top:12px;">
         <label for="loanAmount" id="labLoanAmount">How much do you want to borrow?</label>
-        <input id="loanAmount" type="number" min="0.01" step="0.01" required aria-describedby="noTiersStudent">
-        <div id="loanPreview" class="muted-small"></div>
-        <button class="btn gold" type="submit" id="takeLoanBtn" aria-describedby="noTiersStudent">Borrow</button>
+        <input id="loanAmount" type="number" min="0.01" step="0.01" required aria-describedby="loanPreview">
+        <div id="loanPreview" class="loan-preview" aria-live="polite"></div>
+        <button class="btn gold" type="submit" id="takeLoanBtn" disabled>Review and borrow</button>
       </form>
-      <div id="takeLoanMsg"></div>
+      <div id="takeLoanMsg" role="status"></div>
     </div>
 
     <div class="card">
@@ -229,15 +239,15 @@ if(k.indexOf('role-teacher')>-1){var l=nav.querySelector('a[data-module="budget"
 <script defer src="shortcuts.js?v=280acadf"></script>
 <script defer src="offline.js?v=22128dca"></script>
 <script defer src="data-core.js?v=bff2a7e0"></script>
-<script defer src="data-money.js?v=d923b99b"></script>
+<script defer src="data-money.js?v=3dbcc41d"></script>
 <script defer src="data-life.js?v=b1c57345"></script>
 <script defer src="data-property.js?v=0c1a0c05"></script>
 <script defer src="data-markets.js?v=dd8b9459"></script>
 <script defer src="events-ui.js?v=d7f0e69b"></script>
 <script defer src="quiz-gate.js?v=c9b537d0"></script>
 <script defer src="notifications.js?v=23f78e00"></script>
-<script defer src="loan.js?v=0dd05db2"></script>
-<script defer src="policy-config.js?v=b82a48b1"></script>
+<script defer src="loan.js?v=b783a84c"></script>
+<script defer src="policy-config.js?v=c8b41560"></script>
 <script defer src="policy-notice.js?v=f766cfb0"></script>
 </body>
 </html>

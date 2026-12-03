@@ -244,7 +244,7 @@ async function render() {
   const creditAvg = creditClassAverage(cls, students);
   document.getElementById("classCreditStat").dataset.tone = creditAvg.band?.tone || "";
   document.getElementById("statCredit").textContent = creditAvg.avg === null ? "\u2014" : String(creditAvg.avg);
-  document.getElementById("statCreditBand").textContent = creditAvg.avg === null ? "No students yet" : `${creditAvg.band.label} (out of ${CREDIT_MAX})`;
+  document.getElementById("statCreditBand").textContent = creditAvg.avg === null ? "No scores yet" : `${creditAvg.band.label} · ${creditAvg.n} scored`;
 
   // Time exemption requests (students out of time asking for more — see
   // requestTimeExemption/decideTimeExemption in data-markets.js). Surfaced as a

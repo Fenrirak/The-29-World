@@ -794,6 +794,7 @@ async function saveGamblingConfig(msgElId) {
 // a card, a bot's result, or the dealer's hand before its actual turn in
 // table order (1 → 2 → 3 → dealer) comes up.
 let CURRENT_ROUND = null;
+let BJ_DISMISSED_ROUND_ID = null;
 let DISPLAY_BOTS = {};
 let DISPLAY_DEALER = { cards: [], revealed: false, total: null };
 let DISPLAY_HUMAN_HANDS = null; // null = "just use CURRENT_ROUND.hands" (live, once it's the human's actual turn)
@@ -1057,6 +1058,10 @@ async function bjFinalizeRound(round) {
 
 async function bjResetTable() {
   DEAL_TOKEN++; // invalidate any in-flight animation loop
+  if (CURRENT_ROUND?.phase === "done") {
+    // The revision changes on each move, but a stale read can still return the same hand.
+    BJ_DISMISSED_ROUND_ID = CURRENT_ROUND.version.split("/", 1)[0];
+  }
   CURRENT_ROUND = null;
   BJ_DEAL_PENDING = false;
   bjResetDealBtn();
@@ -1548,6 +1553,7 @@ async function init() {
 }
 
 async function render() {
+  const dealToken = DEAL_TOKEN;
   CLS = await getClassCached(CURRENT.classCode);
   const g = CLS.gambling;
   const bj = CLS.blackjack;
@@ -1630,11 +1636,10 @@ async function render() {
     // mid-hand — the bet is already escrowed server-side, so this just
     // re-shows it (statically, no reveal animation) instead of losing it.
     // (Fetched together with lockReasons above, not here.)
-    // A late/stale render() (e.g. init's second pass) must never hide the table or
-    // re-show the bet form while a deal is in flight or a round is live locally.
-    if (BJ_DEAL_PENDING || CURRENT_ROUND) {
+    // A deal or reset that happened during this refresh owns the table state.
+    if (dealToken !== DEAL_TOKEN || BJ_DEAL_PENDING || CURRENT_ROUND) {
       // local state is authoritative — leave the table alone
-    } else if (resumedRound) {
+    } else if (resumedRound && resumedRound.version.split("/", 1)[0] !== BJ_DISMISSED_ROUND_ID) {
       document.getElementById("bjBetForm").classList.add("hidden");
       document.getElementById("bjTableArea").classList.remove("hidden");
       CURRENT_ROUND = resumedRound;

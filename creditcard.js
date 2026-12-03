@@ -286,7 +286,9 @@ function ccRenderStudent(me, cls) {
   const rest = plans.filter(p => !heldIds.has(p.id));
   const denied = !held.length && me.creditCard && me.creditCard.status === "denied";
   if (rest.length || !held.length) {
-    const tiles = rest.map(p => ccPlanTile(me, cls, p, score, off, atCap)).join("");
+    const credit = creditScoreOf(cls, me).score;
+    const budget = rest.some(p => p.checkAffordability) ? lendingWeeklyBudget(cls, me, me.username) : null;
+    const tiles = rest.map(p => ccPlanTile(me, cls, p, score, off, atCap, credit, budget)).join("");
     let body;
     if (!plans.length) {
       body = `<div class="cc-off">${icon("lock", 22)}<div><strong>${off ? "Credit cards aren't open yet" : "No cards on offer yet"}</strong><span>${off ? "Your teacher hasn't switched credit cards on for the class." : "Your teacher hasn't set up any cards yet."} Check back soon.</span></div></div>`;
@@ -310,33 +312,44 @@ function ccRenderStudent(me, cls) {
 }
 function ccPendingHtml(me, cls, card, many) {
   const plan = cardPlanById(cls, card.planId), pid = ccEsc(card.planId);
+  const blocked = plan && (plan.archived || !cardSettings(cls).enabled
+    ? "Applications are closed for this plan."
+    : cardLendingCheck(cls, me, plan, me.username));
   return `${many ? `<div class="cc-card-title"><h3>${plan ? ccEsc(plan.name) : "Card application"}</h3></div>` : ""}
     ${plan ? `<div class="cc-pending">
         <div class="cc-pending-card">${ccVisual(cls, plan, me.name, cardLast4(me.username), { pending: true })}</div>
         <div class="cc-pending-text">
           <span class="badge gold">${icon("history", 12)} Waiting for approval</span>
           <h3>Your ${ccEsc(plan.name)} application is with your teacher</h3>
-          <p class="muted-small">You'll be able to spend as soon as it's approved. Nothing else to do.</p>
+          <p class="muted-small">${blocked ? ccEsc(blocked) : "You'll be able to spend as soon as it's approved."}</p>
           <button class="btn small" onclick="ccCancel('${pid}')">Withdraw application</button>
         </div></div>` : `<p class="muted-small">That plan is no longer available.</p><button class="btn small" onclick="ccCancel('${pid}')">Withdraw application</button>`}`;
 }
-function ccPlanTile(me, cls, p, score, off, atCap) {
+function ccPlanTile(me, cls, p, score, off, atCap, credit, budget) {
   const locked = score < p.minLifestyle;
   const instant = cardSettings(cls).approval === "instant";
-  return `<div class="cc-plan ${locked || off ? "locked" : ""}">
+  const reason = cardLendingCheck(cls, me, p, me.username, budget, credit);
+  return `<div class="cc-plan ${locked || off || reason ? "locked" : ""}">
     ${ccVisual(cls, p, me.name, "", { small: true })}
     <div class="cc-plan-body">
       ${ccFacts(p)}
       <div class="cc-perks">${ccPerks(p)}</div>
+      <p class="muted-small cc-credit-requirement">${ccPlanRequirements(p)}</p>
       ${off
         ? `<div class="cc-lock">${icon("lock", 14)}<span>Applications aren't open yet</span></div>`
         : locked
         ? `<div class="cc-lock">${icon("lock", 14)}<span>Needs ${ccTierNeedText(cls, p.minLifestyle)}. Yours is ${Math.floor(score * 10) / 10}</span></div>`
         : atCap
         ? `<div class="cc-lock">${icon("lock", 14)}<span>Card limit reached (${cardMaxFor(cls)}). Cancel a card to apply</span></div>`
+        : reason
+        ? `<div class="cc-lock">${ccEsc(reason)}</div>`
         : `<button class="btn gold" onclick="ccApply('${ccEsc(p.id)}')">${instant ? "Get this card" : "Apply for this card"}</button>`}
     </div>
   </div>`;
+}
+function ccPlanRequirements(plan) {
+  const minimum = lendingMinScore(plan.minCreditScore);
+  return `${minimum ? `Credit score ${minimum}+` : "Open to students with no credit history"}${plan.checkAffordability ? " · Budget check required" : ""}`;
 }
 function ccActiveHtml(me, cls, c, o) {
   o = o || {};
@@ -353,25 +366,28 @@ function ccActiveHtml(me, cls, c, o) {
   // ---- the statement banner ----
   let banner;
   if (s && rem > 0.004) {
-    const days = daysBetweenKeys(today, s.dueKey), late = days < 0;
+    const days = daysBetweenKeys(today, s.dueKey), pastDue = days < 0;
+    const late = cardMinimumOverdue(c, today), minimum = cardMinimumRemaining(s);
     const span = Math.max(1, daysBetweenKeys(s.closeKey, s.dueKey));
     const pct = Math.max(0, Math.min(100, daysBetweenKeys(s.closeKey, today) / span * 100));
-    const cls2 = late ? "late" : days <= 2 ? "soon" : "";
+    const cls2 = late ? "late" : !pastDue && days <= 2 ? "soon" : "";
     banner = `<div class="cc-stmt ${cls2}">
       <div class="cc-stmt-top">
         <div>
-          <div class="cc-stmt-label">${icon("coin", 14)} Closing balance${late ? ". Overdue" : ""}</div>
+          <div class="cc-stmt-label">${pastDue ? "Carried balance" : "Remaining statement balance"}</div>
           <div class="cc-stmt-value">${fmtMoney(rem)}</div>
           ${rem < s.amount - 0.004 ? `<div class="cc-stmt-sub">${fmtMoney(s.amount)} statement · ${fmtMoney(s.paid)} paid so far</div>` : `<div class="cc-stmt-sub">Statement closed ${ccEsc(cardDateLabel(s.closeKey))}</div>`}
         </div>
-        <div class="cc-stmt-due"><small>${late ? "Was due" : "Pay by"}</small><strong>${ccEsc(cardDateLabel(s.dueKey))}</strong>
-          <span>${late ? `${ccPlural(Math.abs(days), "day")} late` : days === 0 ? "due today" : `${ccPlural(days, "day")} left`}</span></div>
+        <div class="cc-stmt-due"><small>${pastDue ? "Minimum payment" : "Pay by"}</small><strong>${pastDue
+          ? late ? `${fmtMoney(minimum)} overdue` : cardMinimumMissed(s) ? "Paid late" : s.minDue > 0 ? "Paid on time" : "None required"
+          : ccEsc(cardDateLabel(s.dueKey))}</strong>
+          <span>${late ? `${ccPlural(Math.abs(days), "day")} late` : pastDue ? "" : days === 0 ? "due today" : `${ccPlural(days, "day")} left`}</span></div>
       </div>
-      <div class="cc-timeline"><div class="cc-timeline-fill" style="width:${late ? 100 : pct.toFixed(1)}%"></div></div>
-      <div class="cc-timeline-labels"><span>Statement closed</span><span>${late ? "Interest applies" : "Interest-free until due date"}</span></div>
-      <div class="cc-stmt-hint">${late
-        ? `Interest will be added at your next statement, on the part of this one you still owe${s.minDue > (s.paidOnTime || 0) + 0.004 ? ", and a late fee was added because the minimum wasn't paid on time" : ""}.`
-        : `Pay the full ${fmtMoney(rem)} by the due date and you pay <strong>no interest</strong>. Minimum payment: ${fmtMoney(s.minDue)}.`}</div>
+      ${!pastDue ? `<div class="cc-timeline"><div class="cc-timeline-fill" style="width:${pct.toFixed(1)}%"></div></div>
+      <div class="cc-timeline-labels"><span>Statement closed</span><span>Interest-free until due date</span></div>` : ""}
+      <div class="cc-stmt-hint">${pastDue
+        ? plan.rate > 0 ? `The next statement can charge ${plan.rate}% interest on the balance you carry into it.` : "This card charges no interest on the carried balance."
+        : `Pay ${fmtMoney(rem)} by the due date to avoid interest. ${minimum > 0 ? `Minimum still to pay: ${fmtMoney(minimum)}.` : "Your minimum is covered."}`}</div>
       ${penPts > 0 ? `<div class="cc-pen">${icon("bell", 14)}<span>Unpaid, this is costing you <strong>${penPts} lifestyle point${penPts === 1 ? "" : "s"}</strong>.</span></div>` : ""}
     </div>`;
   } else {
@@ -518,11 +534,8 @@ function ccInjectCreditCss() {
 .cs-main,.cs-factors{background:var(--cc-surface);border:1.5px solid var(--line);border-radius:var(--r-5);padding:18px 20px;min-width:0}
 .cs-main{display:flex;flex-direction:column;align-items:center;text-align:center;gap:8px;justify-content:center}
 .cs-num{font-size:3.4rem;font-weight:900;line-height:1;color:var(--ink)}
-.cs-scale{width:100%;margin-top:10px;padding:0 10px;box-sizing:border-box}
-:root{--cc-score-scale:linear-gradient(90deg,#d9654b 0%,#e5873f 28%,#dede3c 58%,#4fb58a 84%,#2f9a72 100%);}
-.cs-track{position:relative;height:12px;border-radius:99px;background:var(--cc-score-scale)}
-.cs-pin{position:absolute;top:50%;width:20px;height:20px;border-radius:50%;background:var(--card);border:4px solid var(--ink);transform:translate(-50%,-50%);box-shadow:0 1px 4px rgba(0,0,0,.35)}
-.cs-ends{display:flex;justify-content:space-between;font-size:var(--fs-sm);color:var(--muted);margin-top:8px;font-weight:700}
+.cs-num span{font-size:var(--fs-md);font-weight:700;color:var(--muted);white-space:nowrap}
+.cs-main h3{margin:0}
 .cs-sub{margin:4px 0 0;font-size:var(--fs-sm);color:var(--muted);line-height:1.4}
 .cs-factors h3{margin:0 0 12px;font-size:1rem}
 .cs-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:10px}
@@ -533,7 +546,7 @@ function ccInjectCreditCss() {
 .cs-pts.zero{background:var(--cc-yellow-bg);color:var(--cc-yellow-ink);border-color:var(--cc-yellow-line)}
 .cs-list strong{display:block;line-height:1.3}
 .cs-list .cs-d{display:block;font-size:var(--fs-sm);color:var(--muted);line-height:1.4}
-.cs-tips{margin-top:14px;border:1.5px solid var(--cc-yellow-line);background:var(--cc-yellow-bg);color:var(--cc-yellow-ink);border-radius:var(--r-5);padding:14px 18px}
+.cs-tips{margin-top:14px;border:1.5px solid var(--line);background:var(--surface-1);border-radius:var(--r-5);padding:14px 18px}
 .cs-tips h3{display:flex;align-items:center;gap:8px;margin:0 0 6px;font-size:1rem;color:inherit}
 .cs-tips ul{margin:0;padding-left:1.2em;line-height:1.55;font-size:var(--fs-md)}
 .cs-tips li{margin:2px 0}
@@ -562,39 +575,38 @@ function renderCreditScore(me, cls, students) {
   }
   ccInjectCreditCss();
   const r = creditScoreOf(cls, me), st = cardSettings(cls);
-  tile.dataset.tone = r.band.tone;
-  document.getElementById("creditStatValue").textContent = r.score;
-  document.getElementById("creditStatBand").textContent = `${r.band.label} (out of ${CREDIT_MAX})`;
-  const pct = Math.max(0, Math.min(100, (r.score - CREDIT_MIN) / (CREDIT_MAX - CREDIT_MIN) * 100));
+  if (r.band) tile.dataset.tone = r.band.tone;
+  else delete tile.dataset.tone;
+  document.getElementById("creditStatValue").textContent = r.score ?? "—";
+  document.getElementById("creditStatBand").textContent = r.band ? `${r.band.label} (out of ${CREDIT_MAX})` : "No credit history yet";
   const factors = r.factors.length
     ? `<ul class="cs-list">${r.factors.map(f => `<li><span class="cs-pts ${f.pts > 0 ? "good" : f.pts < 0 ? "bad" : "zero"}">${f.pts > 0 ? "+" : f.pts < 0 ? "−" : ""}${Math.abs(f.pts)}</span><div><strong>${ccEsc(f.label)}</strong><span class="cs-d">${ccEsc(f.detail)}</span></div></li>`).join("")}</ul>`
-    : `<p class="cs-empty">Nothing is helping or hurting your score yet, so it sits at the starting score of ${CREDIT_BASE}. Pay a credit card on time and keep the balance low to build it up.</p>`;
+    : `<p class="cs-empty">Once you have a repayment record, you’ll see what adds or takes away points here.</p>`;
   const od = r.stats.oweNow > 0.004
     ? `<div class="cc-note bad">${icon("bell", 16)}<span><strong>You have an unarranged overdraft of ${fmtMoney(r.stats.oweNow)}.</strong> ${st.overdraftOn && st.overdraftFee > 0 ? `The ${fmtMoney(st.overdraftFee)} fee applies when it starts and each week it remains unpaid. ` : ""}This lowers your credit score until you bring the affected balances within their limits.</span></div>`
     : "";
   el.innerHTML = `
-    <div class="flex-between cc-head"><h2 id="hCredit">Credit score</h2><span class="badge ${r.band.tone}">${ccEsc(r.band.label)}</span></div>
+    <div class="flex-between cc-head"><h2 id="hCredit">Credit score</h2></div>
     ${od}
     <div class="cs-wrap">
       <div class="cs-main">
-        <div class="cs-num" aria-label="Your credit score is ${r.score} out of ${CREDIT_MAX}">${r.score}</div>
-        <div><span class="badge ${r.band.tone}">${ccEsc(r.band.label)}</span></div>
-        <div class="cs-scale"><div class="cs-track"><span class="cs-pin" style="left:${pct.toFixed(1)}%"></span></div>
-          <div class="cs-ends"><span>${CREDIT_MIN}</span><span>${CREDIT_MAX}</span></div></div>
-        <p class="cs-sub">Centrix-style score out of ${CREDIT_MAX.toLocaleString("en-NZ")}. Everyone starts at ${CREDIT_BASE}.</p>
+        ${r.band ? `<div class="cs-num">${r.score}<span> / ${CREDIT_MAX.toLocaleString("en-NZ")}</span></div>
+          <span class="badge ${r.band.tone}">${ccEsc(r.band.label)}</span>
+          <p class="cs-sub">Your credit score in 29 World</p>`
+          : `<h3>No credit history yet</h3><p class="cs-sub">A score appears when you have a payment or overdraft record.</p>`}
       </div>
       <div class="cs-factors">
         <h3>What's affecting your score</h3>
         ${factors}
       </div>
     </div>
-    <div class="cs-tips"><h3>${icon("sparkle", 16)} How to improve it</h3><ul>${r.tips.map(t => `<li>${ccEsc(t)}</li>`).join("")}</ul></div>
+    <div class="cs-tips"><h3>${r.band ? "How to improve it" : "How to build history"}</h3><ul>${r.tips.map(t => `<li>${ccEsc(t)}</li>`).join("")}</ul></div>
     <details class="cc-more">
-      <summary>${icon("settings", 14)} How your credit score works</summary>
+      <summary>How your credit score works</summary>
       <ul class="cc-rules">
-        <li>Your score runs from ${CREDIT_MIN} to ${CREDIT_MAX} and starts at ${CREDIT_BASE}. It's worked out fresh from your record every time you open this page.</li>
-        <li><strong>Earns points:</strong> every credit card statement you pay on time (at least the minimum by the due date) adds 20, up to 200. A card balance under 30% of its limit adds points, and under 10% adds the most. A clean record with no slips adds a bonus.</li>
-        <li><strong>Costs points:</strong> a missed card payment, a card balance over half its limit, and any unarranged overdraft. An ongoing unarranged overdraft costs extra points.</li>
+        <li>Your score runs from ${CREDIT_MIN} to ${CREDIT_MAX}. Once you have a payment or overdraft record, we work it out by adding or subtracting points from ${CREDIT_BASE}.</li>
+        <li>Paying card minimums and bank loans on time builds your score. Keeping card balances low can help once you have card payment history.</li>
+        <li>Missing a required card or bank loan payment, carrying a high card balance, or using an unarranged overdraft can lower your score.</li>
         <li>After a slip, every week with no new problems wins some points back.</li>
         <li>Your everyday accounts share one arranged limit. Debt beyond that limit or in a savings account is unarranged.</li>
       </ul>
@@ -624,7 +636,7 @@ function renderArrangedOverdraft(me, cls, score) {
     <button class="btn small secondary" type="button" onclick="changeArrangedOverdraft(this, 0)" ${owing ? "disabled" : ""}>Close overdraft</button>
     ${owing ? '<p class="muted-small">Bring your everyday accounts back to $0 before closing your overdraft.</p>' : ""}`;
   } else {
-    const available = offers.filter(b => score >= b.min);
+    const available = offers.filter(b => lendingCreditCheck(b.min, score));
     if (!offers.length) controls = "<p>Your class has paused new overdrafts.</p>";
     else if (!available.length) controls = `<p>You'll qualify for an arranged overdraft when your credit score reaches ${offers[0].min}.</p>`;
     else if (!eligible.length || owing) controls = `<p>${!eligible.length ? "Open an everyday account" : "Bring your everyday accounts back to $0"} before signing up.</p>`;
@@ -634,7 +646,7 @@ function renderArrangedOverdraft(me, cls, score) {
       </label>
       <button class="btn secondary" type="submit">Set up overdraft</button>
     </form>`;
-    if (offers.length) controls += `<p class="muted-small od-status">Limits by score: ${offers.map(b => `${fmtMoney(b.overdraft)} at ${b.min}+`).join(" · ")}</p>`;
+    if (offers.length) controls += `<p class="muted-small od-status">Limits by score: ${offers.map(b => `${fmtMoney(b.overdraft)} ${b.min ? `at ${b.min}+` : "open without a score"}`).join(" · ")}</p>`;
   }
   el.innerHTML = `<h2 id="hArrangedOverdraft">Arranged overdraft</h2>
     <p>Your everyday accounts share this limit. Pick one when you send money or set up an automatic payment in Bank. Store purchases, transport and insurance sign-up fees use your main account. Money paid into an overdrawn account reduces what you owe. There is no interest or overdraft fee within the agreed limit.</p>
@@ -663,7 +675,7 @@ async function changeArrangedOverdraft(button, limit) {
 function ccRenderTeacherScores(el, cls, students) {
   const rows = students.filter(s => s && s.role !== "teacher")
     .map(s => ({ s, r: creditScoreOf(cls, s) }))
-    .sort((a, b) => a.r.score - b.r.score);
+    .sort((a, b) => (a.r.score ?? Infinity) - (b.r.score ?? Infinity));
   const heading = `<h2>Credit scores</h2>`;
   if (!rows.length) {
     el.innerHTML = `${heading}<p class="muted-small">No students have joined this class yet.</p>`;
@@ -671,9 +683,9 @@ function ccRenderTeacherScores(el, cls, students) {
   }
   const avg = creditClassAverage(cls, students);
   el.innerHTML = `${heading}
-    <p class="muted-small">Class average ${avg.avg} (${ccEsc(avg.band.label)}). Lowest first.</p>
+    <p class="muted-small">${avg.band ? `Class average ${avg.avg} (${ccEsc(avg.band.label)}) · ${avg.n} of ${rows.length} students have a score` : "No students have a credit score yet."}</p>
     <div class="table-scroll cc-tablewrap"><table class="stack-table"><thead><tr><th>Student</th><th>Score</th><th>Overdrawn now</th><th>Late payments</th></tr></thead><tbody>${rows.map(({ s, r }) =>
-      `<tr><td>${ccEsc(s.name)}</td><td><span class="badge ${r.band.tone}">${r.score} · ${ccEsc(r.band.label)}</span></td><td>${r.stats.oweNow > 0.004 ? `<span class="badge coral">${fmtMoney(r.stats.oweNow)}</span>` : "No"}</td><td>${r.stats.late || "None"}</td></tr>`).join("")}</tbody></table></div>`;
+      `<tr><td>${ccEsc(s.name)}</td><td>${r.band ? `<span class="badge ${r.band.tone}">${r.score} · ${ccEsc(r.band.label)}</span>` : "No history yet"}</td><td>${r.stats.oweNow > 0.004 ? `<span class="badge coral">${fmtMoney(r.stats.oweNow)}</span>` : "No"}</td><td>${r.stats.late || r.stats.loansLate ? [r.stats.late && ccPlural(r.stats.late, "card"), r.stats.loansLate && ccPlural(r.stats.loansLate, "loan")].filter(Boolean).join(" · ") : "None"}</td></tr>`).join("")}</tbody></table></div>`;
 }
 
 function ccRenderTeacher(cls, students) {
@@ -698,6 +710,7 @@ function ccRenderTeacher(cls, students) {
         ${ccFacts(p)}
         <div class="cc-perks">${ccPerks(p)}</div>
         <div class="muted-small">${ccTierForRating(cls, p.minLifestyle) ? "Needs the " + ccEsc(ccTierForRating(cls, p.minLifestyle).label) + " tier or higher" : "Needs lifestyle rating " + p.minLifestyle + "+"}</div>
+        <p class="muted-small cc-credit-requirement">${ccPlanRequirements(p)}</p>
         <div class="cc-tplan-actions"><button class="btn small" onclick="ccEditPlan('${ccEsc(p.id)}')">Edit</button>
           <button class="btn small coral" onclick="ccRemovePlan('${ccEsc(p.id)}')">${n > 0 ? "Retire" : "Delete"}</button></div>
       </div></div>`;
@@ -707,9 +720,10 @@ function ccRenderTeacher(cls, students) {
     <div class="table-scroll cc-tablewrap"><table class="stack-table"><thead><tr><th>Student</th><th>Card</th><th>Lifestyle</th><th></th></tr></thead><tbody>${pending.map(({ s, c }) => {
       const p = cardPlanById(cls, c.planId); if (!p) return "";
       const sc = lifestyleRatingFromData(cls, s, s.username), ok = sc >= p.minLifestyle;
+      const blocked = p.archived || !st.enabled ? "Applications are closed for this plan." : cardLendingCheck(cls, s, p, s.username);
       return `<tr><td>${ccEsc(s.name)}</td><td>${ccEsc(p.name)} · ${fmtMoney(p.limit)}</td>
-        <td><span class="badge ${ok ? "mint" : "coral"}">${Math.floor(sc * 10) / 10} / ${p.minLifestyle} needed${ccTierForRating(cls, p.minLifestyle) ? " (" + ccEsc(ccTierForRating(cls, p.minLifestyle).label) + ")" : ""}</span></td>
-        <td class="cc-row-actions"><button class="btn small mint" onclick="ccApprove('${escapeJsAttr(s.username)}', ${ok}, '${escapeJsAttr(c.planId)}')">Approve</button>
+        <td><span class="badge ${ok ? "mint" : "coral"}">${Math.floor(sc * 10) / 10} / ${p.minLifestyle} needed${ccTierForRating(cls, p.minLifestyle) ? " (" + ccEsc(ccTierForRating(cls, p.minLifestyle).label) + ")" : ""}</span>${blocked ? `<p class="muted-small">${ccEsc(blocked)}</p>` : ""}</td>
+        <td class="cc-row-actions"><button class="btn small mint" ${blocked ? "disabled" : ""} onclick="ccApprove('${escapeJsAttr(s.username)}', ${ok}, '${escapeJsAttr(c.planId)}')">Approve</button>
           <button class="btn small coral" onclick="ccDecline('${escapeJsAttr(s.username)}', '${escapeJsAttr(c.planId)}')">Decline</button></td></tr>`;
     }).join("")}</tbody></table></div>` : "";
 
@@ -719,13 +733,14 @@ function ccRenderTeacher(cls, students) {
       let status = `<span class="badge mint">Clear</span>`, due = "—";
       if (c.stmt && rem > 0.004) {
         const d = daysBetweenKeys(today, c.stmt.dueKey); due = ccEsc(cardDateLabel(c.stmt.dueKey));
-        status = d < 0 ? `<span class="badge coral">${ccPlural(Math.abs(d), "day")} overdue</span>` : `<span class="badge gold">${d === 0 ? "Due today" : `${ccPlural(d, "day")} left`}</span>`;
+        status = cardMinimumOverdue(c, today) ? `<span class="badge coral">Minimum overdue</span>`
+          : d < 0 ? `<span class="badge navy">Carried balance</span>` : `<span class="badge gold">${d === 0 ? "Due today" : `${ccPlural(d, "day")} left`}</span>`;
       } else if ((c.balance || 0) > 0.004) status = `<span class="badge navy">Spending</span>`;
       return `<tr><td>${ccEsc(s.name)}</td><td>${p ? ccEsc(p.name) : "—"}${s.creditCard === c && cardsActive(s).length > 1 ? ` <span class="muted-small">(for purchases)</span>` : ""}</td><td>${fmtMoney(c.balance || 0)}</td><td>${rem > 0.004 ? fmtMoney(rem) : "—"}</td><td>${due}</td><td>${status}</td></tr>`;
     }).join("")}</tbody></table></div>` : "";
 
   const decNum = (id, val) => `<input id="${id}" type="number" min="0" step="0.01" value="${val}" onchange="ccSaveSettings()">`;
-  const overdueN = active.filter(({ c }) => c.stmt && cardStmtRemaining(c) > 0.004 && daysBetweenKeys(today, c.stmt.dueKey) < 0).length;
+  const overdueN = active.filter(({ c }) => cardMinimumOverdue(c, today)).length;
   const penNum = (id, val, ph) => `<input id="${id}" type="number" min="0" step="1" value="${val}" ${ph ? `placeholder="${ph}"` : ""} onchange="ccSaveSettings()">`;
 
   el.innerHTML = `
@@ -769,7 +784,7 @@ function ccRenderTeacher(cls, students) {
     </section>
     <form class="cc-panel cc-od-panel" aria-labelledby="ccOdTitle" aria-describedby="ccOdHint" data-next-offer="${overdraftOffers.length}" onsubmit="event.preventDefault(); ccSaveOverdraftOffers(this);">
       <div class="cc-panel-head"><h3 id="ccOdTitle">Arranged overdraft offers</h3></div>
-      <p class="muted-small cc-od-hint" id="ccOdHint">Set a minimum score and borrowing limit for each offer. A $0 limit closes the offer to new signups. Students keep any limit they’ve already agreed to.</p>
+      <p class="muted-small cc-od-hint" id="ccOdHint">Set a minimum score and borrowing limit for each offer. Use a minimum score of 0 for a starter offer. A $0 limit closes an offer to new signups.</p>
       <div class="cc-od-offers">
         ${overdraftOffers.map(ccOverdraftOfferHtml).join("")}
       </div>
@@ -822,6 +837,8 @@ function ccPlanFormHtml(p) {
       ${fld("fee", "Monthly fee ($)", p.monthlyFee, "0.01", "Charged every 4 weeks")}
       ${fld("free", "Interest-free days to pay", p.freeDays, "1", "0–" + CARD_MAX_FREE_DAYS + " days after the statement closes")}
       <div><label for="ccp-minls">Minimum lifestyle tier</label>${ccTierSelectHtml(CC_CLS, p.minLifestyle)}<div class="muted-small">Students need at least this tier to get the card</div></div>
+      <div><label for="ccp-mincredit">Minimum credit score</label><input id="ccp-mincredit" type="number" min="0" max="1000" step="1" value="${lendingMinScore(p.minCreditScore)}" required><div class="muted-small">Use 0 to allow students with no credit history to apply.</div></div>
+      <div class="wide"><label class="lending-check"><input id="ccp-budget" type="checkbox" ${p.checkAffordability ? "checked" : ""}> Require repayments to fit the weekly budget</label><div class="muted-small">At the full limit, the estimate covers fees, interest and some repayment of the amount borrowed.</div></div>
       ${fld("minpct", "Minimum payment (%)", p.minPct, "0.1", "Smallest repayment due by the due date, as a % of the closing balance")}
       ${fld("late", "Late fee ($)", p.lateFee, "0.01", "If the minimum isn't paid by the due date")}
       ${fld("cash", "Cashback (%)", p.cashbackPct, "0.1", "Of card spending, credited each statement")}
@@ -834,7 +851,7 @@ function ccPlanFormHtml(p) {
     <input type="hidden" id="ccp-id" value="${ccEsc(p.id || "")}">`;
 }
 function ccEditPlan(id) {
-  const base = { id: "", name: "", limit: 500, rate: 2, monthlyFee: 0, freeDays: 7, minLifestyle: 0, minPct: 5, lateFee: 5, cashbackPct: 0, rewardEvery: 0, rewardBack: 0, storeDiscountPct: 0, vouchers: [] };
+  const base = { id: "", name: "", limit: 500, rate: 2, monthlyFee: 0, freeDays: 7, minLifestyle: 0, minPct: 5, lateFee: 5, cashbackPct: 0, rewardEvery: 0, rewardBack: 0, storeDiscountPct: 0, vouchers: [], checkAffordability: true };
   const p = id ? ((CC_CLS.cardPlans || []).find(x => x.id === id) || base) : base;
   const f = document.getElementById("ccPlanForm");
   f.innerHTML = ccPlanFormHtml(p);
@@ -850,6 +867,8 @@ function ccCancelEdit() {
 }
 async function ccSavePlan(e) {
   e.preventDefault();
+  const button = e.currentTarget.querySelector('button[type="submit"]');
+  if (button.disabled) return false;
   const g = id => document.getElementById("ccp-" + id).value;
   const vouchers = [0, 1].map(i => ({ kind: g("vk" + i), value: g("vv" + i) })).filter(v => v.kind && Number(v.value) > 0);
   const id = g("id");
@@ -861,11 +880,20 @@ async function ccSavePlan(e) {
     return false;
   }
   const theme = CC_THEMES.some(t => t.id === g("theme")) ? g("theme") : ccRandomTheme(id);
-  await saveCardPlan(CURRENT.classCode, {
-    id: id || undefined, name: g("name"), limit: g("limit"), rate: g("rate"), monthlyFee: g("fee"), freeDays: g("free"),
-    minLifestyle: g("minls"), minPct: g("minpct"), lateFee: g("late"), cashbackPct: g("cash"), rewardEvery: rwOn ? g("rwevery") : 0, rewardBack: rwOn ? g("rwback") : 0, storeDiscountPct: g("disc"),
-    vouchers, theme, archived: old ? !!old.archived : false
-  });
+  button.disabled = true;
+  try {
+    await saveCardPlan(CURRENT.classCode, {
+      id: id || undefined, name: g("name"), limit: g("limit"), rate: g("rate"), monthlyFee: g("fee"), freeDays: g("free"),
+      minLifestyle: g("minls"), minCreditScore: g("mincredit"), checkAffordability: document.getElementById("ccp-budget").checked,
+      minPct: g("minpct"), lateFee: g("late"), cashbackPct: g("cash"), rewardEvery: rwOn ? g("rwevery") : 0, rewardBack: rwOn ? g("rwback") : 0, storeDiscountPct: g("disc"),
+      vouchers, theme, archived: old ? !!old.archived : false
+    });
+  } catch (e) {
+    ccMsg("ccTMsg", '<div class="error-msg">Couldn’t save the card plan. Please try again.</div>');
+    return false;
+  } finally {
+    button.disabled = false;
+  }
   await render();
   const saved = (CC_CLS.cardPlans || []).slice().reverse().find(p => id ? p.id === id : p.name === g0name);
   if (theme && saved && saved.theme !== theme) {
@@ -901,7 +929,7 @@ function ccOverdraftOfferHtml(offer, i) {
           <div class="cc-od-fields">
             <div>
               <label for="ccOdScore-${i}">Minimum score</label>
-              <div class="cc-num"><input id="ccOdScore-${i}" type="number" min="1" max="1000" step="1" inputmode="numeric" required value="${offer.min}"></div>
+              <div class="cc-num"><input id="ccOdScore-${i}" type="number" min="0" max="1000" step="1" inputmode="numeric" required value="${offer.min}"></div>
             </div>
             <div>
               <label for="ccOdLimit-${i}">Borrowing limit</label>
@@ -943,8 +971,8 @@ async function ccSaveOverdraftOffers(form) {
 async function ccApprove(username, eligible, planId) {
   if (!eligible && !await t29Confirm("This student is below the lifestyle rating for that card. Approve anyway?")) return;
   const res = await approveCreditCard(CURRENT.classCode, username, planId);
-  if (!res.ok) ccMsg("ccTMsg", `<div class="error-msg">${ccEsc(res.error)}</div>`);
   await render();
+  if (!res.ok) ccMsg("ccTMsg", `<div class="error-msg">${ccEsc(res.error)}</div>`);
 }
 async function ccDecline(username, planId) {
   const res = await declineCreditCard(CURRENT.classCode, username, planId);

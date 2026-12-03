@@ -12,7 +12,7 @@
 <link rel="manifest" href="manifest.json">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <meta name="theme-color" content="#1f2b44">
-<link rel="stylesheet" href="style.css?v=5282b92b">
+<link rel="stylesheet" href="style.css?v=0cd32fef">
 <style>
 .auth-home{display:inline-flex;align-items:center;gap:6px;margin:0 0 14px;font-weight:700;font-size:var(--fs-md);color:var(--navy-700);text-decoration:none}
 .auth-home:hover,.auth-home:focus-visible{text-decoration:underline}
@@ -21,6 +21,10 @@ html.dark-mode .auth-home{color:var(--heading-text)}
 .teacher-device input[type="checkbox"]{margin:3px 0 0;accent-color:var(--gold-dark)}
 .teacher-device label{color:var(--ink);cursor:pointer;font-weight:700}
 .teacher-device .field-hint{margin:3px 0 0}
+@media (pointer: coarse) {
+  .auth-card .pw-wrap input{padding-right:54px}
+  .auth-card .pw-toggle{width:44px;height:44px}
+}
 </style>
 <link rel="preconnect" href="https://www.gstatic.com" crossorigin>
 <link rel="dns-prefetch" href="https://www.gstatic.com">
@@ -32,6 +36,7 @@ html.dark-mode .auth-home{color:var(--heading-text)}
 <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/13.1.0/firebase-app.js">
 <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/13.1.0/firebase-firestore.js">
 <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/13.1.0/firebase-auth.js">
+<link id="login-firebase" rel="modulepreload" href="firebase-init.js?v=d7bdcd49">
 </head>
 <body>
 
@@ -254,15 +259,20 @@ html.dark-mode .auth-home{color:var(--heading-text)}
   <div class="site-footer-copy">© 2026 29 World™. All rights reserved.</div>
 </footer>
 
-<script type="module" src="firebase-init.js?v=d7bdcd49"></script>
 <script defer src="icons.js?v=434561ec"></script>
 <script defer src="offline.js?v=22128dca"></script>
 <script defer src="data-core.js?v=bff2a7e0"></script>
 <script defer src="on-demand.js?v=8865de24"></script>
 <script defer src="base-template-options.js?v=2587ecbb"></script>
-<script defer src="policy-config.js?v=b82a48b1"></script>
+<script defer src="policy-config.js?v=c8b41560"></script>
 <script>
 const loginScriptsReady = new Promise(resolve => document.addEventListener("DOMContentLoaded", resolve, { once: true }));
+// Set up the form while Firebase downloads. Account actions still wait for Auth.
+const loginFirebase = import(document.getElementById("login-firebase").href)
+  .then(() => Boolean(window.T29_AUTH_READY), error => {
+    console.warn("Couldn't load sign-in:", error);
+    return false;
+  });
 
 // Paint the role and account tab icons.
 function paintIcons() {
@@ -405,7 +415,7 @@ async function withBusyButton(form, busyText, fn) {
   document.getElementById("msg").innerHTML = "";
   try {
     await loginScriptsReady;
-    if (!window.T29_AUTH_READY) {
+    if (!await loginFirebase) {
       showMsg("Couldn't connect to sign-in. Check your internet connection and reload the page.", false);
       return false;
     }
@@ -510,6 +520,7 @@ function loadRememberedLogins() {
       const saved = JSON.parse(raw);
       const uField = role === "teacher" ? "l-username" : "sl-username";
       const rField = role === "teacher" ? "l-remember" : "sl-remember";
+      if (document.getElementById(uField).value) return;
       document.getElementById(uField).value = (saved.username || "").replace(/@t29\.local$/i, "");
       // An old autofill preference is separate from consent to stay signed in.
       document.getElementById(rField).checked = role === "student" || !T29_REQUIRE_TEACHER_MFA;
@@ -570,8 +581,8 @@ async function doTeacherSignupInner(e) {
   const email = document.getElementById("t-email").value.trim();
   const useBaseTemplate = classMode === "create" && startChoice === "base";
   // Prepare the class tools before creating the account, so a failed download can be retried safely.
-  const classScripts = classMode === "later" ? [] : ["data-money.js?v=d923b99b", "data-life.js?v=b1c57345"];
-  if (useBaseTemplate) classScripts.push("data-property.js?v=0c1a0c05", "base-template.js?v=2f65ec53");
+  const classScripts = classMode === "later" ? [] : ["data-money.js?v=3dbcc41d", "data-life.js?v=b1c57345"];
+  if (useBaseTemplate) classScripts.push("data-property.js?v=0c1a0c05", "base-template.js?v=53ef6e2f");
   await Promise.all(classScripts.map(t29LoadScript));
   const res = await createTeacherAndClass(name, username, password, className, { title, lastName: last, email, classMode, coTeacherCode });
   if (!res.ok) {
@@ -628,7 +639,7 @@ async function doStudentSignupInner(e) {
   const username = document.getElementById("s-username").value.trim();
   const password = document.getElementById("s-password").value;
   if (/\s/.test(username)) { showMsg("Usernames can't have spaces. Try something like sam.lee", false); return false; }
-  await t29LoadScript("data-money.js?v=d923b99b"); // The welcome grant uses the reporting and budget ledger helpers.
+  await t29LoadScript("data-money.js?v=3dbcc41d"); // The welcome grant uses the reporting and budget ledger helpers.
   const res = await createStudentAccount(name, username, password, code);
   if (!res.ok) { showMsg(res.error, false); return false; }
   if (typeof t29RecordPolicyAck === "function") t29RecordPolicyAck(username);
@@ -700,6 +711,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   // Typing their own username stops the suggestions; emptying the box starts them again.
   document.getElementById("s-username").addEventListener("input", (ev) => { sUsernameEdited = ev.target.value.trim() !== ""; });
 
+  if (!await loginFirebase) return;
   // The emailed "forgot password" link lands here: show the reset form (and
   // don't bounce an already-logged-in browser to the dashboard before it's done).
   if (t29IsRecoveryLink()) { showRole("teacher"); showTeacherSpecial("reset"); return; }

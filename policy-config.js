@@ -41,16 +41,14 @@
   "use strict";
 
   var POLICY = {
-    version: "1.11",
-    agreementVersion: "1.11", // Version of the latest policy or terms change that requires agreement.
+    version: "1.12",
+    agreementVersion: "1.12", // Version of the latest policy or terms change that requires agreement.
     updated: "2026-12-02",
     updatedLabel: "2 December 2026",
     nextReviewBy: "2027-12-02",
     // Plain-language summary shown in the IMPORTANT popup. Replace when agreementVersion changes.
     changes: [
-      "The Privacy Policy explains how teachers can create student accounts, what classmates can access, and who can open report and template links.",
-      "We updated the list of services that handle information and explained what is deleted, what can remain, and how to make a privacy request.",
-      "The Terms explain teachers’ responsibility to tell students and families about privacy, how optional real market data is used, and what classroom materials you can share."
+      "The Privacy Policy and Terms explain the optional FinMind feed for U.S. company closing prices. Requests contain public stock symbols and date ranges, with no student or class records."
     ]
   };
 

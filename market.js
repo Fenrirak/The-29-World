@@ -7,6 +7,10 @@ const realDate = key => realDateKeyValid(key) ? new Intl.DateTimeFormat("en-NZ",
 }).format(new Date(key + "T12:00:00Z")) : "Date unavailable";
 const quotePrice = value => "$" + value.toLocaleString("en-NZ", { minimumFractionDigits: 2, maximumFractionDigits: 6 });
 const closeLabel = date => Date.parse(nzDateKey()) - Date.parse(date) > 7 * 86400000 ? "Last available close" : "Market close";
+function closingPriceSource(listing, source) {
+  return (typeof source === "string" && source.trim()) || listing.issuer || (listing.exchange === "NZX" ? "NZXplorer" : "");
+}
+
 function fundSummary(fund) {
   return fund.exposure + " Annual fund fee " + fund.annualFee + ".";
 }
@@ -88,10 +92,11 @@ async function openRealPicker(refreshAfterChange = false) {
       if (isSaved) saved++;
       realQuotes.set(spec.symbol, q);
       if (checked.has(spec.symbol)) note.closest("label").querySelector("input").checked = true;
+      const source = closingPriceSource(spec, q.source);
       note.textContent = quotePrice(q.price) + " " + spec.currency + " · " + closeLabel(q.date) + " " + realDate(q.date)
         + " · " + (q.reportedUnits ?? q.totalShares).toLocaleString("en-NZ", {maximumFractionDigits: 6})
         + (spec.kind === "etf" ? " units" : " shares") + " as of " + realDate(q.sharesDate)
-        + (isSaved ? " · Saved quote from " + q.source : "");
+        + (source ? (isSaved ? " · Saved quote from " : " · Closing price from ") + source : "");
     } else {
       note.textContent = result.status === "rejected" ? "Quote could not be loaded." : "Waiting for a verified price and share or unit count.";
     }
@@ -489,6 +494,8 @@ async function render(background = false) {
     const hist = co.history?.length ? co.history.slice(-30) : [co.price];
     const listing = REAL_STOCKS.find(s => s.symbol === co.realSymbol);
     const isFund = listing?.kind === "etf";
+    const priceSource = listing ? closingPriceSource(listing, co.quoteSource) : "";
+    const supplySource = listing?.issuer || (listing?.exchange === "NZX" ? "NZX issuer disclosures" : "");
     const unitLabel = isFund ? "units" : "shares";
     const last = hist[hist.length - 1];
     const prev = hist.length > 1 ? hist[hist.length - 2] : last;
@@ -503,7 +510,7 @@ async function render(background = false) {
         <div>
           <h4>${escapeHtml(co.name)}${IS_TEACHER ? splitTag(co) : ""}</h4>
           ${isFund ? `<p class="muted-small real-quote-note">${fundSummary(listing)}</p>` : ""}
-          ${listing ? `<p class="muted-small real-quote-note">${listing.exchange} · ${listing.symbol} · ${cls.realStocksEnabled ? closeLabel(co.quoteDate) : "Updates paused"} · ${realDate(co.quoteDate)}${hist.length < 2 ? " · Graph builds with each close" : ""}</p>` : ""}
+          ${listing ? `<p class="muted-small real-quote-note">${listing.exchange} · ${listing.symbol} · ${cls.realStocksEnabled ? closeLabel(co.quoteDate) : "Updates paused"} · ${realDate(co.quoteDate)}${priceSource ? " · " + escapeHtml(priceSource) : ""}${hist.length < 2 ? " · Graph builds with each close" : ""}</p>` : ""}
           <div class="${change > 0 ? 'ticker-up' : change < 0 ? 'ticker-down' : ''}">${listing ? quotePrice(co.price) + " " + listing.currency : fmtMoney(co.price)} ${hist.length > 1 ? `<span class="muted-small">(${change > 0 ? '+' : ''}${changePct}% ${listing ? "since last recorded close" : "today"})</span>` : ""}</div>
           ${!listing && !IS_TEACHER && cls.showShareMove ? shareMoveHtml(co, cls) : ""}
         </div>
@@ -511,7 +518,7 @@ async function render(background = false) {
       </div>
       <div class="progress-bar"><div style="width:${pctSold}%"></div></div>
       <p class="muted-small">${co.availableShares.toLocaleString("en-NZ")} of ${co.totalShares.toLocaleString("en-NZ")} ${unitLabel} available &middot; You own ${myShares.toLocaleString("en-NZ")}</p>
-      ${listing ? `<p class="muted-small">${isFund ? "Unit" : "Share"} count as of ${realDate(co.sharesDate)} · ${listing.issuer || (co.quoteSource === "Anthropic Investor Relations" ? co.quoteSource : listing.exchange === "NZX" ? "NZXplorer and issuer disclosures" : "Stock Market API")}</p>` : ""}
+      ${listing ? `<p class="muted-small">${isFund ? "Unit" : "Share"} count as of ${realDate(co.sharesDate)}${supplySource ? " · " + escapeHtml(supplySource) : ""}</p>` : ""}
       ${splitHistory(co)}
       ${dividendCard(co, cls, myShares, unitLabel)}
 

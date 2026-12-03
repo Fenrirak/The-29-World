@@ -536,9 +536,9 @@ function t29BaseTemplateQuizzes(terms) {
 
 // Credit cards (the class's card plans) and extra bank accounts.
 const BT_CARD_PLANS = [
-  { name: "Starter Card", limit: 100, rate: 5, monthlyFee: 0, freeDays: 7, minLifestyle: 0, minPct: 10, lateFee: 3, theme: "ocean" },
-  { name: "Everyday Card", limit: 250, rate: 4, monthlyFee: 0, freeDays: 10, minLifestyle: 8, minPct: 8, lateFee: 4, cashbackPct: 1, theme: "emerald" },
-  { name: "Premium Card", limit: 600, rate: 3, monthlyFee: 2, freeDays: 13, minLifestyle: 18, minPct: 5, lateFee: 5, cashbackPct: 2, storeDiscountPct: 5, theme: "gold" }
+  { name: "Starter Card", limit: 100, rate: 5, monthlyFee: 0, freeDays: 7, minLifestyle: 0, minCreditScore: 0, checkAffordability: true, minPct: 10, lateFee: 3, theme: "ocean" },
+  { name: "Everyday Card", limit: 250, rate: 4, monthlyFee: 0, freeDays: 10, minLifestyle: 8, minCreditScore: 700, checkAffordability: true, minPct: 8, lateFee: 4, cashbackPct: 1, theme: "emerald" },
+  { name: "Premium Card", limit: 600, rate: 3, monthlyFee: 2, freeDays: 13, minLifestyle: 18, minCreditScore: 819, checkAffordability: true, minPct: 5, lateFee: 5, cashbackPct: 2, storeDiscountPct: 5, theme: "gold" }
 ];
 const BT_ACCOUNT_PLANS = [
   { name: "Everyday Plus", kind: "everyday", blurb: "A second account for spending, with no fees.", theme: "ocean" },
@@ -766,11 +766,11 @@ function t29ApplyBaseTemplate(cls, terms) {
 
   // ---- Loans ----
   cls.loanTiers = [
-    { min: M(10), max: M(50), termWeeks: W(3), rate: 3 },
-    { min: M(50) + 1, max: M(150), termWeeks: W(6), rate: 2.5 },
-    { min: M(150) + 1, max: M(400), termWeeks: W(10), rate: 2 },
-    { min: M(400) + 1, max: M(1000), termWeeks: W(20), rate: 1.8 }
-  ].map(t => ({ id: uid("loantier"), ...t, active: true }));
+    { min: M(10), max: M(50), termWeeks: W(3), rate: 3, minCreditScore: 0 },
+    { min: cleanAmount(M(50) + 0.01), max: M(150), termWeeks: W(6), rate: 2.5, minCreditScore: 700 },
+    { min: cleanAmount(M(150) + 0.01), max: M(400), termWeeks: W(10), rate: 2, minCreditScore: 760 },
+    { min: cleanAmount(M(400) + 0.01), max: M(1000), termWeeks: W(20), rate: 1.8, minCreditScore: 819 }
+  ].map(t => ({ id: uid("loantier"), ...t, checkAffordability: true, active: true }));
   cls.maxLoanAmount = M(1000);
   cls.maxLoanCount = 2;
 

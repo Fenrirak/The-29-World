@@ -682,6 +682,27 @@ a.credit-stat{text-decoration:none;}
 a.credit-stat:hover .label{text-decoration:underline;}
 a.credit-stat:focus-visible{outline:3px solid var(--ink);outline-offset:3px;}
 #creditScoreCard{scroll-margin-top:var(--topbar-h);}
+.lending-check{display:flex;align-items:center;gap:9px;margin:12px 0}
+.lending-check input[type="checkbox"]{flex:none;width:1.15rem;height:1.15rem;min-height:0;margin:0}
+.loan-layout{align-items:start}
+.loan-layout>.card{min-width:0}
+.lending-options{margin-bottom:14px}
+.lending-options summary,.lending-quote summary{cursor:pointer;font-weight:700}
+.lending-option{display:grid;gap:3px;padding:10px 0;border-bottom:1px solid var(--line);font-size:var(--fs-sm)}
+.lending-option small{color:var(--muted);font-size:inherit}
+.loan-preview{margin:12px 0;font-size:var(--fs-sm)}
+.loan-preview:empty{margin:0}
+.lending-quote{padding:16px;background:var(--surface-1);border:1px solid var(--line);border-radius:var(--r-5)}
+.lending-quote-head{display:flex;flex-wrap:wrap;gap:4px 10px;justify-content:space-between;align-items:baseline}
+.lending-quote-head strong{font-size:var(--fs-md)}
+.lending-quote-head span,.lending-quote dt{color:var(--muted)}
+.lending-quote-totals{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:12px 0}
+.lending-quote-totals div{padding:10px;background:var(--card);border:1px solid var(--line);border-radius:var(--r-4)}
+.lending-quote dd{margin:3px 0 0;font-size:clamp(1.1rem,3vw,1.65rem);font-weight:800;line-height:1.2;overflow-wrap:anywhere}
+.lending-quote-checks{display:grid;gap:8px;padding:12px 0;margin:12px 0;border-block:1px solid var(--line)}
+.lending-quote-checks span,.lending-quote-checks strong{display:block}
+.lending-quote details p{margin:6px 0 0}
+.cc-credit-requirement{margin:8px 0}
 
 label{display:block;font-weight:700;font-size:var(--fs-md);margin:12px 0 6px;color:var(--navy-900);}
 button,input,select,textarea{font-family:inherit;}
@@ -3589,6 +3610,9 @@ html.dark-mode{
 .cc-stmt-due small{font-size:var(--fs-xs);font-weight:800;text-transform:uppercase;letter-spacing:var(--ls-caps);opacity:.85;}
 .cc-stmt-due strong{font-size:var(--fs-xl);color:var(--ink);}
 .cc-stmt-due span{font-size:var(--fs-sm);font-weight:800;}
+@media (max-width:480px){
+  .cc-stmt-due{width:100%;align-items:flex-start;text-align:left;}
+}
 .cc-timeline{height:9px;border-radius:var(--sw-xs);background:var(--cc-track);margin-top:14px;overflow:hidden;}
 .cc-timeline-fill{height:100%;border-radius:var(--sw-xs);background:linear-gradient(90deg,var(--gold),var(--gold-dark));transition:width .4s ease;}
 .cc-stmt.soon .cc-timeline-fill{background:linear-gradient(90deg,var(--gold-dark),var(--coral));}
