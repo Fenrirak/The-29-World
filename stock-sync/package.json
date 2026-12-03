@@ -1,0 +1,9 @@
+{
+  "name": "t29-stock-sync",
+  "version": "1.0.0",
+  "private": true,
+  "engines": { "node": "22" },
+  "dependencies": {
+    "@google-cloud/firestore": "9.4.1"
+  }
+}

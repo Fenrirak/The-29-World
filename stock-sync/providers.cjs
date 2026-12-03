@@ -1,5 +1,6 @@
 const { spawnSync } = require("node:child_process");
 const { setTimeout: delay } = require("node:timers/promises");
+const { listingQuote, validRealQuote } = require("../real-stocks.js");
 
 async function request(url, options = {}) {
   for (let attempt = 0; attempt < 3; attempt++) {
@@ -10,32 +11,61 @@ async function request(url, options = {}) {
       error.status = res.status;
       throw error;
     }
-    const wait = Number(res.headers.get("retry-after")) || 5;
+    const retryAfter = res.headers.get("retry-after");
+    const seconds = retryAfter === null ? NaN : Number(retryAfter);
+    const until = (Date.parse(retryAfter) - Date.now()) / 1000;
+    const wait = Number.isFinite(seconds) ? seconds : Number.isFinite(until) ? until : 5;
+    await res.body?.cancel();
     await delay(Math.min(60, Math.max(2, wait)) * 1000);
   }
 }
 
 function newestBar(bars, dateField, cutoff) {
-  const recent = bars.filter(b => /^\d{4}-\d{2}-\d{2}$/.test(b[dateField]?.slice(0, 10)) &&
-    b[dateField].slice(0, 10) <= cutoff);
+  const recent = bars.filter(b => {
+    const field = b?.[dateField];
+    if (typeof field !== "string") return false;
+    const date = field.slice(0, 10);
+    const timestamp = Date.parse(date);
+    return /^\d{4}-\d{2}-\d{2}$/.test(date) && date <= cutoff && Number.isFinite(timestamp) &&
+      new Date(timestamp).toISOString().slice(0, 10) === date;
+  });
   recent.sort((a, b) => b[dateField].localeCompare(a[dateField]));
   if (!recent.length) throw new Error("No completed trading session");
   return recent[0];
 }
 
-async function nasdaqQuote(s, cutoff) {
-  if (!process.env.STOCKMARKET_API_KEY) throw new Error("Missing free Stock Market API key");
-  const base = "https://stockmarketapi.ai/api/v1/companies/" + s.symbol;
-  const headers = { "X-API-Key": process.env.STOCKMARKET_API_KEY };
-  const [company, series] = await Promise.all(["?exchange=NASDAQ", "/prices?exchange=NASDAQ&range=1W&interval=1d"]
-    .map(async suffix => (await request(base + suffix, { headers })).json()));
-  if (company.ticker !== s.symbol || company.exchange?.toUpperCase() !== "NASDAQ" || series.ticker !== s.symbol ||
-      series.currency !== "USD" || !company.name?.toLowerCase().includes(s.name.toLowerCase())) {
-    throw new Error("Nasdaq listing or currency mismatch");
+async function finMindData(dataset, params = {}) {
+  const query = new URLSearchParams({dataset, ...params});
+  const body = await (await request("https://api.finmindtrade.com/api/v4/data?" + query)).json();
+  if (body.status !== 200 || !Array.isArray(body.data)) {
+    throw new Error("FinMind " + dataset + " unavailable (status " + body.status + ")");
   }
-  const bar = newestBar(series.bars, "t", cutoff);
-  return {symbol: s.symbol, price: bar.close_split_adjusted, date: bar.t.slice(0, 10),
-    totalShares: company.shares_outstanding, sharesDate: (company.profile_updated_at || company.updated_at || "").slice(0, 10)};
+  return body.data;
+}
+
+function finMindListings() {
+  return finMindData("USStockInfo");
+}
+
+async function nasdaqQuote(s, previous, cutoff, listings) {
+  const matches = listings.filter(row => row?.stock_id === s.symbol);
+  const company = matches[0];
+  const name = typeof company?.stock_name === "string" ? company.stock_name.toLowerCase().replaceAll(",", "") : "";
+  if (matches.length !== 1 || company.Country !== "United States" ||
+      !name.startsWith(s.name.toLowerCase() + " ")) {
+    throw new Error("FinMind US listing mismatch");
+  }
+  const starting = listingQuote(s.symbol);
+  const start = new Date(Date.parse(cutoff) - 10 * 86400000).toISOString().slice(0, 10);
+  const rows = await finMindData("USStockPrice", {data_id: s.symbol, start_date: start, end_date: cutoff});
+  if (rows.some(row => row?.stock_id !== s.symbol)) throw new Error("FinMind price ticker mismatch");
+  const bar = newestBar(rows.filter(row => typeof row.date === "string" && row.date >= start &&
+    /^\d{4}-\d{2}-\d{2}$/.test(row.date)), "date", cutoff);
+  // The feed publishes prices only. Keep the most recent verified supply with its own date.
+  const supply = validRealQuote(previous) && previous.symbol === s.symbol && previous.sharesDate >= starting.sharesDate
+    ? previous : starting;
+  return {symbol: s.symbol, price: bar.Close, date: bar.date, totalShares: supply.totalShares,
+    sharesDate: supply.sharesDate, source: "FinMind"};
 }
 
 async function etfQuote(fund, cutoff) {
@@ -60,31 +90,6 @@ async function etfQuote(fund, cutoff) {
   // The class trades whole units. Preserve Vanguard's fractional reported total for the preview.
   return {symbol:fund.symbol, price, date, totalShares:Math.floor(units), reportedUnits:units,
     sharesDate, source:fund.issuer};
-}
-
-// Nasdaq ANT began trading on 19 November. Several feeds still map the bare
-// ticker to Antimony Resources. Keep an issuer-verified starting quote until
-// this feed has both the correct company identity and a completed session.
-const anthropicOpeningQuote = {
-  symbol: "ANT", price: 88.91, date: "2026-11-20",
-  totalShares: 13366642276, sharesDate: "2026-11-20", source: "Anthropic Investor Relations"
-};
-// Price: https://investor.anthropic.com/stock-quote/stock-quote/default.aspx
-// Total common shares after full exercise: SEC final 424B4, and issuer IPO closing confirmation.
-// https://www.sec.gov/Archives/edgar/data/2130357/000162828026074944/anthropicpbc-424b4.htm
-// https://www.anthropic.com/news/ipo-close
-
-async function anthropicIssuerClose(prior, cutoff) {
-  const url = "https://investor.anthropic.com/stock-quote/stock-quote/default.aspx";
-  const html = await (await request(url)).text();
-  const plain = html.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, " ")
-    .replace(/<[^>]+>|&nbsp;|&#160;/g, " ").replace(/\s+/g, " ");
-  const trade = plain.match(/Last trade\s*(\d{1,2})\/(\d{1,2})\/(\d{4})\s+\d{1,2}:\d{2}\s*[AP]M/i);
-  const price = plain.match(/\bPrice\s*\$\s*([\d,]+\.\d+)\s+Volume/i);
-  if (!trade || !price) throw new Error("Issuer closing quote unavailable");
-  const date = trade[3] + "-" + trade[1].padStart(2,"0") + "-" + trade[2].padStart(2,"0");
-  if (date > cutoff) throw new Error("Issuer closing session is incomplete");
-  return {...prior, price:Number(price[1].replaceAll(",","")), date, source:"Anthropic Investor Relations"};
 }
 
 // NZXplorer publishes a keyless read-only MCP endpoint with a structured data envelope.
@@ -154,4 +159,4 @@ async function nzQuote(s, previous, cutoff) {
   return {symbol:s.symbol, price:bar.close, date:bar.date, totalShares:supply.totalShares, sharesDate:supply.sharesDate};
 }
 
-module.exports = { request, nasdaqQuote, nzQuote, etfQuote, newestBar, issuedShares, anthropicOpeningQuote, anthropicIssuerClose };
+module.exports = { request, finMindListings, nasdaqQuote, nzQuote, etfQuote, newestBar, issuedShares };

@@ -1,5 +1,6 @@
 const {REAL_STOCKS, validRealQuote, applyRealQuote} = require("../real-stocks.js");
-const {nasdaqQuote, nzQuote, etfQuote, anthropicOpeningQuote, anthropicIssuerClose} = require("./providers.cjs");
+const {finMindListings, nasdaqQuote, nzQuote, etfQuote} = require("./providers.cjs");
+const {StockJobError, jobFailure, reportFailure} = require("./job-errors.cjs");
 
 const HOUR = 60 * 60 * 1000;
 
@@ -34,24 +35,24 @@ async function refresh(db, now = new Date()) {
   const {day, nz, us} = quoteDays(now);
   const prices = new Map();
   const errors = [];
-  const nasdaqConfigured = !!process.env.STOCKMARKET_API_KEY?.trim();
-  if (!nasdaqConfigured) {
-    console.warn("::warning::Set the STOCKMARKET_API_KEY Actions secret to refresh Apple, Microsoft and Alphabet. Other feeds will still be checked.");
+  const finMindEnabled = process.env.FINMIND_DISPLAY_ALLOWED === "true";
+  let usListings;
+  if (!finMindEnabled) {
+    console.warn("::warning::FinMind is disabled for AAPL, MSFT, GOOGL and ANT. Set FINMIND_DISPLAY_ALLOWED=true after confirming display rights. Keeping saved U.S. company quotes.");
   }
   for (const s of REAL_STOCKS) {
     let prior;
     try {
       const ref = db.collection("marketQuotes").doc(s.symbol);
-      prior = (await ref.get()).data();
-      if (!prior && s.symbol === "ANT" && day >= anthropicOpeningQuote.date) {
-        prior = anthropicOpeningQuote;
-        await ref.set(prior);
-      }
+      let existing;
+      try { existing = (await ref.get()).data(); }
+      catch (error) { throw new StockJobError(jobFailure("Quote read failed", error)); }
+      if (validRealQuote(existing) && existing.symbol === s.symbol) prior = existing;
       let q;
       const local = s.exchange === "NZX";
       const cutoff = local ? nz : us;
-      if (!nasdaqConfigured && s.exchange === "Nasdaq" && s.symbol !== "ANT") {
-        if (validRealQuote(prior) && prior.symbol === s.symbol) prices.set(s.symbol, prior);
+      if (!finMindEnabled && s.exchange === "Nasdaq") {
+        if (prior) prices.set(s.symbol, prior);
         continue;
       }
       if (s.kind === "etf") {
@@ -59,47 +60,49 @@ async function refresh(db, now = new Date()) {
       } else if (local) {
         q = await nzQuote(s, prior, cutoff);
       } else {
-        if (nasdaqConfigured) {
-          try { q = await nasdaqQuote(s, cutoff); }
-          catch (e) {
-            if (s.symbol !== "ANT" || !prior) throw e;
-          }
-        }
-        if (!q) {
-          try { q = await anthropicIssuerClose(prior, cutoff); }
-          catch (e) {
-            if (![401, 403].includes(e.status) || !validRealQuote(prior) || prior.symbol !== s.symbol) throw e;
-            console.warn("::warning::ANT: " + e.message + ". Keeping the verified close dated " + prior.date + ".");
-            q = prior;
-          }
-        }
+        usListings ||= finMindListings();
+        q = await nasdaqQuote(s, prior, cutoff, await usListings);
       }
       if (!validRealQuote(q) || q.sharesDate > day || (prior && (q.date < prior.date || q.sharesDate < prior.sharesDate))) {
         throw new Error("Incomplete or older market data");
       }
-      if (!prior || Object.keys(q).some(k => q[k] !== prior[k])) await ref.set(q);
+      if (!prior || Object.keys(q).some(k => q[k] !== prior[k])) {
+        try { await ref.set(q); }
+        catch (error) { throw new StockJobError(jobFailure("Quote write failed", error)); }
+      }
       prices.set(s.symbol, q);
     } catch (e) {
-      if (validRealQuote(prior) && prior.symbol === s.symbol) prices.set(s.symbol, prior);
+      if (prior) prices.set(s.symbol, prior);
       errors.push(s.symbol + ": " + e.message);
     }
   }
   const classes = db.collection("classes").where("realStocksEnabled", "==", true).select();
   for await (const snapshot of classes.stream()) {
     try {
-      await db.runTransaction(async t => {
+      const rejected = await db.runTransaction(async t => {
         const cls = (await t.get(snapshot.ref)).data();
-        if (!cls?.realStocksEnabled || cls.archived) return;
+        if (!cls?.realStocksEnabled || cls.archived || cls.cvDeletionPending) return [];
         let changed = false;
+        const invalidListings = [];
         for (const co of cls.companies || []) {
           const q = prices.get(co.realSymbol);
-          if (q && applyRealQuote(co, q, day)) changed = true;
+          if (!q) continue;
+          try {
+            if (applyRealQuote(co, q, day)) changed = true;
+          } catch (error) {
+            if (error.message !== "Reported supply is below classroom holdings") throw error;
+            invalidListings.push(co.realSymbol);
+          }
         }
         if (changed) t.update(snapshot.ref, {companies: cls.companies});
+        return invalidListings;
       });
-    } catch (e) { errors.push("Class " + snapshot.id + ": " + e.message); }
+      for (const symbol of rejected) errors.push(symbol + ": reported supply is below classroom holdings");
+    } catch (error) {
+      errors.push(jobFailure("Class quote update failed", error));
+    }
   }
-  if (errors.length) throw new Error(errors.join("\n"));
+  if (errors.length) throw new StockJobError(errors.join("\n"));
 }
 
 function isQuoteRefreshRequested(state, now) {
@@ -132,9 +135,6 @@ if (require.main === module) {
   const run = process.argv.includes("--check-request")
     ? quoteRefreshRequested(db).then(due => console.log("due=" + due))
     : publishQuotes(db);
-  run.catch(e => {
-    console.error(e.message);
-    process.exitCode = 1;
-  });
+  run.catch(error => reportFailure(error, "Quote refresh failed"));
 }
 module.exports = {marketDay, refresh, nextQuoteCheck, isQuoteRefreshRequested, quoteRefreshRequested, publishQuotes};
