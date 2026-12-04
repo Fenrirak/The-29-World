@@ -1,0 +1,82 @@
+name: Refresh real-world stocks
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/real-stocks.yml'
+      - 'stock-sync/**'
+      - 'real-stocks.js'
+      - 'dividends.js'
+      - 'data-money.js'
+  schedule:
+    - cron: '13 0 * * *'
+      timezone: Pacific/Auckland
+    # Check for unfinished overnight work and site-wide quote requests.
+    - cron: '43 0 * * *'
+      timezone: Pacific/Auckland
+    - cron: '13,43 1-23 * * *'
+      timezone: Pacific/Auckland
+  workflow_dispatch:
+permissions:
+  contents: read
+  id-token: write
+concurrency:
+  group: real-world-stock-refresh
+  cancel-in-progress: false
+jobs:
+  refresh:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      FINMIND_DISPLAY_ALLOWED: ${{ vars.FINMIND_DISPLAY_ALLOWED }}
+      T29_STOCK_FORCE: ${{ github.event_name != 'schedule' }}
+    steps:
+      - name: Check Firestore identity configuration
+        env:
+          STOCK_SYNC_IDENTITY_PROVIDER: ${{ vars.STOCK_SYNC_IDENTITY_PROVIDER }}
+          STOCK_SYNC_SERVICE_ACCOUNT: ${{ vars.STOCK_SYNC_SERVICE_ACCOUNT }}
+        run: |
+          missing=0
+          for name in STOCK_SYNC_IDENTITY_PROVIDER STOCK_SYNC_SERVICE_ACCOUNT; do
+            if [[ -z "${!name}" ]]; then
+              echo "::error::Set the $name repository variable in Settings > Secrets and variables > Actions."
+              missing=1
+            fi
+          done
+          exit "$missing"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+      - run: npm ci --prefix stock-sync --ignore-scripts --no-audit --no-fund
+      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          workload_identity_provider: ${{ vars.STOCK_SYNC_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.STOCK_SYNC_SERVICE_ACCOUNT }}
+      - name: Check for due stock and dividend jobs
+        id: plan
+        env:
+          GOOGLE_CLOUD_PROJECT: world-e0c82
+        run: node stock-sync/schedule.cjs --plan >> "$GITHUB_OUTPUT"
+      - name: Import published cash dividends
+        if: steps.plan.outputs.issuers == 'true'
+        env:
+          GOOGLE_CLOUD_PROJECT: world-e0c82
+        run: node stock-sync/schedule.cjs issuers
+      - name: Record dividend eligibility and settle payments
+        if: ${{ !cancelled() && steps.plan.outputs.dividends == 'true' }}
+        env:
+          GOOGLE_CLOUD_PROJECT: world-e0c82
+        run: node stock-sync/schedule.cjs dividends
+      - name: Prepare the PDF reader
+        id: pdf
+        if: ${{ !cancelled() && steps.plan.outputs.quotes == 'true' }}
+        run: command -v pdftotext > /dev/null || (sudo apt-get update -qq && sudo apt-get install -y poppler-utils)
+      - name: Publish quotes and update enabled classes
+        if: ${{ !cancelled() && steps.pdf.outcome == 'success' && steps.plan.outputs.quotes == 'true' }}
+        env:
+          GOOGLE_CLOUD_PROJECT: world-e0c82
+        run: node stock-sync/schedule.cjs quotes
