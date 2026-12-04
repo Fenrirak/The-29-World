@@ -181,18 +181,18 @@ function paintGateSummary() {
   const quizzes = CLS.quizzes || [];
   const locking = quizzes.filter(q => q.active && quizModuleKey(q));
   const paused = quizzes.filter(q => !q.active && quizModuleKey(q));
-  const names = locking.map(q => moduleLabel(q.moduleKey)).join(", ");
+  const modules = [...new Set(locking.map(q => moduleLabel(q.moduleKey)))];
   document.getElementById("gateSummary").innerHTML = quizzes.length ? `
-    <span class="quiz-pill${locking.length ? " coral" : ""}">${locking.length} ${locking.length === 1 ? "module" : "modules"} locked by a quiz</span>
+    <span class="quiz-pill${modules.length ? " coral" : ""}">${modules.length} ${modules.length === 1 ? "module" : "modules"} locked by quizzes</span>
     <span class="quiz-pill">${paused.length} paused</span>
-    ${locking.length ? `<span class="muted-small" style="align-self:center;">${esc(names)}</span>` : ""}` : `<span class="muted-small">No quizzes yet.</span>`;
+    ${modules.length ? `<span class="muted-small" style="align-self:center;">${esc(modules.join(", "))}</span>` : ""}` : `<span class="muted-small">No quizzes yet.</span>`;
   document.getElementById("activateAllBtn").classList.toggle("hidden", !quizzes.some(q => !q.active));
   document.getElementById("pauseAllBtn").classList.toggle("hidden", !quizzes.some(q => q.active));
 }
 
 async function activateAllQuizzes(on) {
-  const n = (CLS.quizzes || []).filter(q => q.active !== on && quizModuleKey(q)).length;
-  if (on && n && !await t29Confirm(`Activate every quiz? ${n} ${n === 1 ? "module" : "modules"} will lock for students until they pass the quiz attached to it.`)) return;
+  const n = new Set((CLS.quizzes || []).filter(q => !q.active && quizModuleKey(q)).map(q => q.moduleKey)).size;
+  if (on && n && !await t29Confirm(`Activate every quiz? Students will need to pass the newly active quizzes to open the affected modules.`)) return;
   await setAllQuizzesActive(CURRENT.classCode, on);
   document.getElementById("gateMsg").innerHTML = `<div class="success-msg">${on ? "All quizzes are active, their modules are locked until passed." : "All quizzes are paused, nothing is locked by a quiz."}</div>`;
   await render();
@@ -204,7 +204,7 @@ function paintOverdue() {
     const n = r.students.length, names = r.students.slice(0, 6).map(s => esc(s.name)).join(", ");
     return `<div class="qz-overdue">
       <p><strong>${icon("hourglass", 14)} ${esc(r.quiz.title)}</strong> was due ${esc(quizDeadlineLabel(r.quiz.deadline))}. ${n} ${n === 1 ? "student hasn't" : "students haven't"} passed: ${names}${n > 6 ? ` and ${n - 6} more` : ""}.</p>
-      <button class="btn small coral" type="button" onclick="remindQuiz('${r.quiz.id}')">Remind ${n === 1 ? "them" : "all " + n}</button>
+      <button class="btn small coral" type="button" onclick="remindQuiz('${escapeJsAttr(r.quiz.id)}')">Remind ${n === 1 ? "them" : "all " + n}</button>
     </div>`;
   }).join("");
 }
@@ -264,21 +264,31 @@ function paintReco() {
 async function qzAddReco(key) {
   const r = qzRecoRemaining().find(x => x.recoKey === key);
   if (!r) return;
-  await addQuizzes(CURRENT.classCode, [Object.assign({}, r, { active: true })]);
-  await render();
-  document.getElementById("gateMsg").innerHTML = `<div class="success-msg">Added <strong>${esc(r.title)}</strong>: ${esc(moduleLabel(r.moduleKey))} is now locked until students pass it. Edit it any time below.</div>`;
+  await qzSaveRecommendations([r]);
 }
 async function qzAddAllReco() {
   const left = qzRecoRemaining();
   if (!left.length) return;
   if (!await t29Confirm(`Add ${left.length} quizzes? Each one locks its module until students pass it. (You can pause any of them afterwards.)`)) return;
-  await addQuizzes(CURRENT.classCode, left.map(r => Object.assign({}, r, { active: true })));
-  await render();
-  document.getElementById("gateMsg").innerHTML = `<div class="success-msg">Added ${left.length} quizzes. Edit, pause or remove any of them below.</div>`;
+  await qzSaveRecommendations(left);
+}
+
+async function qzSaveRecommendations(quizzes) {
+  const msg = document.getElementById("gateMsg");
+  try {
+    const res = await addQuizzes(CURRENT.classCode, quizzes);
+    if (!res.ok) { msg.innerHTML = `<div class="error-msg">${esc(res.error)}</div>`; return; }
+    msg.innerHTML = `<div class="success-msg">${res.count ? `Added ${res.count} ${res.count === 1 ? "quiz" : "quizzes"}.` : "These quizzes have already been added."}</div>`;
+  } catch {
+    msg.innerHTML = '<div class="error-msg">Couldn’t add the quizzes. Try again.</div>';
+    return;
+  }
+  await render().catch(() => { msg.append(" Reload the page to refresh the list."); });
 }
 
 /* ---------------- Question builder ---------------- */
 function addQuestionRow(prefill) {
+  if (BUILDER_ROWS.length >= QUIZ_MAX_QUESTIONS) return;
   BUILDER_ROWS.push(prefill || { id: null, text: "", options: ["", "", "", ""], answer: 0, explain: "" });
   paintBuilder();
 }
@@ -340,12 +350,12 @@ function paintBuilder() {
         <span class="qb-num">Question ${i + 1}</span>
         <button class="btn small coral" type="button" onclick="removeQuestionRowSynced(${i})">${icon("trash", 13)} Remove</button>
       </div>
-      <input id="qb-text-${i}" value="${esc(row.text)}" placeholder="e.g. You put $100 in at 10% a year. What's it worth after 2 years?">
+      <input id="qb-text-${i}" aria-label="Question ${i + 1}" value="${esc(row.text)}" placeholder="e.g. You put $100 in at 10% a year. What's it worth after 2 years?">
       <p class="qb-hint">Tick the correct answer on the left.</p>
       ${row.options.map((opt, j) => `
         <div class="qb-opt-row">
           <input type="radio" name="qb-ans-${i}" value="${j}" ${row.answer === j ? "checked" : ""} aria-label="Mark option ${j + 1} correct">
-          <input type="text" id="qb-opt-${i}-${j}" value="${esc(opt)}" placeholder="Answer option ${j + 1}">
+          <input type="text" id="qb-opt-${i}-${j}" aria-label="Question ${i + 1}, answer option ${j + 1}" value="${esc(opt)}" placeholder="Answer option ${j + 1}">
           <button class="btn small secondary qb-del" type="button" onclick="removeOptionFrom(${i}, ${j})" aria-label="Remove option" ${row.options.length <= 2 ? "disabled" : ""}>×</button>
         </div>`).join("")}
       <button class="btn small secondary" type="button" onclick="addOptionTo(${i})" ${row.options.length >= 6 ? "disabled" : ""}>Add another option</button>
@@ -353,10 +363,8 @@ function paintBuilder() {
       <input id="qb-explain-${i}" value="${esc(row.explain)}" placeholder="e.g. $110 after year one, then 10% of $110. Interest earns interest.">
     </div>
   `).join("");
-  // The "Add question" button in the markup calls the un-synced version, so
-  // point it at the syncing one now that the builder exists.
   const addBtn = document.getElementById("addQBtn");
-  if (addBtn) addBtn.setAttribute("onclick", "addQuestionRowSynced()");
+  addBtn.disabled = BUILDER_ROWS.length >= QUIZ_MAX_QUESTIONS;
 }
 
 function collectQuizFromForm() {
@@ -374,22 +382,32 @@ function collectQuizFromForm() {
 }
 
 async function saveQuiz() {
+  const button = document.getElementById("saveQuizBtn");
+  if (button.disabled) return;
   const quiz = collectQuizFromForm();
   const msg = document.getElementById("builderMsg");
   if (!quiz.title) { msg.innerHTML = `<div class="error-msg">Give the quiz a title first.</div>`; return; }
-  // Every question that will be saved needs its correct answer ticked, on
-  // an option that isn't blank.
-  const unticked = quiz.questions.findIndex(q => String(q.text || "").trim()
-    && q.options.filter(o => String(o || "").trim()).length >= 2
-    && !String(q.options[q.answer] || "").trim());
-  if (unticked !== -1) { msg.innerHTML = `<div class="error-msg">Question ${unticked + 1}: tick the correct answer.</div>`; return; }
-  const res = EDITING_QUIZ_ID
-    ? await updateQuiz(CURRENT.classCode, EDITING_QUIZ_ID, quiz)
-    : await addQuiz(CURRENT.classCode, quiz);
-  if (!res.ok) { msg.innerHTML = `<div class="error-msg">${esc(res.error)}</div>`; return; }
-  msg.innerHTML = `<div class="success-msg">${EDITING_QUIZ_ID ? "Quiz updated." : "Quiz added."}</div>`;
-  cancelEdit();
-  await render();
+  const incomplete = quiz.questions.findIndex(q => {
+    const options = q.options.map(o => o.trim());
+    if (!q.text.trim() && !q.explain.trim() && !options.some(Boolean)) return false;
+    return !q.text.trim() || options.filter(Boolean).length < 2 || !options[q.answer];
+  });
+  if (incomplete !== -1) {
+    msg.innerHTML = `<div class="error-msg">Question ${incomplete + 1} needs question text, at least two options and a marked correct answer.</div>`;
+    return;
+  }
+  const editing = EDITING_QUIZ_ID;
+  button.disabled = true;
+  try {
+    const res = editing ? await updateQuiz(CURRENT.classCode, editing, quiz) : await addQuiz(CURRENT.classCode, quiz);
+    if (!res.ok) { msg.innerHTML = `<div class="error-msg">${esc(res.error)}</div>`; return; }
+    msg.innerHTML = `<div class="success-msg">${editing ? "Quiz updated." : "Quiz added."}</div>`;
+    if (EDITING_QUIZ_ID === editing) cancelEdit();
+  } catch {
+    msg.innerHTML = '<div class="error-msg">Couldn’t save the quiz. Try again.</div>';
+    return;
+  } finally { button.disabled = false; }
+  await render().catch(() => { msg.append(" Reload the page to refresh the list."); });
 }
 
 function openBuilder() {

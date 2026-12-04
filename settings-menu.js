@@ -215,6 +215,7 @@ function smBuildPopover() {
 
   // These rows have button semantics but are not native buttons.
   pop.addEventListener("keydown", e => {
+    if (e.key === "Escape") { e.stopPropagation(); smClosePopover(true); return; }
     if (!e.target.matches('.settings-popover-row[role="button"]')) return;
     if (e.key !== "Enter" && e.key !== " ") return;
     e.preventDefault();
@@ -237,7 +238,7 @@ function smBuildPopover() {
   const tourRow = pop.querySelector("#t29TourRow");
   if (tourRow) {
     tourRow.addEventListener("click", () => {
-      smClosePopover();
+      smClosePopover(true);
       t29StartTour();
     });
   }
@@ -284,7 +285,6 @@ function smPositionPopover(pop, btn) {
   // Button not on screen (e.g. tucked in a closed menu): anchor to the top-right corner instead.
   if (!rect.width && !rect.height) rect = { right: window.innerWidth - 10, bottom: 56, top: 56, left: window.innerWidth - 10 };
   const margin = 10;
-  pop.style.visibility = "hidden";
   pop.classList.remove("hidden");
   const popRect = pop.getBoundingClientRect();
 
@@ -297,14 +297,16 @@ function smPositionPopover(pop, btn) {
 
   pop.style.left = `${left}px`;
   pop.style.top = `${top}px`;
-  pop.style.visibility = "";
 }
 
-function smClosePopover() {
+function smClosePopover(restoreFocus = false) {
   const pop = document.getElementById("t29SettingsPopover");
   const btn = document.getElementById("settingsBtn");
   if (pop) pop.classList.add("hidden");
-  if (btn) btn.setAttribute("aria-expanded", "false");
+  if (btn) {
+    btn.setAttribute("aria-expanded", "false");
+    if (restoreFocus && !btn.closest("[inert]") && btn.getClientRects().length) btn.focus({ preventScroll: true });
+  }
   smClearSpotlight();
 }
 
@@ -341,6 +343,7 @@ function t29OpenSettings(opts) {
 window.t29OpenSettings = t29OpenSettings;
 
 function smOpenPopover(btn) {
+  if (typeof notifClose === "function") notifClose();
   const pop = smBuildPopover();
   // The switches can be stale if something else changed the setting since
   // this popover was built (e.g. the D shortcut for dark mode).
@@ -352,18 +355,22 @@ function smOpenPopover(btn) {
   if (typeof notifDeviceRepaintAll === "function") notifDeviceRepaintAll();
   smPositionPopover(pop, btn);
   btn.setAttribute("aria-expanded", "true");
+  dm?.focus({ preventScroll: true });
 }
 
 function smInit() {
   const btn = document.getElementById("settingsBtn");
   if (!btn) return;
+  btn.setAttribute("aria-haspopup", "dialog");
+  btn.setAttribute("aria-controls", "t29SettingsPopover");
+  btn.setAttribute("aria-expanded", "false");
 
   btn.addEventListener("click", e => {
     e.stopPropagation();
     const pop = document.getElementById("t29SettingsPopover");
     const isOpen = pop && !pop.classList.contains("hidden");
     if (isOpen) {
-      smClosePopover();
+      smClosePopover(true);
     } else {
       smOpenPopover(btn);
     }

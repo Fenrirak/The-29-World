@@ -2,6 +2,7 @@
 .status-topbar{background:var(--card);border-bottom:1px solid var(--line);}
 .status-topbar .about-brand{color:var(--ink);}
 .status-main [hidden]{display:none;}
+.status-main:not([data-ready]) .status-meta{display:none;}
 .status-main .card h2{margin:0 0 10px;}
 
 /* Status colours: the same tints as the .badge colours. The tint tokens flip in dark mode by themselves; only the line and idle colours are swapped below. */
@@ -33,7 +34,7 @@ html.dark-mode .status-main{
 @keyframes status-spin{to{transform:rotate(360deg);}}
 .status-main .about-card .status-headline{margin:0;font-size:var(--fs-xl);font-weight:800;line-height:var(--lh-snug);color:var(--st-fg);}
 .status-main .about-card .status-sub{margin:3px 0 0;font-size:var(--fs-lg);line-height:var(--lh-body);color:var(--ink);}
-.status-main .about-card .status-noscript{margin:18px 0 0;color:var(--ink);}
+.status-main .about-card .status-unavailable{margin:18px 0 0;color:var(--ink);}
 
 /* Check again + notes */
 .status-actions{display:flex;flex-wrap:wrap;align-items:center;gap:10px 16px;margin-top:16px;}

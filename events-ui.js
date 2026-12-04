@@ -158,33 +158,37 @@ function showChoiceEventPopup(entry, username, classCode) {
   // choosing based on the label/description, not min-maxing the payout.
   // The actual amount + outcome only appears after they've committed.
   const optionsHtml = (entry.options || []).map(o => `
-    <button class="btn secondary" style="width:100%;justify-content:flex-start;" data-opt="${o.id}">
+    <button class="btn secondary" type="button" style="width:100%;justify-content:flex-start;" data-opt="${escapeHtml(o.id)}">
       <span>${escapeHtml(o.label)}</span>
     </button>
   `).join("");
 
   overlay.innerHTML = `
-    <div class="anw-modal-card">
-      <h2 style="display:flex;align-items:center;gap:9px;">${icon("sparkle", 24)} ${escapeHtml(entry.name)}</h2>
+    <div class="anw-modal-card" role="dialog" aria-modal="true" aria-labelledby="choiceEventTitle">
+      <h2 id="choiceEventTitle" tabindex="-1" style="display:flex;align-items:center;gap:9px;">${icon("sparkle", 24)} ${escapeHtml(entry.name)}</h2>
       <p>${escapeHtml(entry.description) || ""}</p>
       <p class="muted-small">You need to choose how to handle this before you can continue.</p>
       <div style="display:flex;flex-direction:column;gap:10px;margin-top:10px;">
         ${optionsHtml}
       </div>
-      <div id="choiceEventMsg"></div>
+      <div id="choiceEventMsg" role="status"></div>
     </div>
   `;
   document.body.appendChild(overlay);
+  overlay.querySelector('#choiceEventTitle').focus();
 
   overlay.querySelectorAll("[data-opt]").forEach(btn => {
     btn.addEventListener("click", async () => {
       overlay.querySelectorAll("button").forEach(b => b.disabled = true);
       const res = await resolveChoiceEvent(username, classCode, entry.id, btn.getAttribute("data-opt"));
-      if (res.ok) {
+      if (res.finished) {
+        overlay.remove();
+        if (typeof render === "function") await render();
+      } else if (res.ok) {
         showChoiceOutcome(overlay, entry, res.amount, res.outcome, username, classCode);
         if (typeof render === "function") render();
       } else {
-        document.getElementById("choiceEventMsg").innerHTML = `<div class="error-msg">${res.error}</div>`;
+        overlay.querySelector("#choiceEventMsg").innerHTML = `<div class="error-msg">${escapeHtml(res.error)}</div>`;
         overlay.querySelectorAll("button").forEach(b => b.disabled = false);
       }
     });
@@ -202,13 +206,15 @@ function showChoiceOutcome(overlay, entry, amount, outcome, username, classCode)
   // nothing to claim, even though the event itself is tagged bad.
   const claimable = entry.severity === "bad" && amount < 0;
   card.innerHTML = `
-    <h2 style="display:flex;align-items:center;gap:9px;">${icon("sparkle", 24)} ${escapeHtml(entry.name)}</h2>
+    <h2 id="choiceEventTitle" style="display:flex;align-items:center;gap:9px;">${icon("sparkle", 24)} ${escapeHtml(entry.name)}</h2>
     ${outcome ? `<p>${escapeHtml(outcome)}</p>` : ""}
     <p class="${amount < 0 ? 'ticker-down' : 'ticker-up'}" style="font-weight:900;font-size:1.2em;">${amount >= 0 ? "+" : "-"}${fmtMoney(Math.abs(amount))}</p>
     ${claimable ? `<button class="btn small secondary" data-claim-btn onclick="claimFromPopup('${entry.id}', '${escapeJsAttr(username)}', '${classCode}', this)">${icon("shield", 13)} Claim insurance</button>` : ""}
     <button class="btn gold" style="width:100%;justify-content:center;margin-top:16px;" id="anwChoiceOutcomeCloseBtn">Nice, got it</button>
   `;
-  document.getElementById("anwChoiceOutcomeCloseBtn").addEventListener("click", () => overlay.remove());
+  const close = overlay.querySelector("#anwChoiceOutcomeCloseBtn");
+  close.addEventListener("click", () => overlay.remove());
+  close.focus();
 }
 
 function showEventPopup(events, username, classCode) {
@@ -900,6 +906,46 @@ function bigEventLockUi(cls, username, kind) {
   };
 }
 
+function openPurchaseChoice(overlay, resolve) {
+  if (document.querySelector("[data-purchase-choice]")) {
+    resolve(null);
+    return () => {};
+  }
+  overlay.dataset.purchaseChoice = "";
+  const panel = overlay.firstElementChild;
+  const title = panel.querySelector("h2");
+  const opener = document.activeElement;
+  panel.setAttribute("role", "dialog");
+  panel.setAttribute("aria-modal", "true");
+  panel.setAttribute("aria-label", title.textContent.trim());
+  title.tabIndex = -1;
+  function done(value) {
+    overlay.remove();
+    if (opener?.isConnected && opener.getClientRects().length) opener.focus({ preventScroll: true });
+    resolve(value);
+  }
+  overlay.addEventListener("click", event => { if (event.target === overlay) done(null); });
+  panel.addEventListener("keydown", event => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      done(null);
+    } else if (event.key === "Tab") {
+      const controls = [...panel.querySelectorAll("button:enabled, input:enabled")];
+      if (event.shiftKey && !controls.slice(1).includes(document.activeElement)) {
+        event.preventDefault();
+        controls.at(-1)?.focus();
+      } else if (!event.shiftKey && document.activeElement === controls.at(-1)) {
+        event.preventDefault();
+        controls[0]?.focus();
+      }
+    }
+  });
+  document.body.appendChild(overlay);
+  title.focus({ preventScroll: true });
+  return done;
+}
+
 /* ===================== Weekly life voucher picker =====================
    Life items give a student one voucher per category (store / transport /
    property / insurance) every week. Called before the pay step of a purchase.
@@ -918,18 +964,16 @@ async function lifeAskVoucher(me, category, price, what) {
         <p><strong>${escapeHtml(what || "This purchase")}</strong> &middot; ${fmtMoney(price)}</p>
         <p class="muted-small">Each voucher works once and runs out at the end of this week.</p>
         <div style="display:flex;flex-direction:column;gap:10px;margin-top:12px;">
-          ${vs.map(v => `<button class="btn gold" data-vid="${escapeHtml(v.id)}">${v.pct}% off &middot; ${escapeHtml(v.itemName)} <small>(saves ${fmtMoney(Math.round(price * v.pct) / 100)})</small></button>`).join("")}
+          ${vs.map(v => `<button class="btn gold" data-vid="${escapeHtml(v.id)}">${v.pct}% off &middot; ${escapeHtml(v.itemName)} <small>(saves ${fmtMoney(price - applyLifeDiscount(me, category, price, v.id))})</small></button>`).join("")}
           <button class="btn secondary" data-vid="">No voucher, pay full price</button>
           <button class="btn" data-vid="__cancel">Cancel</button>
         </div>
       </div>`;
-    document.body.appendChild(overlay);
-    const done = v => { overlay.remove(); resolve(v); };
+    const done = openPurchaseChoice(overlay, resolve);
     overlay.querySelectorAll("[data-vid]").forEach(b => b.addEventListener("click", () => {
       const v = b.getAttribute("data-vid");
       done(v === "__cancel" ? null : v);
     }));
-    overlay.addEventListener("click", e => { if (e.target === overlay) done(null); });
   });
 }
 
@@ -965,15 +1009,14 @@ async function cardAskPay(total, what) {
           <button class="btn gold" data-mode="card" ${canCard ? "" : "disabled"}>Put it on my credit card <small>(${canCard ? `${fmtMoney(avail)} available` : `only ${fmtMoney(avail)} available`})</small></button>
           ${canSplit ? `<div style="border:1px solid var(--line);border-radius:var(--r-4);padding:10px;display:flex;flex-direction:column;gap:8px;">
             <label for="cardSplitAmt" style="font-weight:700;">Part card, part cash</label>
-            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">Card covers $<input id="cardSplitAmt" type="number" min="0.01" max="${maxCard}" step="0.01" value="${startCard}" style="width:110px;">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">Card covers $<input id="cardSplitAmt" type="number" required min="0.01" max="${maxCard}" step="0.01" value="${startCard}" style="width:110px;">
               <span class="muted-small" id="cardSplitCash"></span></div>
             <button class="btn secondary" data-mode="split">Split the payment</button></div>` : ""}
           <button class="btn" data-mode="cancel">Cancel</button>
         </div>
-        <div id="cardAskMsg"></div>
+        <div id="cardAskMsg" role="status"></div>
       </div>`;
-    document.body.appendChild(overlay);
-    const done = (v) => { overlay.remove(); resolve(v); };
+    const done = openPurchaseChoice(overlay, resolve);
     const amtEl = overlay.querySelector("#cardSplitAmt");
     const upd = () => { if (!amtEl) return; const c = Math.min(maxCard, Math.max(0, Number(amtEl.value) || 0)); overlay.querySelector("#cardSplitCash").textContent = `Cash covers ${fmtMoney(Math.max(0, Math.round((total - c) * 100) / 100))}`; };
     if (amtEl) { amtEl.addEventListener("input", upd); upd(); }
@@ -982,11 +1025,14 @@ async function cardAskPay(total, what) {
       if (m === "cancel") return done(null);
       if (m === "cash") return done({});
       if (m === "card") return done({ useCard: true });
-      const c = Math.round((Number(amtEl.value) || 0) * 100) / 100;
-      if (!(c > 0) || c > maxCard + 0.004) { overlay.querySelector("#cardAskMsg").innerHTML = `<div class="error-msg">Enter an amount between $0.01 and ${fmtMoney(maxCard)}.</div>`; return; }
-      done({ useCard: true, split: true, cardMax: c });
+      const c = amtEl.valueAsNumber;
+      if (!amtEl.validity.valid || !Number.isFinite(c)) {
+        overlay.querySelector("#cardAskMsg").textContent = `Enter an amount between $0.01 and ${fmtMoney(maxCard)}, with up to two decimal places.`;
+        amtEl.focus();
+        return;
+      }
+      done({ useCard: true, split: true, cardMax: c, expectedCard: c });
     }));
-    overlay.addEventListener("click", (e) => { if (e.target === overlay) done(null); });
   });
 }
 

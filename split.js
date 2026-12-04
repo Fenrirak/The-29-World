@@ -142,9 +142,7 @@
     const turn = p.from === 1 ? "turns" : "turn";
     const target = `${p.to} ${plural(p.to, "share", "shares")}`;
     const was = priceText(p.priceBefore), now = priceText(p.priceAfter);
-    return p.forward
-      ? `${every} ${turn} into ${target}. Same company, more slices: each share is worth ${now} instead of ${was}, so nobody gets richer or poorer.`
-      : `${every} ${turn} into ${target}. Fewer, bigger slices: each share is worth ${now} instead of ${was}, so nobody gets richer or poorer.${p.cashTotal > 0 ? " Any part-share left over is paid out in cash." : ""}`;
+    return `${every} ${turn} into ${target}. Each share is worth ${now} instead of ${was}.${p.cashTotal > 0 ? " Any part-share left over is paid out in cash." : ""}`;
   }
 
   function stageHtml(p) {
@@ -162,7 +160,7 @@
       ${tile("Share price", priceText(p.priceBefore), priceText(p.priceAfter))}
       ${tile("Shares in the company", num(p.totalBefore), num(p.totalAfter))}
       ${tile("Still for sale", num(p.availBefore), num(p.availAfter))}
-      ${same ? `<div class="t29s-stat ok"><small>Students' shares are worth</small><div class="v"><span>${money(p.valueAfter)}</span><span>&check; unchanged</span></div></div>` : tile("Students' shares are worth", money(p.valueBefore), money(p.valueAfter))}
+      ${same ? `<div class="t29s-stat ok"><small>${p.cashTotal > 0 ? "Shares and cash payout" : "Students' share value"}</small><div class="v"><span>${money(p.valueAfter)}</span><span>&check; about the same</span></div></div>` : tile("Students' total value", money(p.valueBefore), money(p.valueAfter))}
     </div>`;
   }
 
@@ -177,7 +175,7 @@
 
   function chipHtml(co, to, from) {
     const p = t29PlanShareSplit(co, to, from);
-    return `<button type="button" class="t29s-chip" data-act="pick" data-to="${to}" data-from="${from}" aria-pressed="false"${p.ok ? "" : " disabled"}><b>${label(to, from)}</b><span>${p.ok ? priceText(p.priceAfter) + " each" : "price too low"}</span></button>`;
+    return `<button type="button" class="t29s-chip" data-act="pick" data-to="${to}" data-from="${from}" aria-pressed="false"${p.ok ? "" : " disabled"}><b>${label(to, from)}</b><span>${p.ok ? priceText(p.priceAfter) + " each" : "Unavailable"}</span></button>`;
   }
 
   function currentRatio(st) {
@@ -226,7 +224,7 @@
       impact.innerHTML = "";
       go.textContent = "Pick a split";
     }
-    go.disabled = !p.ok || st.busy;
+    go.disabled = !p.ok || st.busy || st.needsReload;
     paintChips(st);
   }
 
@@ -234,7 +232,7 @@
     try {
       const cls = await getClass(CLASS_CODE);
       const co = cls && (cls.companies || []).find(c => c.id === st.co.id);
-      if (co) { st.co = co; return co; }
+      if (co) { st.co = co; st.dividend = cls.dividendPlans?.[co.id]; return co; }
     } catch (e) { /* keep what we have */ }
     return null;
   }
@@ -259,9 +257,9 @@
       <h3>${esc(st.co.name)} is now ${esc(info.label)}</h3>
       <p>Each share is ${priceText(info.priceAfter)} (it was ${priceText(info.priceBefore)}). The company now has ${num(info.totalAfter)} shares.</p>
       <ul>
-        <li>${holders ? `${holders} ${plural(holders, "student", "students")} holding shares ${plural(holders, "was", "were")} updated and told.` : "Nobody held shares yet, so nobody's holding changed."}</li>
+        <li>${holders ? `${holders} ${plural(holders, "holding was", "holdings were")} updated.` : "Nobody held shares yet, so nobody's holding changed."}</li>
         ${info.cashTotal > 0 ? `<li>${money(info.cashTotal)} was paid out in cash for part-shares.</li>` : ""}
-        <li>Made a mistake? The opposite split puts everything back.</li>
+        <li>A later split leaves this split's payouts and rounding in your history.</li>
       </ul>
       <div class="t29s-stage" style="margin-top:8px">
         <figure><div class="t29s-pie-wrap">${pieSvg(info.from, false)}</div><figcaption><b>Before</b><span>${priceText(info.priceBefore)} each</span></figcaption></figure>
@@ -276,12 +274,12 @@
   }
 
   async function go(st) {
-    if (st.busy || st.done || st.asking) return;
+    if (st.busy || st.done || st.asking || st.needsReload) return;
     const p = st.plan;
     if (!p || !p.ok) return;
     st.asking = true;
     const ok = await t29Confirm(
-      `${p.forward ? "Split" : "Reverse split"} ${st.co.name} ${p.label}?\n\nEvery student's shares change and the price becomes ${priceText(p.priceAfter)}. It's saved straight away and every student is told.${p.cashTotal > 0 ? `\n\nPart-shares are paid out in cash (${money(p.cashTotal)} in all).` : ""}\n\nYou can undo it later with the opposite split.`,
+      `${p.forward ? "Split" : "Reverse split"} ${st.co.name} ${p.label}?\n\nCurrent holdings change at once and the price becomes ${priceText(p.priceAfter)}.${p.cashTotal > 0 ? `\n\nPart-shares are paid out in cash (${money(p.cashTotal)} in all).` : ""}\n\nPayouts and rounding are permanent.`,
       { confirmText: p.forward ? "Split shares" : "Reverse split", cancelText: "Not yet" });
     st.asking = false;
     if (!ok || st.closed || st.done) return;
@@ -289,23 +287,28 @@
     const goBtn = st.root.querySelector("#t29sGo");
     goBtn.disabled = true;
     goBtn.innerHTML = `<span class="t29-spinner"></span> Splitting&hellip;`;
-    const lastBefore = (lastSplit(st.co) || {}).id || null;
+    const splitId = uid("sp");
     let res;
-    try { res = await splitCompany(CLASS_CODE, st.co.id, p.to, p.from, p.priceBefore); }
+    try { res = await splitCompany(CLASS_CODE, st.co.id, p.to, p.from, { preview: t29ShareSplitPreviewKey(p), splitId }); }
     catch (e) { res = { ok: false, error: "Couldn't reach the server, so the split may not have saved." }; }
-    st.busy = false;
     if (st.closed) return;
-    if (res && res.ok) { await reload(st); showDone(st, Object.assign({ from: p.from, to: p.to }, res)); return; }
-    // The answer can get lost on a bad connection even though the split went through: look before telling the teacher it failed.
-    const fresh = await reload(st);
-    const now = lastSplit(fresh);
-    if (now && now.id !== lastBefore) {
-      showDone(st, { forward: isForward(now), label: label(now.to, now.from), from: now.from, to: now.to, priceBefore: now.priceBefore, priceAfter: now.priceAfter, totalAfter: fresh.totalShares, holders: Object.keys(now.moves || {}).length, cashTotal: 0 });
+    if (res?.ok) {
+      st.busy = false;
+      showDone(st, { ...p, ...res });
       return;
     }
+    // The answer can get lost on a bad connection even though the split went through: look before telling the teacher it failed.
+    const fresh = await reload(st);
+    const committed = Array.isArray(fresh?.splits) && fresh.splits.some(split => split?.id === splitId);
+    st.busy = false;
+    if (committed) {
+      showDone(st, { ...p, holders: p.holders.length });
+      return;
+    }
+    st.needsReload = !fresh;
     paintStatic(st);
     paintPreview(st);
-    st.root.querySelector("#t29sMsg").innerHTML = `<div class="t29s-err" role="alert">${esc((res && res.error) || "Something went wrong. Nothing was changed.")}</div>`;
+    st.root.querySelector("#t29sMsg").innerHTML = `<div class="t29s-err" role="alert">${esc(fresh ? res?.error || "The split could not be verified." : "The split could not be verified. Close and reopen to check the company before trying again.")}</div>`;
   }
 
   async function open(coId) {
@@ -360,7 +363,7 @@
         <div id="t29sMsg" class="t29s-msg" aria-live="polite"></div>
       </div>
       <div class="t29s-foot" id="t29sFoot">
-        <p class="t29s-note">A split changes how many shares there are, never what anyone's shares are worth. Charts are adjusted so they don't show a fake drop. Part-shares from a reverse split are paid out in cash.</p>
+        <p class="t29s-note">The chart adjusts for the split. Any part-shares are paid out in cash.</p>
         <div class="t29s-btns"><button type="button" class="btn secondary" data-act="close">Cancel</button><button type="button" class="btn gold" id="t29sGo" data-act="go" disabled>Pick a split</button></div>
       </div>
     </div>`;
@@ -376,6 +379,7 @@
       if (act === "close") { if (!st.busy) closeStudio(st, st.done); }
       else if (act === "done") closeStudio(st, false);
       else if (act === "pick") {
+        if (st.busy || st.asking) return;
         st.to = Number(el.dataset.to); st.from = Number(el.dataset.from);
         root.querySelector("#t29sFrom").value = st.from; root.querySelector("#t29sTo").value = st.to;
         paintPreview(st);
@@ -383,6 +387,7 @@
     });
     root.addEventListener("input", e => {
       if (e.target.id !== "t29sFrom" && e.target.id !== "t29sTo") return;
+      if (st.busy || st.asking) return;
       st.from = root.querySelector("#t29sFrom").value === "" ? NaN : Number(root.querySelector("#t29sFrom").value);
       st.to = root.querySelector("#t29sTo").value === "" ? NaN : Number(root.querySelector("#t29sTo").value);
       paintPreview(st);

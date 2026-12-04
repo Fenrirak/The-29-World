@@ -41,14 +41,14 @@
   "use strict";
 
   var POLICY = {
-    version: "1.12",
-    agreementVersion: "1.12", // Version of the latest policy or terms change that requires agreement.
-    updated: "2026-12-02",
-    updatedLabel: "2 December 2026",
-    nextReviewBy: "2027-12-02",
+    version: "1.13",
+    agreementVersion: "1.13", // Version of the latest policy or terms change that requires agreement.
+    updated: "2026-12-03",
+    updatedLabel: "3 December 2026",
+    nextReviewBy: "2027-12-03",
     // Plain-language summary shown in the IMPORTANT popup. Replace when agreementVersion changes.
     changes: [
-      "The Privacy Policy and Terms explain the optional FinMind feed for U.S. company closing prices. Requests contain public stock symbols and date ranges, with no student or class records."
+      "Scheduled jobs now leave class identifiers and student details out of new public workflow logs. The Privacy Policy explains what those logs can contain."
     ]
   };
 
@@ -68,7 +68,9 @@
   window.T29_HOSTING = HOSTING;
 
   window.t29RecordPolicyAck = function (username) {
-    try { localStorage.setItem("t29-policy-ack:" + String(username).toLowerCase(), POLICY.agreementVersion); } catch (e) { /* ignore */ }
+    var key = "t29-policy-ack:" + String(username).toLowerCase();
+    try { localStorage.setItem(key, POLICY.agreementVersion); }
+    catch (e) { try { sessionStorage.setItem(key, POLICY.agreementVersion); } catch (ignored) { /* storage blocked */ } }
   };
 
   // Developer reminders (console only; users never see these).

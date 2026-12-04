@@ -6,8 +6,16 @@
   "use strict";
 
   if ("serviceWorker" in navigator && window.isSecureContext) {
-    const register = () => navigator.serviceWorker.register("notif-sw.js?v=3e2c0eae")
-      .catch(() => { /* the app can still use the network */ });
+    let registration = null;
+    let registrationFailed = false;
+    const register = () => {
+      if (registration) return;
+      registrationFailed = false;
+      registration = navigator.serviceWorker.register("notif-sw.js?v=e8f45140")
+        .catch(() => { registrationFailed = true; })
+        .finally(() => { registration = null; });
+    };
+    window.addEventListener("online", () => { if (registrationFailed) register(); });
     const onHomepage = document.body?.id === "home";
     let registrationTimer;
     const afterLoad = () => {

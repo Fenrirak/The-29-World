@@ -2,7 +2,7 @@
    Teacher page only (loaded by teacher.html after data-core.js and teacher.js).
 
    The teacher pastes one student per line (first name, then last name). This
-   file turns each line into a username + a random 6-letter password, shows a
+   file turns each line into a username + a random 10-letter password, shows a
    preview, then hands the list to t29BulkCreateStudents() in data-core.js,
    which makes the real accounts. Afterwards it gives the teacher ways to pass
    the logins on: copy, CSV, printable slips, and a ready-to-send email message.
@@ -39,7 +39,7 @@
   // (lowercase L) are left out because they look identical in most fonts — on
   // a printed slip or a phone screen a student couldn't tell which was meant.
   const PW_LETTERS = "ABCDEFGHJKLMNOPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
-  const PW_LENGTH = 6;
+  const PW_LENGTH = 10;
 
   const S = {
     grant: 20,       // welcome grant used for the accounts made in this window
@@ -53,7 +53,18 @@
 
   const $ = (id) => document.getElementById(id);
   const esc = (s) => escapeHtml(s);
-  let previewTimer = null;
+  let previewTimer = null, resultsVersion = 0;
+
+  function protectLogins(event) {
+    if (!S.busy && (!S.created.length || S.saved)) return;
+    event.preventDefault();
+    event.returnValue = "";
+  }
+
+  function updateUnloadWarning() {
+    if (S.busy || (S.created.length && !S.saved)) window.addEventListener("beforeunload", protectLogins);
+    else window.removeEventListener("beforeunload", protectLogins);
+  }
 
   /* ---------------- Random passwords ---------------- */
 
@@ -213,7 +224,7 @@
     } else if (problems) {
       $("bulkInputMsg").innerHTML = `<div class="error-msg">Fix the highlighted lines (or delete them) to continue.</div>`;
     }
-    btn.disabled = tooMany || problems > 0 || ok === 0 || !grant.ok;
+    btn.disabled = S.busy || tooMany || problems > 0 || ok === 0 || !grant.ok;
     btn.innerHTML = icon("plus", 15) + " Create " + ok + " account" + (ok === 1 ? "" : "s");
   }
 
@@ -239,14 +250,26 @@
     }
     const grant = readGrant();
     if (!grant.ok) { renderPreview(); return; }
+    S.busy = true;
+    S.stop = false;
+    updateUnloadWarning();
+    const create = $("bulkCreateBtn");
+    create.disabled = true;
+    $("bulkCloseBtn").disabled = true;
     if (grant.value !== S.classGrant) {
       // Save it on the class first — each new student's starting balance is
       // read from the class when their account is made.
-      $("bulkCreateBtn").disabled = true;
-      const saved = await setClassWelcomeGrant(CLASS_CODE, grant.value);
+      let saved;
+      try { saved = await setClassWelcomeGrant(CLASS_CODE, grant.value); }
+      catch (err) {
+        console.warn("Bulk add could not update the welcome grant", err);
+        saved = { ok: false, error: "Couldn't save the welcome grant. Check your connection and try again." };
+      }
       if (!saved.ok) {
+        S.busy = false;
+        updateUnloadWarning();
+        setPhase("input");
         $("bulkInputMsg").innerHTML = `<div class="error-msg">${esc(saved.error)}</div>`;
-        $("bulkCreateBtn").disabled = false;
         return;
       }
       S.classGrant = saved.amount;
@@ -255,8 +278,6 @@
     S.grant = S.classGrant;
     const entries = rows.map((r, i) => ({ index: i, name: r.name, username: r.username, password: passwords[i] }));
 
-    S.busy = true;
-    S.stop = false;
     $("bulkStopBtn").disabled = false;
     $("bulkStopBtn").textContent = "Stop after this student";
     setPhase("running");
@@ -283,16 +304,12 @@
 
     made.forEach((r) => S.created.push({ name: r.name, username: r.username, password: r.password }));
     if (made.length) {
+      resultsVersion++;
       S.saved = false;
-      window.onbeforeunload = (e) => {
-        if (!(S.created.length && !S.saved)) return undefined;
-        e.preventDefault();
-        e.returnValue = "";
-        return "";
-      };
       // The roster just changed — refresh the page behind this window.
       if (typeof render === "function") Promise.resolve(render()).catch(() => {});
     }
+    updateUnloadWarning();
 
     // Whatever wasn't created stays in the box, ready to try again.
     const madeIdx = new Set(made.map((r) => r.index));
@@ -387,7 +404,7 @@
 
   function markSaved() {
     S.saved = true;
-    window.onbeforeunload = null;
+    updateUnloadWarning();
   }
 
   async function copyText(text) {
@@ -410,9 +427,10 @@
     }
   }
 
-  async function copyAndTell(text, what) {
+  async function copyAndTell(text, what, includesAllLogins = false) {
+    const version = resultsVersion;
     const ok = await copyText(text);
-    if (ok) { markSaved(); t29Toast(what + " copied"); }
+    if (ok) { if (includesAllLogins && version === resultsVersion) markSaved(); t29Toast(what + " copied"); }
     else t29Toast("Couldn't copy, try the Download button instead.");
   }
 
@@ -446,7 +464,7 @@
 
   function copyList() {
     const text = S.created.map((st) => [st.name, st.username, st.password].join("\t")).join("\n");
-    copyAndTell("Name\tUsername\tPassword\n" + text, "List");
+    copyAndTell("Name\tUsername\tPassword\n" + text, "List", true);
   }
 
   function copyAllMessages() {
@@ -454,7 +472,9 @@
       const m = messageFor(st);
       return "To: " + st.name + "\nSubject: " + m.subject + "\n\n" + m.body;
     }).join("\n\n------------------------------\n\n");
-    copyAndTell(text, "All " + S.created.length + " messages");
+    const template = currentTemplate();
+    const fields = template.subject + "\n" + template.body;
+    copyAndTell(text, "All " + S.created.length + " messages", fields.includes("{username}") && fields.includes("{password}"));
   }
 
   function printSlips() {
@@ -482,7 +502,6 @@
       if (s) s.remove();
     };
     window.addEventListener("afterprint", cleanup, { once: true });
-    markSaved();
     setTimeout(() => window.print(), 50);
     setTimeout(cleanup, 120000); // safety net for browsers that never fire afterprint
   }
@@ -510,7 +529,7 @@
   async function rowAction(e) {
     const c = e.target.closest("[data-copy]");
     if (c) {
-      if (await copyText(c.dataset.copy)) { markSaved(); t29Toast("Copied " + c.dataset.copy); }
+      if (await copyText(c.dataset.copy)) t29Toast(c.classList.contains("bulk-pw") ? "Password copied" : "Username copied");
       return;
     }
     const b = e.target.closest("button[data-act]");
@@ -521,7 +540,6 @@
       const m = messageFor(st);
       copyAndTell("Subject: " + m.subject + "\n\n" + m.body, "Message for " + st.name.split(" ")[0]);
     } else {
-      markSaved();
       window.location.href = mailtoFor(st);
     }
   }
@@ -549,20 +567,21 @@
     if (S.busy) { t29Toast("Still creating accounts, please wait."); return; }
     if (S.created.length && !S.saved) {
       const go = await t29Confirm(
-        "These passwords are only shown here, they can't be looked up again later, and you haven't copied, downloaded or printed them yet.\n\nClose anyway?",
+        "These passwords are only shown here. Before closing, check that you have saved or shared each student's login.\n\nClose anyway?",
         { confirmText: "Close anyway", cancelText: "Go back", danger: true }
       );
       if (!go) return;
     }
     $("bulkAddModal").classList.add("hidden");
     // Forget everything, the passwords don't stay in the page.
+    resultsVersion++;
     S.created = [];
     S.saved = false;
     $("bulkNames").value = "";
     $("bulkResultTable").querySelector("tbody").innerHTML = "";
     $("bulkEmailPreview").textContent = "";
     $("bulkFailures").innerHTML = "";
-    window.onbeforeunload = null;
+    updateUnloadWarning();
   }
 
   function addMore() {

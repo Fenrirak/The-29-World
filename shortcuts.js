@@ -96,13 +96,17 @@
   }
 
   function usable(btn) {
-    return !!btn && !btn.disabled && btn.getAttribute("aria-disabled") !== "true" && shown(btn);
+    return !!btn && !btn.disabled && btn.getAttribute("aria-disabled") !== "true" && !btn.closest("[inert]") && shown(btn);
   }
 
   // Pop-ups that must be answered (or are mid-flow) — letter shortcuts wait.
   function blockingPopupOpen() {
-    if (document.querySelector(".t29-dialog-overlay:not(#t29KeysOverlay), .anw-modal-overlay:not(.hidden)")) return true;
-    return openModals().length > 0;
+    var overlays = document.querySelectorAll('dialog[open], .t29-dialog-overlay, .anw-modal-overlay, [role="dialog"][aria-modal="true"]');
+    return Array.from(overlays).some(function (el) { return !el.closest("#t29KeysOverlay") && shown(el); }) || openModals().length > 0;
+  }
+
+  function utilityPanelOpen() {
+    return shown(byId("notifPanel")) || shown(byId("t29SettingsPopover"));
   }
 
   // The page's own "...Modal" panels (jobs, reports, class picker, etc.).
@@ -118,7 +122,7 @@
   }
 
   function closeControlFor(modal) {
-    var explicit = modal.querySelector('[data-close], .modal-close, button[aria-label="Close"]');
+    var explicit = Array.from(modal.querySelectorAll('[data-close], .modal-close, button[aria-label="Close"]')).find(usable);
     if (explicit) return explicit;
     var btns = modal.querySelectorAll("button");
     for (var i = 0; i < btns.length; i++) {
@@ -150,7 +154,7 @@
   function hiddenByRole(f) {
     var root = document.documentElement, teacher = root.classList.contains("role-teacher");
     if (f === pageFile() || teacher) return false;
-    if (f === "tax.html") return true;
+    if (["tax.html", "quizzes.html", "reports.html", "worksheets.html"].includes(f)) return true;
     if (f === "kiwisaver.html") return !root.classList.contains("ks-on");
     if (f === "gambling.html") return !root.classList.contains("casino-on");
     if (/\.html$/.test(f) && root.classList.contains("mod-off-" + (f === "events.html" ? "bigevents" : f.replace(/\.html$/, "")))) return true;
@@ -309,14 +313,14 @@
   function typoAllowance(len) { return len < 3 ? 0 : len === 3 ? 1.0 : len === 4 ? 1.05 : len <= 6 ? 1.7 : len <= 9 ? 2.1 : 2.6; }
   // Best cost of q against one target word, treating q as possibly still being typed
   // (so it is compared with the start of the target as well as the whole word).
-  function targetCost(q, c) {
+  function targetCost(q, c, allow) {
     var L = q.length, best = Infinity, tried = {}, lens = [c.length];
     if (L >= 3) lens.push(L, L + 1);
     if (L >= 4) lens.push(L + 2);
     if (L >= 5) lens.push(L - 1);
     for (var i = 0; i < lens.length; i++) {
       var len = lens[i];
-      if (len < 2 || len > c.length || tried[len]) continue;
+      if (len < 2 || len > c.length || tried[len] || Math.abs(L - len) * 0.6 > allow) continue;
       tried[len] = 1;
       var cost = typoCost(q, c.slice(0, len));
       // Three letters is too little to guess from: held against the start of a longer
@@ -343,7 +347,7 @@
     var found = [];
     items.forEach(function (it, idx) {
       var best = Infinity;
-      targetsOf(it).forEach(function (t) { var c = targetCost(q, t.s) + t.pen; if (c < best) best = c; });
+      targetsOf(it).forEach(function (t) { var c = targetCost(q, t.s, allow) + t.pen; if (c < best) best = c; });
       if (best <= allow) found.push({ it: it, cost: best, idx: idx });
     });
     if (!found.length) return [];
@@ -455,7 +459,7 @@
     }
   }
   function openFinder() {
-    if (finderEl) return;
+    if (finderEl || helpEl || blockingPopupOpen() || utilityPanelOpen()) return;
     var entries = finderEntries(), items = entries.filter(function (e) { return e.kind === "module"; });
     if (!entries.length) return;
     finderReturnFocus = document.activeElement;
@@ -540,7 +544,8 @@
         if (m && restEl.textContent) { e.preventDefault(); input.value = m.label; update(); }
       }
     });
-    input.addEventListener("blur", function () { setTimeout(function () { closeFinder(true); }, 0); });
+    var owner = finderEl;
+    input.addEventListener("blur", function () { setTimeout(function () { if (finderEl === owner) closeFinder(true); }, 0); });
     update();
     input.focus();
   }
@@ -562,7 +567,7 @@
     return t === "text" && /^(numeric|decimal)$/i.test(el.getAttribute("inputmode") || "");
   }
   function spaceTapOK(el) {
-    if (finderEl || helpEl || blockingPopupOpen()) return false;
+    if (finderEl || helpEl || blockingPopupOpen() || utilityPanelOpen()) return false;
     if (spaceFree(el)) return true;
     if (isTyping(el)) return false;
     if (el && el.tagName && /^(BUTTON|A|INPUT|SELECT|TEXTAREA|SUMMARY|VIDEO|AUDIO)$/.test(el.tagName)) return false;
@@ -575,7 +580,7 @@
     shiftSolo = false;
     if (!keysOn || !solo || finderEl || helpEl) return;
     // Boxes where Space never types (number, date, time...) still allow the tap, like Space Space.
-    if ((isTyping(e.target) && !spaceFree(e.target)) || blockingPopupOpen()) return;
+    if ((isTyping(e.target) && !spaceFree(e.target)) || blockingPopupOpen() || utilityPanelOpen()) return;
     openFinder();
   }
 
@@ -636,8 +641,12 @@
       '<p class="t29-keys-foot muted-small">Shortcuts pause while you\u2019re typing in a box (Space Space still works in number boxes).</p></div>';
   }
   function showHelp() {
-    if (helpEl) return;
+    if (helpEl || blockingPopupOpen() || utilityPanelOpen()) return;
     helpReturnFocus = document.activeElement;
+    if (helpReturnFocus?.closest("#t29SettingsPopover")) {
+      var gear = byId("settingsBtn");
+      helpReturnFocus = usable(gear) ? gear : document.querySelector(".sb-hamburger");
+    }
     helpEl = document.createElement("div");
     helpEl.id = "t29KeysOverlay";
     helpEl.className = "t29-dialog-overlay";
@@ -710,7 +719,15 @@
   }
 
   // ---------- the main key handler ----------
-  function togglePanel(id) { var b = byId(id); if (b) b.click(); }
+  function togglePanel(id) {
+    var b = byId(id);
+    if (!b) return;
+    if (b.closest(".topbar-actions[inert]")) {
+      var menu = document.querySelector('.sb-hamburger[aria-expanded="false"]');
+      if (usable(menu)) menu.click();
+    }
+    if (usable(b)) b.click();
+  }
 
   function toggleTheme() {
     var on = !document.documentElement.classList.contains("dark-mode");
@@ -745,6 +762,7 @@
 
   function onKey(e) {
     if (!e.key || e.isComposing) return;
+    if (e.defaultPrevented) { shiftSolo = false; spaceAt = 0; return; }
 
     // Shift on its own is the "jump to a module" key — any other key cancels the tap.
     if (e.key === "Shift") { if (!e.repeat) { shiftSolo = keysOn && !(e.ctrlKey || e.metaKey || e.altKey); shiftAt = Date.now(); } return; }
@@ -752,16 +770,20 @@
 
     if (e.key === "Escape") {
       if (helpEl) { e.preventDefault(); hideHelp(); return; }
-      if (e.defaultPrevented) return;
       var ms = openModals();
-      if (ms.length) { var c = closeControlFor(ms[ms.length - 1]); if (c) c.click(); }
+      if (ms.length) {
+        var selected = ms.findLast(function (m) { return m.contains(e.target); });
+        var c = closeControlFor(selected || ms[ms.length - 1]);
+        if (c) { e.preventDefault(); c.click(); }
+      }
       return;
     }
+    if (helpEl && e.key === "Tab") { e.preventDefault(); helpEl.querySelector(".t29-keys-close").focus(); return; }
 
     // Enter / Space on custom "button" elements (div with role="button").
     if ((e.key === "Enter" || e.key === " ") && !e.ctrlKey && !e.metaKey && !e.altKey) {
       var t = e.target, role = t && t.getAttribute && t.getAttribute("role");
-      if (t && t.hasAttribute && t.hasAttribute("tabindex") && (role === "button" || (role === "link" && e.key === "Enter")) &&
+      if (t && t.hasAttribute && t.hasAttribute("tabindex") && usable(t) && (role === "button" || (role === "link" && e.key === "Enter")) &&
           !/^(BUTTON|A|INPUT|SELECT|TEXTAREA|SUMMARY)$/.test(t.tagName)) {
         e.preventDefault();
         if (!e.repeat) t.click();
@@ -790,7 +812,7 @@
 
     // Ctrl/Cmd + K = the same Jump box as tapping Shift.
     if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && (e.key === "k" || e.key === "K")) {
-      if (finderEl || helpEl || isTyping(e.target) || blockingPopupOpen()) return;
+      if (finderEl || helpEl || isTyping(e.target) || blockingPopupOpen() || utilityPanelOpen()) return;
       e.preventDefault(); openFinder(); return;
     }
 
@@ -802,15 +824,19 @@
 
     if (e.repeat) return;
 
+    if (blockingPopupOpen()) return;
+    if (k === "n") { if (byId("notifBell")) { e.preventDefault(); togglePanel("notifBell"); } return; }
+    if (k === "s") { if (byId("settingsBtn")) { e.preventDefault(); togglePanel("settingsBtn"); } return; }
+    if (utilityPanelOpen()) return;
+
     // Blackjack: Enter starts the next round when nothing else has focus.
     if (k === "Enter" && pageFile() === "gambling.html" && e.target === document.body) {
       var nr = byId("bjNewRoundBtn");
-      if (usable(nr) && !blockingPopupOpen()) { e.preventDefault(); nr.click(); }
+      if (usable(nr)) { e.preventDefault(); nr.click(); }
       return;
     }
 
     if (k === "?" || k === "/") { e.preventDefault(); showHelp(); return; }
-    if (blockingPopupOpen()) return;
 
     if (k === "ArrowLeft" || k === "ArrowRight") {
       if (arrowOwned(e.target) || document.querySelector(".t29-tour")) return;
@@ -826,8 +852,6 @@
       else if (!pk[i].ok || pk[i].ok()) { e.preventDefault(); pk[i].run(); return; }
     }
 
-    if (k === "n") { if (byId("notifBell")) { e.preventDefault(); togglePanel("notifBell"); } return; }
-    if (k === "s") { if (byId("settingsBtn")) { e.preventDefault(); togglePanel("settingsBtn"); } return; }
     if (k === "d") { e.preventDefault(); toggleTheme(); return; }
   }
 
@@ -885,8 +909,8 @@
           var ae = document.activeElement;
           opener = ae && ae !== document.body && !m.contains(ae) ? ae : null;
           if (!m.hasAttribute("role")) { m.setAttribute("role", "dialog"); m.setAttribute("aria-modal", "true"); }
-          if (FINE_POINTER) {
-            var f = m.querySelector("input:not([type=hidden]):not([type=checkbox]):not([type=radio]):not([disabled]), select:not([disabled]), textarea:not([disabled])");
+          if (FINE_POINTER && !m.contains(ae)) {
+            var f = Array.from(m.querySelectorAll("input:not([type=hidden]):not([type=checkbox]):not([type=radio]), select, textarea")).find(usable) || closeControlFor(m);
             if (f) { try { f.focus({ preventScroll: true }); } catch (err) { /* ignore */ } }
           }
         } else if (opener && document.contains(opener)) {

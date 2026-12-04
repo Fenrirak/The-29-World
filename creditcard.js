@@ -8,6 +8,7 @@
 
 let CC_CLS = null, CC_ME = null, CC_STUDENTS = [];
 let CC_STORE_PAY = { useCard: false, voucherId: "", split: false, cardMax: "" };
+const CC_PAYMENT_PENDING = new Set();
 
 function ccEsc(s) { return escapeHtml(s === undefined || s === null ? "" : String(s)); }
 function ccTier(cls, planId) {
@@ -351,12 +352,25 @@ function ccPlanRequirements(plan) {
   const minimum = lendingMinScore(plan.minCreditScore);
   return `${minimum ? `Credit score ${minimum}+` : "Open to students with no credit history"}${plan.checkAffordability ? " · Budget check required" : ""}`;
 }
+function ccPaymentRow(planId, owing) {
+  const pid = ccEsc(planId), disabled = owing <= 0.004 || CC_PAYMENT_PENDING.has(planId) ? "disabled" : "";
+  return `<div class="cc-pay-row">
+    <div class="cc-pay-input"><span>$</span><input id="ccPayAmt-${pid}" type="number" min="0.01" max="${owing}" step="0.01" placeholder="0.00" ${disabled}></div>
+    <button type="button" class="btn mint" id="ccPayBtn-${pid}" data-card-plan="${pid}" onclick="ccPay(this.dataset.cardPlan)" ${disabled}>Pay</button>
+  </div>`;
+}
+
 function ccActiveHtml(me, cls, c, o) {
   o = o || {};
   const pid = ccEsc(c.planId), plan = cardPlanById(cls, c.planId);
-  if (!plan) return `<p class="muted-small">Your card's plan was removed by your teacher. Pay off the balance of ${fmtMoney(c.balance || 0)} below.</p>`;
+  const owing = cardRound(c.balance || 0);
+  if (!plan) return `<div class="cc-pay">
+    <p class="muted-small">Your teacher removed this card plan. ${owing > 0.004 ? "You can still pay the balance." : "Your balance is cleared."}</p>
+    ${owing > 0.004 ? `<label for="ccPayAmt-${pid}">Make a payment · ${fmtMoney(owing)} owing</label>${ccPaymentRow(c.planId, owing)}`
+      : `<button type="button" class="btn small secondary" data-card-plan="${pid}" onclick="ccCancel(this.dataset.cardPlan)">Close card</button>`}
+  </div>`;
   const today = nzDateKey(), s = c.stmt, rem = cardStmtRemaining(c);
-  const owing = cardRound(c.balance || 0), avail = cardAvailable(c, plan);
+  const avail = cardAvailable(c, plan);
   const unbilled = cardRound(Math.max(0, owing - rem));
   const canPay = owing > 0.004; // you can pay any time, not only once a statement closes
   const usedPct = plan.limit > 0 ? Math.min(100, owing / plan.limit * 100) : 0;
@@ -448,10 +462,7 @@ function ccActiveHtml(me, cls, c, o) {
       <div class="cc-pay">
         <label for="ccPayAmt-${pid}">Make a payment <span class="muted-small">from your cash (${fmtMoney(me.balance)})</span></label>
         ${canPay ? `<div class="muted-small" style="margin-bottom:6px;">Pay any time.${unbilled > 0.004 ? (rem > 0.004 ? " Your closing balance is paid first, then the rest goes towards spending that hasn't been billed yet, so your next statement is smaller." : " It goes towards spending that hasn't been billed yet, so your next statement is smaller.") : ""}</div>` : `<div class="muted-small" style="margin-bottom:6px;">You don't owe anything on your card right now.</div>`}
-        <div class="cc-pay-row">
-          <div class="cc-pay-input"><span>$</span><input id="ccPayAmt-${pid}" type="number" min="0.01" max="${owing}" step="0.01" placeholder="0.00" ${canPay ? "" : "disabled"}></div>
-          <button class="btn mint" onclick="ccPay('${pid}')" ${canPay ? "" : "disabled"}>Pay</button>
-        </div>
+        ${ccPaymentRow(c.planId, owing)}
         <div class="cc-quick">
           ${rem > 0.004 ? `<button type="button" onclick="ccFill(${rem}, '${pid}')">Closing balance · ${fmtMoney(rem)}</button>` : ""}
           ${rem > 0.004 && s && (s.minDue - (s.paid || 0)) > 0.004 ? `<button type="button" onclick="ccFill(${cardRound(Math.min(rem, s.minDue - (s.paid || 0)))}, '${pid}')">Minimum · ${fmtMoney(Math.min(rem, s.minDue - (s.paid || 0)))}</button>` : ""}
@@ -492,14 +503,29 @@ async function ccApply(planId) {
   ccMsg("ccMsg", `<div class="success-msg">${res.status === "active" ? "Your card is ready! Your first statement date is shown below." : "Application sent to your teacher."}</div>`);
 }
 async function ccPay(pid) {
+  if (CC_PAYMENT_PENDING.has(pid)) return;
   const input = document.getElementById("ccPayAmt-" + pid);
+  const button = document.getElementById("ccPayBtn-" + pid);
   const amt = cardRound(input ? input.value : 0);
   const plan = CC_CLS ? cardPlanById(CC_CLS, pid) : null;
   ccMsg("ccMsg", "");
-  const res = await payCreditCard(CURRENT.username, CURRENT.classCode, amt, pid, plan ? plan.name : "");
-  if (!res.ok) { ccMsg("ccMsg", `<div class="error-msg">${ccEsc(res.error)}</div>`); return; }
-  await render();
-  ccMsg("ccMsg", `<div class="success-msg">Paid ${fmtMoney(amt)}${plan && cardsActive(CC_ME).length > 1 ? ` to your ${ccEsc(plan.name)} card` : ""}.${res.clearedStmt ? " Your closing balance is cleared. No interest!" : ""}${res.toNew > 0.004 ? ` ${fmtMoney(res.toNew)} went towards spending that hasn't been billed yet, so your next statement will be smaller.` : ""}</div>`);
+  CC_PAYMENT_PENDING.add(pid);
+  if (button) button.disabled = true;
+  try {
+    const res = await payCreditCard(CURRENT.username, CURRENT.classCode, amt, pid, plan ? plan.name : "");
+    if (!res.ok) { ccMsg("ccMsg", `<div class="error-msg">${ccEsc(res.error)}</div>`); return; }
+    if (input) input.value = "";
+    await render();
+    ccMsg("ccMsg", `<div class="success-msg">Paid ${fmtMoney(amt)}${plan && cardsActive(CC_ME).length > 1 ? ` to your ${ccEsc(plan.name)} card` : ""}.${res.clearedStmt ? " Your closing balance is cleared." : ""}${res.toNew > 0.004 ? ` ${fmtMoney(res.toNew)} went towards spending that hasn't been billed yet, so your next statement will be smaller.` : ""}</div>`);
+  } finally {
+    CC_PAYMENT_PENDING.delete(pid);
+    const currentButton = document.getElementById("ccPayBtn-" + pid);
+    const currentInput = document.getElementById("ccPayAmt-" + pid);
+    if (currentButton && currentInput && Number(currentInput.max) > 0) {
+      currentButton.disabled = false;
+      currentInput.disabled = false;
+    }
+  }
 }
 async function ccSetEventsPref(on) {
   await setCardEventsPref(CURRENT.username, on);
@@ -739,9 +765,9 @@ function ccRenderTeacher(cls, students) {
       return `<tr><td>${ccEsc(s.name)}</td><td>${p ? ccEsc(p.name) : "—"}${s.creditCard === c && cardsActive(s).length > 1 ? ` <span class="muted-small">(for purchases)</span>` : ""}</td><td>${fmtMoney(c.balance || 0)}</td><td>${rem > 0.004 ? fmtMoney(rem) : "—"}</td><td>${due}</td><td>${status}</td></tr>`;
     }).join("")}</tbody></table></div>` : "";
 
-  const decNum = (id, val) => `<input id="${id}" type="number" min="0" step="0.01" value="${val}" onchange="ccSaveSettings()">`;
+  const decNum = (id, val, label) => `<input id="${id}" type="number" min="0" step="0.01" value="${val}" aria-label="${label}" onchange="ccSaveSettings()">`;
   const overdueN = active.filter(({ c }) => cardMinimumOverdue(c, today)).length;
-  const penNum = (id, val, ph) => `<input id="${id}" type="number" min="0" step="1" value="${val}" ${ph ? `placeholder="${ph}"` : ""} onchange="ccSaveSettings()">`;
+  const penNum = (id, val, label, ph) => `<input id="${id}" type="number" min="0" step="1" value="${val}" aria-label="${label}" ${ph ? `placeholder="${ph}"` : ""} onchange="ccSaveSettings()">`;
 
   el.innerHTML = `
     <div class="flex-between cc-head"><h2 id="hCardT">Credit cards</h2>
@@ -769,7 +795,7 @@ function ccRenderTeacher(cls, students) {
             <p>Counts last statement's unpaid closing balance, starting the day it closes (free days included).</p></div>
           <div class="cc-set-ctl">
             <label class="cc-switch"><input type="checkbox" id="ccsPenOn" ${pen.enabled ? "checked" : ""} onchange="ccSaveSettings()"><span class="cc-switch-track"></span><span>${pen.enabled ? "On" : "Off"}</span></label>
-            <div class="cc-sentence"><span>−</span><div class="cc-num">${penNum("ccsPenPts", pen.points || 1)}</div><span>pt per</span><div class="cc-num money"><i>$</i>${penNum("ccsPenAmt", pen.perAmount || "", "50")}</div><span>unpaid</span></div>
+            <div class="cc-sentence"><span>−</span><div class="cc-num">${penNum("ccsPenPts", pen.points || 1, "Lifestyle points deducted")}</div><span>pt per</span><div class="cc-num money"><i>$</i>${penNum("ccsPenAmt", pen.perAmount || "", "Unpaid dollars per deduction", "50")}</div><span>unpaid</span></div>
           </div>
         </div>
         <div class="cc-set cc-set-pen ${st.overdraftOn ? "" : "is-off"}">
@@ -777,7 +803,7 @@ function ccRenderTeacher(cls, students) {
             <p>Charged when a student exceeds their shared everyday-account limit or overdraws a savings account, then weekly while unarranged debt remains. Unarranged overdrafts lower credit scores even with fees switched off.</p></div>
           <div class="cc-set-ctl">
             <label class="cc-switch"><input type="checkbox" id="ccsOdOn" ${st.overdraftOn ? "checked" : ""} onchange="ccSaveSettings()"><span class="cc-switch-track"></span><span>${st.overdraftOn ? "On" : "Off"}</span></label>
-            <div class="cc-sentence"><span class="cc-pair"><div class="cc-num money"><i>$</i>${decNum("ccsOdFee", st.overdraftFee)}</div><span>per week overdrawn</span></span></div>
+            <div class="cc-sentence"><span class="cc-pair"><div class="cc-num money"><i>$</i>${decNum("ccsOdFee", st.overdraftFee, "Weekly overdraft fee in dollars")}</div><span>per week overdrawn</span></span></div>
           </div>
         </div>
       </div>

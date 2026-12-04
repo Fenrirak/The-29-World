@@ -39,7 +39,7 @@
 <link rel="manifest" href="manifest.json">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <meta name="theme-color" content="#1f2b44">
-<link rel="stylesheet" href="style.css?v=0cd32fef">
+<link rel="stylesheet" href="style.css?v=a4186f55">
 <link rel="preconnect" href="https://www.gstatic.com" crossorigin>
 <link rel="dns-prefetch" href="https://www.gstatic.com">
 <link rel="preconnect" href="https://firestore.googleapis.com" crossorigin>
@@ -143,22 +143,22 @@ if(k.indexOf('role-teacher')>-1){var l=nav.querySelector('a[data-module="budget"
       <button class="btn gold" type="submit" id="addTierBtn">Add loan range</button>
       <button class="btn secondary hidden" type="button" id="cancelTierBtn" onclick="resetTierForm()">Cancel edit</button>
     </form>
-    <div id="tierMsg"></div>
+    <div id="tierMsg" role="status"></div>
 
-    <div style="margin-top:20px;padding-top:16px;border-top:1.5px solid var(--line);">
+    <form onsubmit="saveMaxLoan(event)" style="margin-top:20px;padding-top:16px;border-top:1.5px solid var(--line);">
       <div class="grid grid-2">
         <div>
           <label for="maxLoanInput" id="labMaxLoan">Overall maximum loan amount (0 = no extra cap beyond the ranges above)</label>
-          <input id="maxLoanInput" type="number" min="0" step="0.5" style="max-width:200px;">
+          <input id="maxLoanInput" type="number" min="0" step="0.01" style="max-width:200px;">
         </div>
         <div>
           <label for="maxLoanCountInput" id="labMaxLoanCount">Maximum number of loans a student can have open at once (0 = no limit)</label>
           <input id="maxLoanCountInput" type="number" min="0" step="1" style="max-width:200px;">
         </div>
       </div>
-      <button class="btn secondary small" style="margin-top:10px;" onclick="saveMaxLoan()" id="saveMaxLoanBtn">Save maximum</button>
-      <div id="maxLoanMsg"></div>
-    </div>
+      <button class="btn secondary small" style="margin-top:10px;" type="submit" id="saveMaxLoanBtn">Save maximums</button>
+      <div id="maxLoanMsg" role="status"></div>
+    </form>
 
     <form id="studentLoanSettings" style="margin-top:20px;padding-top:16px;border-top:1.5px solid var(--line);" onsubmit="saveStudentLoanSettings(event)">
       <h3>Student loan repayments</h3>
@@ -169,9 +169,9 @@ if(k.indexOf('role-teacher')>-1){var l=nav.querySelector('a[data-module="budget"
       <div id="studentLoanSettingsMsg" role="status"></div>
     </form>
 
-    <div style="margin-top:20px;padding-top:16px;border-top:1.5px solid var(--line);">
+    <form onsubmit="saveLoanLifestylePenalty(event)" style="margin-top:20px;padding-top:16px;border-top:1.5px solid var(--line);">
       <h3 id="hLoanLifestyle">Lifestyle rating penalty</h3>
-      <p class="muted-small">Optionally dock lifestyle points for money a student currently owes across their active loans, the more they owe, the more it costs them. Turns off automatically if either field is left at 0.</p>
+      <p class="muted-small">Set how many lifestyle points students lose for each amount they owe across their active loans. Uncheck the setting to turn it off.</p>
       <label style="display:flex;align-items:center;gap:8px;">
         <input type="checkbox" id="loanLifestyleEnabled" style="width:20px;height:20px;min-height:auto;">
         <span id="labLoanLifestyleEnabled">Dock lifestyle points for outstanding loans</span>
@@ -183,12 +183,12 @@ if(k.indexOf('role-teacher')>-1){var l=nav.querySelector('a[data-module="budget"
         </div>
         <div>
           <label for="loanLifestylePerAmount" id="labLoanLifestylePerAmount">Per this much owed</label>
-          <input id="loanLifestylePerAmount" type="number" min="0" step="0.5" style="max-width:200px;">
+          <input id="loanLifestylePerAmount" type="number" min="0" step="0.01" style="max-width:200px;">
         </div>
       </div>
-      <button class="btn secondary small" style="margin-top:10px;" onclick="saveLoanLifestylePenalty()" id="saveLoanLifestyleBtn">Save penalty</button>
-      <div id="loanLifestyleMsg"></div>
-    </div>
+      <button class="btn secondary small" style="margin-top:10px;" type="submit" id="saveLoanLifestyleBtn">Save penalty</button>
+      <div id="loanLifestyleMsg" role="status"></div>
+    </form>
   </div>
 
   <div id="studentPanel" class="grid grid-2 loan-layout hidden">
@@ -206,9 +206,10 @@ if(k.indexOf('role-teacher')>-1){var l=nav.querySelector('a[data-module="budget"
     </div>
 
     <div class="card">
-      <h2 id="hMyLoan">My loans</h2>
+      <h2 id="hMyLoan" tabindex="-1">My loans</h2>
       <div id="loanLifestyleNote" class="muted-small hidden" style="margin-bottom:10px;"></div>
       <div id="myLoanBox"></div>
+      <div id="repayLoanMsg" role="status"></div>
       <div class="empty-state" id="noLoan"><p>You don't have any open loans.</p></div>
       <p class="muted-small hidden" id="loanLimitReached"></p>
     </div>
@@ -234,20 +235,20 @@ if(k.indexOf('role-teacher')>-1){var l=nav.querySelector('a[data-module="budget"
 </footer>
 
 <script type="module" src="firebase-init.js?v=d7bdcd49"></script>
-<script defer src="icons.js?v=434561ec"></script>
-<script defer src="settings-menu.js?v=84b7744f"></script>
-<script defer src="shortcuts.js?v=280acadf"></script>
-<script defer src="offline.js?v=22128dca"></script>
-<script defer src="data-core.js?v=bff2a7e0"></script>
-<script defer src="data-money.js?v=3dbcc41d"></script>
-<script defer src="data-life.js?v=b1c57345"></script>
-<script defer src="data-property.js?v=0c1a0c05"></script>
-<script defer src="data-markets.js?v=dd8b9459"></script>
-<script defer src="events-ui.js?v=d7f0e69b"></script>
-<script defer src="quiz-gate.js?v=c9b537d0"></script>
-<script defer src="notifications.js?v=23f78e00"></script>
-<script defer src="loan.js?v=b783a84c"></script>
-<script defer src="policy-config.js?v=c8b41560"></script>
-<script defer src="policy-notice.js?v=f766cfb0"></script>
+<script defer src="icons.js?v=38daf39d"></script>
+<script defer src="settings-menu.js?v=fa0b65ac"></script>
+<script defer src="shortcuts.js?v=ba835309"></script>
+<script defer src="offline.js?v=5c36136d"></script>
+<script defer src="data-core.js?v=b7822cbf"></script>
+<script defer src="data-money.js?v=e241aa70"></script>
+<script defer src="data-life.js?v=3f28972a"></script>
+<script defer src="data-property.js?v=51432f77"></script>
+<script defer src="data-markets.js?v=13f13428"></script>
+<script defer src="events-ui.js?v=3e32c6d1"></script>
+<script defer src="quiz-gate.js?v=4bfc2f32"></script>
+<script defer src="notifications.js?v=e180e1cb"></script>
+<script defer src="loan.js?v=8c1a1854"></script>
+<script defer src="policy-config.js?v=14f39683"></script>
+<script defer src="policy-notice.js?v=5c2ec6c8"></script>
 </body>
 </html>

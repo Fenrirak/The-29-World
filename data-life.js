@@ -64,6 +64,7 @@ function jobHire(cls, job, student, username, agreedAmount) {
     type: "student-loan", to: username, amount,
     note: `Student loan for ${job.title} training. ${fmtMoney(amount)} borrowed at 0% interest.`
   });
+  if (!t29SvActive()) Object.assign(update, reportFieldsForLedger(student, username, cls.txns || [], [loanEntry]));
   return { update, loanEntry };
 }
 
@@ -226,12 +227,13 @@ async function approveApplication(classCode, appId) {
     const snap = await t.get(classRef);
     if (!snap.exists) return;
     const cls = snap.data();
+    if (cls.archived || cls.cvDeletionPending) throw new Error("This class is no longer available for applications.");
     const app = (cls.jobApplications || []).find(a => a.id === appId);
     if (app?.status !== "pending") return;
     const job = (cls.jobs || []).find(j => j.id === app.jobId);
     const userRef = usersCol().doc(app.studentUser);
     const user = (await t.get(userRef)).data();
-    if (!user || user.classCode !== classCode) throw new Error("The student is no longer in this class.");
+    if (!user || user.role !== "student" || user.classCode !== classCode || user.cvDeletionPending) throw new Error("The student is no longer in this class.");
     const { update, loanEntry } = jobHire(cls, job, user, app.studentUser, app.studentLoanAmount || 0);
     app.status = "approved";
     if (loanEntry) _autoAppendTxns(cls, [loanEntry], t, classRef);
@@ -242,7 +244,6 @@ async function approveApplication(classCode, appId) {
   if (approved) {
     const { studentUser, job, loanEntry } = approved;
     const tier = job.tiers[0];
-    if (loanEntry) await recordReportActivity(studentUser, loanEntry);
     await t29NotifyStudents(classCode, { to: studentUser, icon: "briefcase", tone: "mint",
       title: `Your teacher approved your job application: ${job.title}`,
       body: `You start as ${tier.name}, earning ${fmtMoney(tier.wage)} per pay.` +
@@ -457,42 +458,61 @@ const VEHICLE_TYPES = ["car", "truck", "bike"];
 function normalizeVehicleType(t) {
   return VEHICLE_TYPES.includes(t) ? t : "car";
 }
+function transportAmount(raw) {
+  const amount = Number(raw ?? 0), cents = Math.round(amount * 100);
+  return amount >= 0 && Number.isSafeInteger(cents) ? cents / 100 : null;
+}
+function vehicleComfort(value, fallback = 0) {
+  const comfort = Number(value);
+  return Number.isFinite(comfort) && comfort > 0 ? Math.max(1, Math.min(5, Math.round(comfort))) : fallback;
+}
+function transportCashAfter(user, difference) {
+  const cents = Math.round(Number(user.balance ?? 0) * 100) + Math.round(difference * 100);
+  if (!Number.isSafeInteger(cents)) throw new Error("BAD_CASH");
+  return cents / 100;
+}
+function vehicleSettings(v) {
+  const name = String(v.name || "").trim();
+  const price = transportAmount(v.price), drivePayout = transportAmount(v.drivePayout), weeklyExpense = transportAmount(v.weeklyExpense);
+  const offset = Number(v.publicTransportOffsetPct ?? 0);
+  const stockLimit = v.stockLimit == null || v.stockLimit === "" ? null : Number(v.stockLimit);
+  if (!name || price === null || drivePayout === null || weeklyExpense === null || !(offset >= 0 && offset <= 100)
+    || (stockLimit !== null && (!Number.isSafeInteger(stockLimit) || stockLimit < 0))) {
+    throw new Error("Enter valid vehicle costs, stock, and a name before saving.");
+  }
+  return { name, price, comfort: vehicleComfort(v.comfort, 1), description: String(v.description || ""),
+    type: normalizeVehicleType(v.type), drivePayout, weeklyExpense, publicTransportOffsetPct: offset, stockLimit };
+}
+function vehicleEditKey(v) {
+  return JSON.stringify([v.name, v.price, v.comfort, v.description, v.type, v.drivePayout, v.weeklyExpense,
+    v.publicTransportOffsetPct, v.stockLimit]);
+}
 async function addVehicle(classCode, v) {
   const classRef = classesCol().doc(classCode);
+  const settings = vehicleSettings(v);
   await fdb.runTransaction(async (t) => {
     const snap = await t.get(classRef);
-    if (!snap.exists) return;
-    const cls = withNewModuleDefaults(snap.data());
-    cls.vehicles.push({
-      id: uid("veh"), name: v.name, price: Math.max(0, Number(v.price) || 0),
-      comfort: Math.max(1, Math.min(5, Number(v.comfort) || 1)),
-      description: v.description || "", owners: [],
-      type: normalizeVehicleType(v.type),
-      // Only meaningful for trucks — how much an owner earns each time they
-      // check in to "drive" it (see checkinTruckDrive). Stored regardless
-      // of type so switching a vehicle's type later doesn't lose the value.
-      drivePayout: Math.max(0, Number(v.drivePayout) || 0),
-      // Weekly running cost (see payTransportExpenses) and how much this
-      // vehicle knocks off the class-wide public transport fee for its
-      // owner, as a percentage of that fee (see transportWeeklyAmount) —
-      // both teacher-set per vehicle.
-      weeklyExpense: Math.max(0, Number(v.weeklyExpense) || 0),
-      publicTransportOffsetPct: Math.max(0, Math.min(100, Number(v.publicTransportOffsetPct) || 0)),
-      stockLimit: (v.stockLimit === "" || v.stockLimit === undefined || v.stockLimit === null) ? null : Math.max(0, Math.floor(Number(v.stockLimit)))
-    });
+    const cls = withNewModuleDefaults(snap.exists ? snap.data() : null);
+    if (!cls || cls.archived || cls.cvDeletionPending) throw new Error("This class is no longer available.");
+    cls.vehicles.push({ id: uid("veh"), ...settings, owners: [] });
     t.update(classRef, { vehicles: cls.vehicles });
   });
 }
-async function removeVehicle(classCode, vehId) {
+async function removeVehicle(classCode, vehId, expectedOwners) {
   const classRef = classesCol().doc(classCode);
   let gone = null;
   await fdb.runTransaction(async (t) => {
     gone = null; // reset every attempt — this callback can be retried
     const snap = await t.get(classRef);
-    if (!snap.exists) return;
-    const cls = withNewModuleDefaults(snap.data());
+    const cls = withNewModuleDefaults(snap.exists ? snap.data() : null);
+    if (!cls || cls.archived || cls.cvDeletionPending) throw new Error("This class is no longer available.");
     const target = cls.vehicles.find(v => v.id === vehId);
-    if (target) gone = { name: target.name, owners: (target.owners || []).slice() };
+    if (!target) throw new Error("This vehicle is no longer listed.");
+    const owners = (target.owners || []).slice();
+    if (expectedOwners && JSON.stringify([...owners].sort()) !== JSON.stringify([...expectedOwners].sort())) {
+      throw new Error("The owners changed. Review the vehicle before removing it.");
+    }
+    gone = { name: target.name, owners };
     cls.vehicles = cls.vehicles.filter(v => v.id !== vehId);
     t.update(classRef, { vehicles: cls.vehicles });
   });
@@ -501,29 +521,23 @@ async function removeVehicle(classCode, vehId) {
       title: `Your teacher removed the vehicle ${gone.name}`, body: "It is no longer in your belongings. Check with your teacher if you expected a refund.", href: "transport.html" });
   }
 }
-async function updateVehicle(classCode, vehId, updates) {
+async function updateVehicle(classCode, vehId, updates, expected) {
   const classRef = classesCol().doc(classCode);
+  const settings = vehicleSettings(updates);
   let before = null, after = null; // what the teacher changed, for the owners' notification
   await fdb.runTransaction(async (t) => {
     before = null; after = null; // reset every attempt — this callback can be retried
     const snap = await t.get(classRef);
-    if (!snap.exists) return;
-    const cls = withNewModuleDefaults(snap.data());
+    const cls = withNewModuleDefaults(snap.exists ? snap.data() : null);
+    if (!cls || cls.archived || cls.cvDeletionPending) throw new Error("This class is no longer available.");
     const veh = cls.vehicles.find(v => v.id === vehId);
-    if (!veh) return;
+    if (!veh) throw new Error("This vehicle is no longer listed.");
+    if (expected !== undefined && vehicleEditKey(veh) !== expected) throw new Error("This vehicle changed. Reopen it to review the latest settings.");
     before = { name: veh.name, price: veh.price, comfort: veh.comfort, drivePayout: veh.drivePayout || 0,
                weeklyExpense: veh.weeklyExpense || 0, offset: veh.publicTransportOffsetPct || 0, owners: (veh.owners || []).slice() };
-    veh.name = updates.name;
-    veh.price = Math.max(0, Number(updates.price) || 0);
+    Object.assign(veh, settings);
     if (veh.price !== before.price) delete veh.preCrisisPrice;
-    veh.comfort = Math.max(1, Math.min(5, Number(updates.comfort) || 1));
-    veh.description = updates.description || "";
-    veh.type = normalizeVehicleType(updates.type);
-    veh.drivePayout = Math.max(0, Number(updates.drivePayout) || 0);
-    veh.weeklyExpense = Math.max(0, Number(updates.weeklyExpense) || 0);
     if (veh.weeklyExpense !== before.weeklyExpense) delete veh.preCrisisExpense;
-    veh.publicTransportOffsetPct = Math.max(0, Math.min(100, Number(updates.publicTransportOffsetPct) || 0));
-    veh.stockLimit = (updates.stockLimit === "" || updates.stockLimit === undefined || updates.stockLimit === null) ? null : Math.max(0, Math.floor(Number(updates.stockLimit)));
     t.update(classRef, { vehicles: cls.vehicles });
     after = { name: veh.name, price: veh.price, comfort: veh.comfort, drivePayout: veh.drivePayout || 0,
               weeklyExpense: veh.weeklyExpense || 0, offset: veh.publicTransportOffsetPct || 0 };
@@ -545,7 +559,6 @@ async function updateVehicle(classCode, vehId, updates) {
 async function buyVehicle(username, classCode, vehId, opts) {
   const userRef = usersCol().doc(username);
   const classRef = classesCol().doc(classCode);
-  let vehName = "", cashPaid = 0, taxAmount = 0, payRes = null;
   try {
     await fdb.runTransaction(async (t) => {
       const userSnap = await t.get(userRef);
@@ -553,8 +566,10 @@ async function buyVehicle(username, classCode, vehId, opts) {
       if (!userSnap.exists || !classSnap.exists) throw new Error("NOT_FOUND");
       const user = userSnap.data();
       const cls = withNewModuleDefaults(classSnap.data());
+      if (cls.archived || cls.cvDeletionPending || user.cvDeletionPending || (user.classCode && user.classCode !== classCode)) throw new Error("NOT_FOUND");
       const veh = cls.vehicles.find(v => v.id === vehId);
       if (!veh) throw new Error("NOT_FOUND");
+      if (opts?.expectedVehicle !== undefined && opts.expectedVehicle !== vehicleEditKey(veh)) throw new Error("QUOTE_CHANGED");
       veh.owners = veh.owners || [];
       if (veh.owners.includes(username)) throw new Error("ALREADY_OWN");
       if (veh.stockLimit !== null && veh.stockLimit !== undefined && veh.owners.length >= veh.stockLimit) throw new Error("SOLD_OUT");
@@ -570,17 +585,21 @@ async function buyVehicle(username, classCode, vehId, opts) {
       }
       const lifeVid = isTeacher ? "" : ((opts && opts.lifeVoucherId) || "");
       if (lifeVid && !lifeFindVoucher(user, "transport", lifeVid)) throw new Error("LIFEV");
-      const discountedVehPrice = applyLifeDiscount(user, "transport", veh.price, lifeVid);
-      if (lifeVid) lifeConsumeVoucher(user, "transport", lifeVid);
+      const price = transportAmount(veh.price);
+      if (price === null) throw new Error("BAD_CASH");
+      const discountedVehPrice = applyLifeDiscount(user, "transport", price, lifeVid);
       const { total: taxedPrice, taxAmount: tax } = applyTaxToExpense(cls, "transport", discountedVehPrice);
-      taxAmount = tax;
-      payRes = { card: 0, cash: taxedPrice };
-      if (!isTeacher) payRes = cardPayInTxn(user, cls, taxedPrice, opts, true); // throws BROKE / LIMIT / NOCARD / NO_SPLIT
+      if (transportAmount(taxedPrice) === null) throw new Error("BAD_CASH");
+      if (opts?.expectedAmount !== undefined && opts.expectedAmount !== taxedPrice) throw new Error("QUOTE_CHANGED");
+      if (lifeVid) lifeConsumeVoucher(user, "transport", lifeVid);
+      const payRes = isTeacher ? { card: 0, cash: taxedPrice } : cardPayInTxn(user, cls, taxedPrice, opts, true);
       veh.owners.push(username);
-      vehName = veh.name;
-      cashPaid = taxedPrice;
-      if (!isTeacher) t.update(userRef, Object.assign({ balance: Math.round((user.balance - payRes.cash) * 100) / 100 }, payRes.card > 0 ? { creditCard: user.creditCard } : {}, lifeVid ? { lifeVoucherUsed: user.lifeVoucherUsed } : {}));
-      t.update(classRef, { vehicles: cls.vehicles });
+      const entries = purchaseTxnParts(username, payRes, "Transport", { type: "vehicle-buy",
+        note: `Bought: ${veh.name}` + (tax > 0 ? ` (incl. ${fmtMoney(tax)} tax)` : "") }).map(buildLedgerEntry);
+      if (!isTeacher) t.update(userRef, { balance: transportCashAfter(user, -payRes.cash),
+        ...(payRes.card > 0 ? { creditCard: user.creditCard } : {}), ...(lifeVid ? { lifeVoucherUsed: user.lifeVoucherUsed } : {}),
+        ...reportFieldsForLedger(user, username, cls.txns, entries) });
+      t.update(classRef, { vehicles: cls.vehicles, txns: appendBudgetLedger(t, classRef, cls, entries) });
     });
   } catch (e) {
     { const cm = cardPayError(e); if (cm) return { ok: false, error: cm }; }
@@ -590,64 +609,64 @@ async function buyVehicle(username, classCode, vehId, opts) {
     if (e.message === "NO_LICENCE") return { ok: false, error: "You need a truck licence before buying this vehicle." };
     if (e.message === "TRUCK_LIMIT") return { ok: false, error: "You can only own one truck at a time." };
     if (e.message === "LIFEV") return { ok: false, error: "That life voucher isn't available any more (already used this week?). Pick another or none." };
+    if (e.message === "QUOTE_CHANGED") return { ok: false, stale: true, error: "The vehicle or total changed. Review the updated offer before buying." };
+    if (e.message === "BAD_CASH") return { ok: false, error: "This vehicle's total or your balance could not be verified." };
     return { ok: false, error: "Something went wrong. Please try again." };
   }
-  await logPurchaseTxn(classCode, username, payRes, "Transport", { type: "vehicle-buy", from: username, amount: cashPaid, note: `Bought: ${vehName}` + (taxAmount > 0 ? ` (incl. ${fmtMoney(taxAmount)} tax)` : "") });
   return { ok: true };
 }
 // Returns { ok } (ok: false with an error when a student's own sale is
 // blocked by a waiting big event — see pendingBigEventFor).
-async function sellVehicle(classCode, vehId, username, rate) {
+async function sellVehicle(classCode, vehId, username, rate, expected) {
   const classRef = classesCol().doc(classCode);
-  let owner = null, payout = 0, vehName = "", blocked = false;
-  await fdb.runTransaction(async (t) => {
-    owner = null; blocked = false;
-    const snap = await t.get(classRef);
-    if (!snap.exists) return;
-    const cls = withNewModuleDefaults(snap.data());
-    const veh = cls.vehicles.find(v => v.id === vehId);
-    if (!veh) return;
-    veh.owners = veh.owners || [];
-    if (!veh.owners.includes(username)) return;
-    // A teacher repossessing it is never blocked — only the student
-    // selling their own while a big event has it at risk.
-    if (t29SessionStudent() === username && pendingBigEventFor(cls, username, "vehicle", vehId)) { blocked = true; return; }
-    const ownerRef = usersCol().doc(username);
-    const ownerSnap = await t.get(ownerRef);
-    if (!ownerSnap.exists) throw new Error("OWNER_NOT_FOUND");
-    const ownerData = ownerSnap.data();
-    owner = username;
-    vehName = veh.name;
-    // An explicit rate (e.g. the teacher's flat 90% forced-repossession
-    // rate) always wins. Otherwise — a student selling their own vehicle —
-    // fall back to the teacher-configured per-category sell-back rate.
-    const effectiveRate = rate !== undefined ? rate : (cls.sellBackRates[normalizeVehicleType(veh.type)] !== undefined ? cls.sellBackRates[normalizeVehicleType(veh.type)] : 0.85);
-    payout = Math.round(veh.price * effectiveRate * 100) / 100;
-    veh.owners = veh.owners.filter(o => o !== username);
-    if (ownerData.role !== "teacher" || payout > 0) {
-      t.update(ownerRef, { balance: Math.round(((Number(ownerData.balance) || 0) + payout) * 100) / 100 });
-    }
-    t.update(classRef, { vehicles: cls.vehicles });
-  });
-  if (blocked) return { ok: false, error: BIG_EVENT_BLOCK_MESSAGE };
-  if (owner) {
-    await logTxn(classCode, { type: "vehicle-sell", to: owner, amount: payout, note: `Sold back: ${vehName}` });
+  try {
+    return await fdb.runTransaction(async (t) => {
+      const snap = await t.get(classRef);
+      const cls = withNewModuleDefaults(snap.exists ? snap.data() : null);
+      if (!cls || cls.archived || cls.cvDeletionPending) return { ok: false, error: "This class is no longer available." };
+      const veh = cls?.vehicles.find(v => v.id === vehId);
+      if (!(veh?.owners || []).includes(username)) return { ok: false, error: "This vehicle is no longer owned by that student." };
+      if (t29SessionStudent() === username && pendingBigEventFor(cls, username, "vehicle", vehId))
+        return { ok: false, error: BIG_EVENT_BLOCK_MESSAGE };
+      const ownerRef = usersCol().doc(username);
+      const ownerSnap = await t.get(ownerRef);
+      if (!ownerSnap.exists) return { ok: false, error: "The vehicle owner's account could not be found." };
+      const ownerData = ownerSnap.data();
+      if (ownerData.cvDeletionPending || (ownerData.classCode && ownerData.classCode !== classCode)) return { ok: false, error: "The vehicle owner is no longer in this class." };
+      const effectiveRate = rate ?? cls.sellBackRates[normalizeVehicleType(veh.type)] ?? 0.85;
+      const price = transportAmount(veh.price);
+      const payout = price === null ? null : transportAmount(price * effectiveRate);
+      if (payout === null || !(effectiveRate >= 0 && effectiveRate <= 1)) return { ok: false, error: "This vehicle's refund is invalid." };
+      if (expected && (expected.price !== price || expected.payout !== payout)) {
+        return { ok: false, stale: true, error: "The confirmed refund changed. Review the updated amount before selling." };
+      }
+      const entry = buildLedgerEntry({ type: "vehicle-sell", to: username, amount: payout, note: `Sold back: ${veh.name}` });
+      veh.owners = veh.owners.filter(o => o !== username);
+      if (ownerData.role !== "teacher" || payout > 0) {
+        t.update(ownerRef, { balance: transportCashAfter(ownerData, payout),
+          ...reportFieldsForLedger(ownerData, username, cls.txns, [entry]) });
+      }
+      t.update(classRef, { vehicles: cls.vehicles, txns: appendBudgetLedger(t, classRef, cls, [entry]) });
+      return { ok: true, name: veh.name, payout };
+    });
+  } catch (e) {
+    return { ok: false, error: "The sale could not be saved. Check your vehicle and try again." };
   }
-  return { ok: !!owner };
 }
 
 // Teacher-set price/description for the class-wide truck licence. Students
 // must hold this licence (see buyTruckLicence) before they're allowed to
 // buy any vehicle of type "truck" — see the NO_LICENCE check in buyVehicle.
 async function setTruckLicenceConfig(classCode, price, description) {
-  const clean = { price: Math.max(0, Number(price) || 0), description: description || "" };
+  price = transportAmount(price);
+  if (price === null) throw new Error("Enter a valid licence cost.");
+  const clean = { price, description: description || "" };
   await classesCol().doc(classCode).update({ truckLicence: clean });
   return clean;
 }
 async function buyTruckLicence(username, classCode, opts) {
   const userRef = usersCol().doc(username);
   const classRef = classesCol().doc(classCode);
-  let price = 0, payRes = null;
   try {
     await fdb.runTransaction(async (t) => {
       const userSnap = await t.get(userRef);
@@ -655,25 +674,31 @@ async function buyTruckLicence(username, classCode, opts) {
       if (!userSnap.exists || !classSnap.exists) throw new Error("NOT_FOUND");
       const user = userSnap.data();
       const cls = withNewModuleDefaults(classSnap.data());
+      if (cls.archived || cls.cvDeletionPending || user.cvDeletionPending || (user.classCode && user.classCode !== classCode)) throw new Error("NOT_FOUND");
       if (user.truckLicence) throw new Error("ALREADY");
-      price = cls.truckLicence.price || 0;
+      const price = transportAmount(cls.truckLicence.price);
+      if (price === null) throw new Error("BAD_CASH");
+      if (opts?.expectedAmount !== undefined && opts.expectedAmount !== price) throw new Error("QUOTE_CHANGED");
       const isTeacher = user.role === "teacher";
-      payRes = { card: 0, cash: price };
-      if (!isTeacher) payRes = cardPayInTxn(user, cls, price, opts, true);
+      const payRes = isTeacher ? { card: 0, cash: price } : cardPayInTxn(user, cls, price, opts, true);
+      const entries = purchaseTxnParts(username, payRes, "Transport", { type: "truck-licence-buy", note: "Bought truck licence" }).map(buildLedgerEntry);
       const update = { truckLicence: true };
       if (!isTeacher) {
-        update.balance = Math.round((user.balance - payRes.cash) * 100) / 100;
+        update.balance = transportCashAfter(user, -payRes.cash);
         if (payRes.card > 0) update.creditCard = user.creditCard;
+        Object.assign(update, reportFieldsForLedger(user, username, cls.txns, entries));
       }
       t.update(userRef, update);
+      t.update(classRef, { txns: appendBudgetLedger(t, classRef, cls, entries) });
     });
   } catch (e) {
     { const cm = cardPayError(e); if (cm) return { ok: false, error: cm }; }
     if (e.message === "ALREADY") return { ok: false, error: "You already have a truck licence." };
     if (e.message === "BROKE") return { ok: false, error: "You don't have enough money for that." };
+    if (e.message === "QUOTE_CHANGED") return { ok: false, stale: true, error: "The licence cost changed. Review the new total before buying." };
+    if (e.message === "BAD_CASH") return { ok: false, error: "The licence cost or your balance could not be verified." };
     return { ok: false, error: "Something went wrong. Please try again." };
   }
-  await logPurchaseTxn(classCode, username, payRes, "Transport", { type: "truck-licence-buy", from: username, amount: price, note: "Bought truck licence" });
   return { ok: true };
 }
 // Teacher control to revoke a student's truck licence (e.g. from the
@@ -731,14 +756,15 @@ async function checkinTruckDrive(username, classCode, vehId) {
   }
   const userRef = usersCol().doc(username);
   const classRef = classesCol().doc(classCode);
-  let amount = 0, vehName = "";
   try {
-    await fdb.runTransaction(async (t) => {
+    return await fdb.runTransaction(async (t) => {
       const userSnap = await t.get(userRef);
       const classSnap = await t.get(classRef);
       if (!userSnap.exists || !classSnap.exists) throw new Error("GONE");
       const user = userSnap.data();
       const cls = withNewModuleDefaults(classSnap.data());
+      if (cls.archived || cls.cvDeletionPending || user.cvDeletionPending || (user.classCode && user.classCode !== classCode)) throw new Error("GONE");
+      if (user.role !== "teacher" && !user.truckLicence) throw new Error("NO_LICENCE");
       const veh = cls.vehicles.find(v => v.id === vehId);
       if (!veh) throw new Error("NOT_FOUND");
       if (normalizeVehicleType(veh.type) !== "truck") throw new Error("NOT_TRUCK");
@@ -748,22 +774,28 @@ async function checkinTruckDrive(username, classCode, vehId) {
       const checkins = user.truckCheckins || {};
       if (checkins[vehId] === todayKey) throw new Error("ALREADY");
 
-      amount = Number(veh.drivePayout) || 0;
-      vehName = veh.name;
-      const newBal = Math.round((user.balance + amount) * 100) / 100;
-      t.update(userRef, {
+      const amount = transportAmount(veh.drivePayout);
+      if (amount === null) throw new Error("BAD_PAYOUT");
+      const newBal = transportCashAfter(user, amount);
+      const update = {
         balance: newBal,
         [`truckCheckins.${vehId}`]: todayKey
-      });
+      };
+      if (!t29SvActive()) {
+        const receipt = buildLedgerEntry({ type: "truck-drive", to: username, amount, note: `Drove truck: ${veh.name}` });
+        Object.assign(update, reportFieldsForLedger(user, username, cls.txns || [], [receipt]));
+        t.update(classRef, { txns: appendBudgetLedger(t, classRef, cls, [receipt]) });
+      }
+      t.update(userRef, update);
+      return { ok: true, amount };
     });
   } catch (e) {
     if (e.message === "NOT_FOUND" || e.message === "NOT_OWNER") return { ok: false, error: "You don't own that truck." };
     if (e.message === "NOT_TRUCK") return { ok: false, error: "That vehicle isn't a truck." };
+    if (e.message === "NO_LICENCE") return { ok: false, error: "You need a truck licence before driving." };
     if (e.message === "ALREADY") return { ok: false, error: "You've already driven this truck today." };
     return { ok: false, error: "Something went wrong. Please try again." };
   }
-  await logTxn(classCode, { type: "truck-drive", to: username, amount, note: `Drove truck: ${vehName}` });
-  return { ok: true, amount };
 }
 
 /* ===================== Weekly transport expenses =====================
@@ -786,49 +818,59 @@ async function checkinTruckDrive(username, classCode, vehId) {
    (or in a class that's never touched this) just pays the flat fee,
    exactly as before this existed. */
 
-// Teacher-set flat weekly public transport fee every student owes by
-// default (see transportWeeklyAmount) — used whenever a student holds no
-// life event with its own fee override (see setPublicTransportFeeOverrides).
-async function setPublicTransportFee(classCode, amount, description) {
-  const clean = { amount: Math.max(0, Number(amount) || 0), description: (description || "").trim() };
-  const oldCls = await getClass(classCode).catch(() => null);
-  const oldAmt = Number(oldCls && oldCls.publicTransportFee && oldCls.publicTransportFee.amount) || 0;
-  await classesCol().doc(classCode).update({ publicTransportFee: clean });
-  if (oldAmt !== clean.amount) {
-    await t29NotifyStudents(classCode, { to: "all", icon: "car", tone: clean.amount > oldAmt ? "coral" : "mint",
-      title: "Your teacher changed the weekly public transport fee",
-      body: `It is now ${fmtMoney(clean.amount)} a week (was ${fmtMoney(oldAmt)}).`, href: "transport.html" });
-  }
+// Save the weekly fee and due day together so a payment sees one policy.
+async function setTransportSettings(classCode, amount, description, day) {
+  amount = transportAmount(amount);
+  if (amount === null || !DAY_NAMES.includes(day)) throw new Error("Enter a valid fare and select a payment day.");
+  const clean = { amount, description: (description || "").trim() };
+  const ref = classesCol().doc(classCode);
+  const before = await fdb.runTransaction(async t => {
+    const cls = (await t.get(ref)).data();
+    if (!cls || cls.archived || cls.cvDeletionPending) throw new Error("This class is no longer available.");
+    t.update(ref, { publicTransportFee: clean, transportDay: day });
+    return { amount: transportAmount(cls.publicTransportFee?.amount) || 0, day: transportDueDay(cls) };
+  });
+  const notices = [];
+  if (before.amount !== amount) notices.push({ to: "all", icon: "car", tone: amount > before.amount ? "coral" : "mint",
+    title: "Your teacher changed the weekly public transport fee",
+    body: `It is now ${fmtMoney(amount)} a week (was ${fmtMoney(before.amount)}).`, href: "transport.html" });
+  if (before.day !== day) notices.push({ to: "all", icon: "car", tone: "gold",
+    title: "Your teacher changed the transport payment day", body: `Transport expenses are now paid on ${day} (was ${before.day}).`, href: "transport.html" });
+  await t29NotifyStudents(classCode, notices);
   return clean;
 }
-// Teacher control for per-life-event public transport fees: `overrides` is
-// a { [lifeItemTemplateId]: amount } map, normally built from every life
-// item template currently in cls.lifeItems (see saveLifeFeeOverrides in
-// transport.js). Like setSellBackRates, the whole map is replaced in one
-// write rather than merged — the caller always sends back every row it
-// rendered, so a template dropped from the form (e.g. because its life
-// item was deleted) is correctly dropped here too. A blank/invalid entry
-// for a given id simply omits it, clearing that life event back to the
-// flat fee above.
-async function setPublicTransportFeeOverrides(classCode, overrides) {
-  const clean = {};
-  Object.keys(overrides || {}).forEach(id => {
-    const raw = overrides[id];
-    const n = Number(raw);
-    if (raw !== "" && raw !== null && raw !== undefined && isFinite(n) && n >= 0) {
-      clean[id] = Math.round(n * 100) / 100;
+// Update only the edited rows. An unavailable or changed row needs review;
+// settings made in another tab for other events remain intact.
+async function setPublicTransportFeeOverrides(classCode, changes) {
+  const ref = classesCol().doc(classCode);
+  const { clean, ids, flat } = await fdb.runTransaction(async t => {
+    const cls = (await t.get(ref)).data();
+    if (!cls || cls.archived || cls.cvDeletionPending) throw new Error("This class is no longer available.");
+    const active = new Set((cls.lifeItems || []).map(item => item.id));
+    const prior = cls.publicTransportFeeOverrides || {};
+    const clean = Object.fromEntries(Object.entries(prior).filter(([id]) => active.has(id)));
+    for (const [id, change] of Object.entries(changes)) {
+      if (!active.has(id) || String(prior[id] ?? "") !== change.expected) {
+        throw new Error("A life event's fare or availability changed. Reload to review the latest settings.");
+      }
+      if (change.amount === "") delete clean[id];
+      else {
+        const amount = transportAmount(change.amount);
+        if (amount === null) throw new Error("Enter valid fares for the edited life events.");
+        clean[id] = amount;
+      }
     }
+    const ids = [...new Set([...Object.keys(prior), ...Object.keys(clean)])].filter(id => prior[id] !== clean[id]);
+    if (ids.length) t.update(ref, { publicTransportFeeOverrides: clean });
+    return { clean, ids, flat: transportAmount(cls.publicTransportFee?.amount) || 0 };
   });
-  const oldCls = await getClass(classCode).catch(() => null);
-  const oldOv = (oldCls && oldCls.publicTransportFeeOverrides) || {};
-  await classesCol().doc(classCode).update({ publicTransportFeeOverrides: clean });
-  const ids = Array.from(new Set(Object.keys(oldOv).concat(Object.keys(clean)))).filter(id => oldOv[id] !== clean[id]);
   if (ids.length) {
-    const flat = Number(oldCls && oldCls.publicTransportFee && oldCls.publicTransportFee.amount) || 0;
-    const affected = await t29StudentsWhere(classCode, s => (s.lifeItems || []).some(it => ids.includes(it.templateId)));
-    await t29NotifyStudents(classCode, { to: affected, icon: "car", tone: "gold",
-      title: "Your teacher changed your public transport fee",
-      body: `The fee that goes with one of your life events was changed${flat ? ` (the usual fee is ${fmtMoney(flat)} a week)` : ""}. Check the Transport page for what you owe.`, href: "transport.html" });
+    try {
+      const affected = await t29StudentsWhere(classCode, s => (s.lifeItems || []).some(it => ids.includes(it.templateId)));
+      await t29NotifyStudents(classCode, { to: affected, icon: "car", tone: "gold",
+        title: "Your teacher changed your public transport fee",
+        body: `The fee that goes with one of your life events was changed${flat ? ` (the usual fee is ${fmtMoney(flat)} a week)` : ""}. Check the Transport page for what you owe.`, href: "transport.html" });
+    } catch (error) { console.warn("Could not send transport fee notices", error); }
   }
   return clean;
 }
@@ -849,28 +891,17 @@ function currentLifeTransportFee(cls, user) {
   // apart by their place in the list (grantLifeItem adds to the end).
   const eligible = ((user && user.lifeItems) || [])
     .map((it, i) => ({ it, i }))
-    .filter(x => x.it.templateId && overrides[x.it.templateId] !== undefined)
-    .sort((a, b) => (b.it.grantedAt || "").localeCompare(a.it.grantedAt || "") || b.i - a.i);
+    .filter(x => x.it?.templateId && Object.hasOwn(overrides, x.it.templateId))
+    .sort((a, b) => String(b.it.grantedAt || "").localeCompare(String(a.it.grantedAt || "")) || b.i - a.i);
   if (!eligible.length) return null;
   const chosen = eligible[0].it;
   return { amount: Math.max(0, Number(overrides[chosen.templateId]) || 0), name: chosen.name };
 }
-// Class-wide day transport expenses are payable on (like payDay/mortgageDay).
-async function setTransportDay(classCode, day) {
-  const oldCls = await getClass(classCode).catch(() => null);
-  const clean = DAY_NAMES.includes(day) ? day : "Fri";
-  await classesCol().doc(classCode).update({ transportDay: clean });
-  if (oldCls && oldCls.transportDay && oldCls.transportDay !== clean) {
-    await t29NotifyStudents(classCode, { to: "all", icon: "car", tone: "gold",
-      title: "Your teacher changed the transport payment day", body: `Transport expenses are now paid on ${clean} (was ${oldCls.transportDay}).`, href: "transport.html" });
-  }
-}
-
 // A student's comfiest owned vehicle — the only one whose weeklyExpense
 // and publicTransportOffsetPct count if they own more than one (see header
 // comment above). Returns null if they own nothing.
 function comfiestOwnedVehicle(vehicles, username) {
-  return (vehicles || []).filter(v => (v.owners || []).includes(username))
+  return (vehicles || []).filter(v => (v?.owners || []).includes(username))
     .reduce((best, v) => (!best || (Number(v.comfort) || 0) > (Number(best.comfort) || 0)) ? v : best, null);
 }
 
@@ -895,16 +926,19 @@ function transportWeeklyAmount(cls, user) {
 
 // Which ISO week the most recently-passed transport due day falls in —
 // same logic as lastMortgageDueWeekKey, just keyed off cls.transportDay.
-function lastTransportDueDateKey(cls) {
+function transportDueDay(cls) {
+  return DAY_NAMES.includes(cls.transportDay) ? cls.transportDay : "Fri";
+}
+function lastTransportDueDateKey(cls, now = trustedNow()) {
   const isoIdx = day => (DAY_NAMES.indexOf(day) + 6) % 7;
-  const dueIdx = isoIdx(cls.transportDay || "Fri");
-  const todayIdx = isoIdx(nzDayName());
+  const dueIdx = isoIdx(transportDueDay(cls));
+  const todayIdx = isoIdx(nzDayName(now));
   let daysSinceDue = todayIdx - dueIdx;
   if (daysSinceDue <= 0) daysSinceDue += 7;
-  return dateKeyPlusDays(nzDateKey(), -daysSinceDue);
+  return dateKeyPlusDays(nzDateKey(now), -daysSinceDue);
 }
-function lastTransportDueWeekKey(cls) {
-  return isoWeekKey(new Date(dateKeyToUTC(lastTransportDueDateKey(cls))));
+function lastTransportDueWeekKey(cls, now = trustedNow()) {
+  return isoWeekKey(new Date(dateKeyToUTC(lastTransportDueDateKey(cls, now))));
 }
 
 // The ISO week key of this student's currently-unpaid transport cycle, or
@@ -913,21 +947,21 @@ function lastTransportDueWeekKey(cls) {
 // the public transport fee applies to every student whether or not they
 // own a vehicle, but never for a due day before they joined the class.
 function overdueTransportWeekKey(user, cls) {
-  const weekKey = isoWeekKey();
+  const now = trustedNow(), weekKey = isoWeekKey(now);
   if ((user.transportLastWeekPaid || null) === weekKey) return null; // already paid this week
   // Nothing to pay (no fee set, or it's fully offset by their vehicle)
   // means nothing can be overdue — a $0 week is only left unmarked because
   // the student didn't open Transport on the due day to settle it.
-  if (transportWeeklyAmount(cls, user).total <= 0) return null;
+  if (!(transportWeeklyAmount(cls, user).total > 0)) return null;
   const startTimes = [cls.createdAt, user.joinedAt];
   // Older accounts have no joinedAt. A retained welcome record still
   // identifies their start; a restart also starts a fresh billing period.
   (cls.txns || []).forEach(t => {
-    if (t.type === "welcome" && t.to === user.username) startTimes.push(t.ts);
+    if (t?.type === "welcome" && t.to === user.username) startTimes.push(t.ts);
   });
   const starts = startTimes.filter(t => Number.isFinite(t) && t > 0);
-  if (starts.length && lastTransportDueDateKey(cls) < nzDateKey(new Date(Math.max(...starts)))) return null;
-  const lastDueWeekKey = lastTransportDueWeekKey(cls);
+  if (starts.length && lastTransportDueDateKey(cls, now) < nzDateKey(new Date(Math.max(...starts)))) return null;
+  const lastDueWeekKey = lastTransportDueWeekKey(cls, now);
   if (lastDueWeekKey === weekKey) return weekKey; // this week's due day already passed
   if ((user.transportLastWeekPaid || null) === lastDueWeekKey) return null; // that earlier cycle was paid
   return lastDueWeekKey; // an earlier due day passed without payment and hasn't been caught up since
@@ -951,41 +985,50 @@ function isTransportPaymentOverdue(user, cls) {
 async function payTransportExpenses(username, classCode, opts) {
   const userRef = usersCol().doc(username);
   const classRef = classesCol().doc(classCode);
-  let breakdown = null, payRes = null;
+  let breakdown;
   try {
-    await fdb.runTransaction(async (t) => {
+    breakdown = await fdb.runTransaction(async (t) => {
       const userSnap = await t.get(userRef);
       const classSnap = await t.get(classRef);
       if (!userSnap.exists || !classSnap.exists) throw new Error("NOT_FOUND");
       const user = userSnap.data();
       const cls = withNewModuleDefaults(classSnap.data());
-      const weekKey = isoWeekKey();
-      if ((cls.transportDay || "Fri") !== nzDayName()) throw new Error("WRONG_DAY");
+      if (cls.archived || cls.cvDeletionPending || user.cvDeletionPending || (user.classCode && user.classCode !== classCode)) throw new Error("NOT_FOUND");
+      const now = trustedNow(), weekKey = isoWeekKey(now);
+      if (opts?.expectedWeek !== undefined && opts.expectedWeek !== weekKey) throw new Error("AMOUNT_CHANGED");
+      if (transportDueDay(cls) !== nzDayName(now)) throw new Error("WRONG_DAY");
       if ((user.transportLastWeekPaid || null) === weekKey) throw new Error("ALREADY_PAID");
-      breakdown = transportWeeklyAmount(cls, Object.assign({ username }, user));
+      const breakdown = transportWeeklyAmount(cls, Object.assign({ username }, user));
       const amt = breakdown.total;
+      if (transportAmount(amt) === null) throw new Error("BAD_CASH");
       if (opts?.zeroOnly && amt !== 0) throw new Error("AMOUNT_CHANGED");
-      payRes = { card: 0, cash: amt };
-      if (amt > 0) payRes = cardPayInTxn(user, cls, amt, opts, true);
+      if (opts?.expectedAmount !== undefined && opts.expectedAmount !== amt) throw new Error("AMOUNT_CHANGED");
       const update = { transportLastWeekPaid: weekKey };
       if (amt > 0) {
-        update.balance = Math.round((user.balance - payRes.cash) * 100) / 100;
+        const payRes = cardPayInTxn(user, cls, amt, opts, true);
+        update.balance = transportCashAfter(user, -payRes.cash);
         if (payRes.card > 0) update.creditCard = user.creditCard;
+        if (!t29SvActive()) {
+          const parts = [];
+          if (breakdown.vehicleExpense > 0) parts.push(`${fmtMoney(breakdown.vehicleExpense)} vehicle upkeep`);
+          if (breakdown.publicFeeDue > 0) parts.push(`${fmtMoney(breakdown.publicFeeDue)} public transport`);
+          const entries = purchaseTxnParts(username, payRes, "Transport", { type: "transport-expense",
+            scheduled: true, note: `Weekly transport expenses (${parts.join(" + ") || "none"})` }).map(buildLedgerEntry);
+          Object.assign(update, reportFieldsForLedger(user, username, cls.txns, entries));
+          t.update(classRef, { txns: appendBudgetLedger(t, classRef, cls, entries) });
+        }
       }
       t.update(userRef, update);
+      return breakdown;
     });
   } catch (e) {
     { const cm = cardPayError(e); if (cm) return { ok: false, error: cm }; }
     if (e.message === "WRONG_DAY") return { ok: false, error: "Transport expenses can only be paid on their due day." };
     if (e.message === "ALREADY_PAID") return { ok: false, error: "You've already paid this week." };
     if (e.message === "BROKE") return { ok: false, error: "You don't have enough cash for this week's transport expenses." };
+    if (e.message === "BAD_CASH") return { ok: false, error: "This week's transport total or your balance could not be verified." };
+    if (e.message === "AMOUNT_CHANGED") return { ok: false, stale: true, error: "The transport bill or week changed. Review the updated amount before paying." };
     return { ok: false, error: "Something went wrong. Please try again." };
-  }
-  if (breakdown.total > 0) {
-    const parts = [];
-    if (breakdown.vehicleExpense > 0) parts.push(`${fmtMoney(breakdown.vehicleExpense)} vehicle upkeep`);
-    if (breakdown.publicFeeDue > 0) parts.push(`${fmtMoney(breakdown.publicFeeDue)} public transport`);
-    await logPurchaseTxn(classCode, username, payRes, "Transport", { type: "transport-expense", scheduled: true, from: username, amount: breakdown.total, note: `Weekly transport expenses (${parts.join(" + ") || "none"})` });
   }
   return { ok: true, amount: breakdown.total, breakdown };
 }
@@ -1005,6 +1048,7 @@ async function resolveTransportOverdue(classCode, username) {
       if (!userSnap.exists || !classSnap.exists) throw new Error("NOT_FOUND");
       const user = Object.assign({ username }, userSnap.data());
       const cls = withNewModuleDefaults(classSnap.data());
+      if (cls.archived || cls.cvDeletionPending || user.cvDeletionPending || (user.classCode && user.classCode !== classCode)) throw new Error("NOT_FOUND");
       const overdueWeekKey = overdueTransportWeekKey(user, cls);
       if (!overdueWeekKey) throw new Error("NOT_OVERDUE");
       resolved = true;
@@ -1074,7 +1118,8 @@ const INSURANCE_TYPES = {
 };
 
 function insuranceTypeInfo(coverage, type) {
-  return (INSURANCE_TYPES[coverage] || []).find(x => x.key === type) || null;
+  const types = Object.hasOwn(INSURANCE_TYPES, coverage) ? INSURANCE_TYPES[coverage] : [];
+  return types.find(x => x.key === type) || null;
 }
 
 function insuranceTypeLabel(coverage, type) {
@@ -1088,7 +1133,8 @@ function insuranceTypeCoversText(coverage, type) {
 }
 
 function insuranceIncidentInfo(coverage, incident) {
-  return (INSURANCE_INCIDENTS[coverage] || []).find(x => x.key === incident) || null;
+  const incidents = Object.hasOwn(INSURANCE_INCIDENTS, coverage) ? INSURANCE_INCIDENTS[coverage] : [];
+  return incidents.find(x => x.key === incident) || null;
 }
 
 // An event's incident(s) as a list. A transport event can have several
@@ -1186,8 +1232,8 @@ function insurancePlanName(p) {
 function insuranceCompaniesOf(cls) {
   const map = new Map();
   (cls.insurancePlans || []).forEach(p => {
-    if (!p.companyId || !INSURANCE_TYPES[p.coverage]) return;
-    if (!map.has(p.companyId)) map.set(p.companyId, { id: p.companyId, name: p.company || "Insurance company", coverage: p.coverage, plans: [] });
+    if (!p?.companyId || !Object.hasOwn(INSURANCE_TYPES, p.coverage)) return;
+    if (!map.has(p.companyId)) map.set(p.companyId, { id: p.companyId, name: String(p.company || "Insurance company"), coverage: p.coverage, plans: [] });
     map.get(p.companyId).plans.push(p);
   });
   return [...map.values()];
@@ -1197,10 +1243,13 @@ function insuranceCompaniesOf(cls) {
 // company of the same coverage (by id), or a brand-new one when companyId
 // is "new" and a name is given. Any other plan never has one.
 function planCompanyFields(cls, coverage, companyId, companyName) {
-  if (!INSURANCE_TYPES[coverage]) return { companyId: null, company: null };
-  const existing = insuranceCompaniesOf(cls).find(c => c.id === companyId && c.coverage === coverage);
-  if (existing) return { companyId: existing.id, company: existing.name };
+  if (!Object.hasOwn(INSURANCE_TYPES, coverage)) return { companyId: null, company: null };
+  const companies = insuranceCompaniesOf(cls).filter(c => c.coverage === coverage);
   const name = String(companyName || "").trim().slice(0, 60);
+  const existing = companyId === "new" && name
+    ? companies.find(c => c.name.trim().toLowerCase() === name.toLowerCase())
+    : companies.find(c => c.id === companyId);
+  if (existing) return { companyId: existing.id, company: existing.name };
   if (companyId === "new" && name) return { companyId: uid("insco"), company: name };
   return { companyId: null, company: null };
 }
@@ -1209,6 +1258,29 @@ function planCompanyFields(cls, coverage, companyId, companyName) {
 // its type (e.g. "Comprehensive Insurance").
 function cleanPlanName(name, coverage, insType) {
   return String(name || "").trim() || insuranceTypeLabel(coverage, insType) || "Insurance plan";
+}
+
+// Used for both a saved edit and the confirmation before signing up. An old
+// tab must not overwrite, or sign a student up for, newly changed terms.
+function insurancePlanRevision(plan) {
+  return JSON.stringify([plan.name, plan.companyId, plan.company, plan.coverage, plan.insType, plan.price,
+    plan.excess, plan.signupFee, plan.stars, plan.description, plan.active]);
+}
+
+function insurancePlanFields(cls, plan) {
+  const coverage = plan.coverage || "general";
+  const grouped = Object.hasOwn(INSURANCE_TYPES, coverage);
+  const insType = cleanInsuranceType(coverage, plan.insType);
+  if ((grouped && !insType) || (!grouped && !["general", "jobs"].includes(coverage))) throw new Error("INSURANCE_TYPE");
+  const company = planCompanyFields(cls, coverage, plan.companyId, plan.companyName);
+  if (grouped && !company.companyId) throw new Error("INSURANCE_COMPANY");
+  const amounts = [plan.price, plan.excess, plan.signupFee].map(raw => Math.round(Number(raw ?? 0) * 100));
+  if (amounts.some(cents => !Number.isSafeInteger(cents) || cents < 0)) throw new Error("INSURANCE_PRICE");
+  const [price, excess, signupFee] = amounts.map(cents => cents / 100);
+  const stars = Number(plan.stars ?? 0);
+  if (!Number.isInteger(stars) || stars < 0 || stars > 5) throw new Error("INSURANCE_STARS");
+  return { name: cleanPlanName(plan.name, coverage, insType).slice(0, 100), price, excess, signupFee, stars,
+    coverage, insType, ...company, description: String(plan.description || "").trim().slice(0, 300) };
 }
 
 // An event's list of covered types for saving: only real types for that
@@ -1358,13 +1430,15 @@ function propertyWriteOffAmounts(cls, prop) {
 // write-off both studentPays and payout reflect it.
 function insuranceClaimOptions(cls, user, coverage, cover, cost, entry) {
   const r2 = n => Math.round(n * 100) / 100;
-  const loss = Math.max(0, Number(cost) || 0);
+  const rawLoss = Number(cost ?? 0);
+  if (!Number.isSafeInteger(Math.round(rawLoss * 100))) return [];
+  const loss = Math.max(0, rawLoss);
   const typed = Array.isArray(cover) && cover.length > 0;
   const incident = entry && entry.incident ? entry.incident : null;
   const username = (entry && entry.studentUser) || user.username;
   const asset = eventAssetNow(cls, username, coverage, entry);
-  return (user.insurance || [])
-    .map(id => (cls.insurancePlans || []).find(p => p.id === id))
+  return [...new Set(Array.isArray(user.insurance) ? user.insurance : [])]
+    .map(id => (cls.insurancePlans || []).find(p => p?.id === id))
     .filter(p => p && p.coverage === coverage)
     .map(plan => {
       const row = typed ? cover.find(c => c.type === plan.insType) : null;
@@ -1374,13 +1448,16 @@ function insuranceClaimOptions(cls, user, coverage, cover, cost, entry) {
       // plan pays the whole cost, so it has to cover all of them.
       if (plan.insType && !typeCoversIncident(coverage, plan.insType, incident, !typed)) return null;
       if (coverage === "transport" && plan.insType && !typeFitsVehicle(coverage, plan.insType, asset.vehicleType)) return null;
-      const excess = Math.max(0, Number(plan.excess) || 0);
+      const rawExcess = Number(plan.excess ?? 0);
+      if (!Number.isSafeInteger(Math.round(rawExcess * 100))) return null;
+      const excess = Math.max(0, rawExcess);
       if (typed && isHouseWriteOff(coverage, plan.insType, incident)) {
         const property = asset.property;
         if (!property) return null; // no house of theirs to write off (sold it, or they rent)
         const w = propertyWriteOffAmounts(cls, property);
         const contents = incident === "both" ? Math.max(0, Number(row.payout) || 0) : 0;
         const net = r2(w.market + contents - w.mortgagePayoff - w.breakFee - excess);
+        if (!Number.isSafeInteger(Math.round(net * 100))) return null;
         return { plan, writeOff: true, property, houseValue: w.market, contents, mortgagePayoff: w.mortgagePayoff,
           breakFee: w.breakFee, excess, net, covered: loss, uncovered: 0, studentPays: r2(-net), payout: net };
       }
@@ -1440,70 +1517,57 @@ async function addInsurancePlan(classCode, plan) {
   await fdb.runTransaction(async (t) => {
     added = null; // reset every attempt — this callback can be retried
     const snap = await t.get(classRef);
-    if (!snap.exists) return;
+    if (!snap.exists) throw new Error("INSURANCE_CLASS");
     const cls = withNewModuleDefaults(snap.data());
-    const coverage = plan.coverage || "general";
-    const insType = cleanInsuranceType(coverage, plan.insType);
-    cls.insurancePlans.push({
-      id: uid("ins"), name: cleanPlanName(plan.name, coverage, insType), price: Math.max(0, Number(plan.price) || 0),
-      excess: Math.max(0, Number(plan.excess) || 0), coverage,
-      insType,
-      ...planCompanyFields(cls, coverage, plan.companyId, plan.companyName),
-      description: plan.description || "", stars: Math.max(0, Math.min(5, Number(plan.stars) || 0)),
-      signupFee: Math.max(0, Number(plan.signupFee) || 0),
-      active: true
-    });
+    if (cls.archived || cls.cvDeletionPending) throw new Error("INSURANCE_CLASS");
+    added = { id: uid("ins"), ...insurancePlanFields(cls, plan), active: true };
+    cls.insurancePlans.push(added);
     t.update(classRef, { insurancePlans: cls.insurancePlans });
-    added = cls.insurancePlans[cls.insurancePlans.length - 1];
   });
   if (added) {
     await t29NotifyStudents(classCode, { to: "all", icon: "shield", tone: "navy",
       title: `Your teacher added a new insurance plan: ${added.name}`,
       body: `${fmtMoney(added.price)} per week, with a ${fmtMoney(added.excess)} excess. See it on the Insurance page.`, href: "insurance.html" });
   }
+  return added;
 }
-async function removeInsurancePlan(classCode, planId) {
+async function removeInsurancePlan(classCode, planId, expected) {
   const classRef = classesCol().doc(classCode);
   let gone = null;
   await fdb.runTransaction(async (t) => {
     gone = null; // reset every attempt — this callback can be retried
     const snap = await t.get(classRef);
-    if (!snap.exists) return;
+    if (!snap.exists) throw new Error("INSURANCE_CLASS");
     const cls = withNewModuleDefaults(snap.data());
-    const target = cls.insurancePlans.find(p => p.id === planId);
-    if (target) gone = target.name;
-    cls.insurancePlans = cls.insurancePlans.filter(p => p.id !== planId);
+    if (cls.archived || cls.cvDeletionPending) throw new Error("INSURANCE_CLASS");
+    const target = cls.insurancePlans.find(p => p?.id === planId);
+    if (!target) throw new Error("INSURANCE_PLAN");
+    if (expected && insurancePlanRevision(target) !== expected) throw new Error("INSURANCE_CHANGED");
+    gone = target.name;
+    cls.insurancePlans = cls.insurancePlans.filter(p => p?.id !== planId);
     t.update(classRef, { insurancePlans: cls.insurancePlans });
   });
   if (gone) {
     const subs = await t29StudentsWhere(classCode, s => (s.insurance || []).includes(planId));
     await t29NotifyStudents(classCode, { to: subs, icon: "shield", tone: "coral",
       title: `Your teacher removed the insurance plan ${gone}`,
-      body: "You are no longer covered by it, so you may want to pick another plan.", href: "insurance.html" });
+      body: "You are no longer covered by it. Review any recurring payment you set up for it in Bank.", href: "insurance.html" });
   }
 }
-async function editInsurancePlan(classCode, planId, plan) {
+async function editInsurancePlan(classCode, planId, plan, expected) {
   const classRef = classesCol().doc(classCode);
   let before = null, after = null; // what the teacher changed, for the subscribers' notification
   await fdb.runTransaction(async (t) => {
     before = null; after = null; // reset every attempt — this callback can be retried
     const snap = await t.get(classRef);
-    if (!snap.exists) return;
+    if (!snap.exists) throw new Error("INSURANCE_CLASS");
     const cls = withNewModuleDefaults(snap.data());
-    const idx = cls.insurancePlans.findIndex(p => p.id === planId);
-    if (idx === -1) return;
+    if (cls.archived || cls.cvDeletionPending) throw new Error("INSURANCE_CLASS");
+    const idx = cls.insurancePlans.findIndex(p => p?.id === planId);
+    if (idx === -1) throw new Error("INSURANCE_PLAN");
     const existing = cls.insurancePlans[idx];
-    const coverage = plan.coverage || "general";
-    const insType = cleanInsuranceType(coverage, plan.insType);
-    cls.insurancePlans[idx] = {
-      ...existing,
-      name: cleanPlanName(plan.name, coverage, insType), price: Math.max(0, Number(plan.price) || 0),
-      excess: Math.max(0, Number(plan.excess) || 0), coverage,
-      insType,
-      ...planCompanyFields(cls, coverage, plan.companyId, plan.companyName),
-      description: plan.description || "", stars: Math.max(0, Math.min(5, Number(plan.stars) || 0)),
-      signupFee: Math.max(0, Number(plan.signupFee) || 0)
-    };
+    if (expected && insurancePlanRevision(existing) !== expected) throw new Error("INSURANCE_CHANGED");
+    cls.insurancePlans[idx] = { ...existing, ...insurancePlanFields(cls, plan) };
     t.update(classRef, { insurancePlans: cls.insurancePlans });
     before = existing; after = cls.insurancePlans[idx];
   });
@@ -1516,28 +1580,43 @@ async function editInsurancePlan(classCode, planId, plan) {
     if ((Number(before.stars) || 0) !== after.stars) parts.push(`lifestyle stars ${before.stars || 0} → ${after.stars}`);
     if ((Number(before.signupFee) || 0) !== after.signupFee) parts.push(`sign-up fee ${m(before.signupFee || 0)} → ${m(after.signupFee)}`);
     if ((before.description || "") !== after.description) parts.push("its description changed");
+    if (before.companyId !== after.companyId && after.company) parts.push(`moved to ${after.company}`);
     if (parts.length) {
       const subs = await t29StudentsWhere(classCode, s => (s.insurance || []).includes(planId));
       const priceUp = after.price > (Number(before.price) || 0);
       await t29NotifyStudents(classCode, { to: subs, icon: "shield", tone: after.price === (Number(before.price) || 0) ? "gold" : (priceUp ? "coral" : "mint"),
-        title: `Your teacher changed your insurance plan: ${before.name}`, body: parts.join("; ") + ".", href: "insurance.html" });
+        title: `Your teacher changed your insurance plan: ${before.name}`,
+        body: parts.join("; ") + (after.price !== (Number(before.price) || 0) ? ". Review any recurring payment you set up in Bank." : "."),
+        href: "insurance.html" });
     }
   }
+  return after;
 }
 // Renames a company - every plan under it carries the name, so all of
 // them are updated together.
-async function renameInsuranceCompany(classCode, companyId, name) {
+async function renameInsuranceCompany(classCode, companyId, name, expectedName) {
   const clean = String(name || "").trim().slice(0, 60);
-  if (!clean) return;
+  if (!clean) throw new Error("INSURANCE_COMPANY_NAME");
   const classRef = classesCol().doc(classCode);
   let oldName = "", ids = [];
   await fdb.runTransaction(async (t) => {
     oldName = ""; ids = []; // reset every attempt — this callback can be retried
     const snap = await t.get(classRef);
-    if (!snap.exists) return;
+    if (!snap.exists) throw new Error("INSURANCE_CLASS");
     const cls = withNewModuleDefaults(snap.data());
-    cls.insurancePlans.forEach(p => { if (p.companyId === companyId) { if (p.company !== clean) { oldName = p.company; ids.push(p.id); } p.company = clean; } });
-    t.update(classRef, { insurancePlans: cls.insurancePlans });
+    if (cls.archived || cls.cvDeletionPending) throw new Error("INSURANCE_CLASS");
+    const companies = insuranceCompaniesOf(cls);
+    const company = companies.find(c => c.id === companyId);
+    if (!company) throw new Error("INSURANCE_COMPANY");
+    if (expectedName !== undefined && company.name !== expectedName) throw new Error("INSURANCE_CHANGED");
+    if (companies.some(c => c.id !== companyId && c.coverage === company.coverage && c.name.toLowerCase() === clean.toLowerCase())) {
+      throw new Error("INSURANCE_COMPANY_EXISTS");
+    }
+    oldName = company.name;
+    company.plans.forEach(p => {
+      if (p.company !== clean) { ids.push(p.id); p.company = clean; }
+    });
+    if (ids.length) t.update(classRef, { insurancePlans: cls.insurancePlans });
   });
   if (ids.length) {
     const subs = await t29StudentsWhere(classCode, s => (s.insurance || []).some(id => ids.includes(id)));
@@ -1546,16 +1625,20 @@ async function renameInsuranceCompany(classCode, companyId, name) {
   }
 }
 // Removes a company and every plan under it (same as removing each plan).
-async function removeInsuranceCompany(classCode, companyId) {
+async function removeInsuranceCompany(classCode, companyId, expectedPlanIds) {
   const classRef = classesCol().doc(classCode);
   let removed = [];
   await fdb.runTransaction(async (t) => {
     removed = []; // reset every attempt — this callback can be retried
     const snap = await t.get(classRef);
-    if (!snap.exists) return;
+    if (!snap.exists) throw new Error("INSURANCE_CLASS");
     const cls = withNewModuleDefaults(snap.data());
-    removed = cls.insurancePlans.filter(p => p.companyId === companyId).map(p => ({ id: p.id, name: p.name, company: p.company }));
-    cls.insurancePlans = cls.insurancePlans.filter(p => p.companyId !== companyId);
+    if (cls.archived || cls.cvDeletionPending) throw new Error("INSURANCE_CLASS");
+    removed = cls.insurancePlans.filter(p => p?.companyId === companyId).map(p => ({ id: p.id, name: p.name, company: p.company }));
+    if (!removed.length) throw new Error("INSURANCE_COMPANY");
+    const ids = new Set(expectedPlanIds);
+    if (expectedPlanIds && (removed.length !== ids.size || removed.some(p => !ids.has(p.id)))) throw new Error("INSURANCE_CHANGED");
+    cls.insurancePlans = cls.insurancePlans.filter(p => p?.companyId !== companyId);
     t.update(classRef, { insurancePlans: cls.insurancePlans });
   });
   if (removed.length) {
@@ -1563,7 +1646,7 @@ async function removeInsuranceCompany(classCode, companyId) {
     const subs = await t29StudentsWhere(classCode, s => (s.insurance || []).some(id => ids.includes(id)));
     await t29NotifyStudents(classCode, { to: subs, icon: "shield", tone: "coral",
       title: `Your teacher removed the insurance company ${removed[0].company || ""}`.trim(),
-      body: "Its plans are gone, so you are no longer covered by them. You may want to pick another plan.", href: "insurance.html" });
+      body: "You are no longer covered by its plans. Review any recurring payments you set up for them in Bank.", href: "insurance.html" });
   }
 }
 
@@ -1694,7 +1777,7 @@ function jobQuizGradeOne(q, a) {
   return a !== undefined && a !== null && a !== "" && Number(a) === q.correct;
 }
 // answers = { [questionId]: chosen option number (as first created) or typed text }
-async function jobQuizSubmit(username, classCode, answers) {
+async function jobQuizSubmit(username, classCode, answers, shown) {
   const userRef = usersCol().doc(username), classRef = classesCol().doc(classCode);
   let res = null;
   try {
@@ -1706,12 +1789,13 @@ async function jobQuizSubmit(username, classCode, answers) {
       const job = (cls.jobs || []).find(j => j.id === user.jobId);
       _jobLogGate(job, "quiz");
       const s = jobLogSettings(job), today = nzDateKey();
+      const qs = jobQuizToday(job, username, today);
+      if (shown && (shown.jobId !== job.id || shown.date !== today || shown.questions !== JSON.stringify(qs))) throw new Error("QUIZ_CHANGED");
       const days = _jobLogPrune(user.jobLog && user.jobLog.days, today);
       const prev = days[today] && days[today].j === job.id ? days[today] : { tries: 0, ok: false };
       if (prev.ok) throw new Error("ALREADY");
       if (s.freq === "weekly" && jobLogStatus(user, job, cls).done > 0) throw new Error("ALREADY_WEEK");
       if ((prev.tries || 0) >= s.attempts) throw new Error("NO_TRIES");
-      const qs = jobQuizToday(job, username, today);
       if (!qs.length) throw new Error("NO_QUESTIONS");
       const wrong = qs.filter(q => !jobQuizGradeOne(q, answers && answers[q.id])).map(q => q.id);
       const passed = wrong.length === 0, tries = (prev.tries || 0) + 1;
@@ -1720,7 +1804,10 @@ async function jobQuizSubmit(username, classCode, answers) {
       t.update(userRef, { jobLog: { days } });
       res = { ok: true, passed, wrong, total: qs.length, tries, triesLeft: Math.max(0, s.attempts - tries), at: days[today].at || "" };
     });
-  } catch (e) { return _jobLogFail(e); }
+  } catch (e) {
+    if (e.message === "QUIZ_CHANGED") return { ok: false, changed: true, error: "Your job questionnaire changed. Close it and reopen it to get your current questions." };
+    return _jobLogFail(e);
+  }
   return res || { ok: false, error: "Something went wrong. Please try again." };
 }
 
@@ -1990,63 +2077,75 @@ async function denySideHustleChange(username, reason) {
   return { ok: true };
 }
 
+function sideHustleCheckinQuote(hustle, hour, streak, user) {
+  const base = Number(hustle.payouts?.[hour]);
+  if (!(base > 0) || !Number.isFinite(base)) return null;
+  const bonus = sideHustleStreakBonus(hustle, streak);
+  const boost = 1 + (getLifeBenefitTotals(user).incomePercent || 0) / 100;
+  const cents = Math.round((base + bonus) * boost * 100);
+  if (!Number.isSafeInteger(cents)) return null;
+  return { amount: cents / 100, bonus: Math.round(bonus * boost * 100) / 100 };
+}
+
 // Pays out if the student is inside their 15-minute check-in window and
 // hasn't already checked in today (NZ calendar day).
 async function checkinSideHustle(username, classCode) {
-  if (await isModuleLockedForStudent(username, classCode, "sidehustle")) {
-    return { ok: false, error: "Side hustles are locked for you right now. Check the message on your dashboard for what will unlock them." };
-  }
   const userRef = usersCol().doc(username);
   const classRef = classesCol().doc(classCode);
-  let amount = 0, hustleName = "", streak = 0, bonus = 0;
   try {
-    await fdb.runTransaction(async (t) => {
+    return await fdb.runTransaction(async (t) => {
       const userSnap = await t.get(userRef);
       const classSnap = await t.get(classRef);
       if (!userSnap.exists || !classSnap.exists) throw new Error("GONE");
       const user = userSnap.data();
       const cls = withNewModuleDefaults(classSnap.data());
+      if (isModuleLockedForStudentFromData(cls, user, username, "sidehustle")) throw new Error("LOCKED");
       const sh = user.sideHustle;
       if (!sh || !sh.hustleId) throw new Error("NO_HUSTLE");
       const hustle = cls.sideHustles.find(h => h.id === sh.hustleId);
       if (!hustle) throw new Error("NO_HUSTLE");
 
-      const { hour, minute } = nzHourMinute();
+      const now = trustedNow();
+      const { hour, minute } = nzHourMinute(now);
       if (hour !== sh.checkinHour || minute > 15) throw new Error("WRONG_TIME");
 
-      const todayKey = nzDateKey();
+      const todayKey = nzDateKey(now);
       if (sh.lastCheckin === todayKey) throw new Error("ALREADY");
 
       // Checking in the day after the last check-in extends the streak; a longer gap starts it again at 1.
-      streak = sideHustleStreakAfterCheckin(sh, todayKey);
-      const baseAmt = Math.max(0, Number(hustle.payouts[sh.checkinHour]) || 0);
-      const bonusAmt = baseAmt > 0 ? sideHustleStreakBonus(hustle, streak) : 0;
-      const boost = 1 + (getLifeBenefitTotals(user).incomePercent || 0) / 100; // job income boost covers the bonus too
-      amount = Math.round((baseAmt + bonusAmt) * boost * 100) / 100;
-      bonus = Math.round(bonusAmt * boost * 100) / 100;
-      hustleName = hustle.name;
-      const newBal = Math.round((user.balance + amount) * 100) / 100;
-      t.update(userRef, {
+      const streak = sideHustleStreakAfterCheckin(sh, todayKey);
+      const quote = sideHustleCheckinQuote(hustle, hour, streak, user);
+      if (!quote) throw new Error("NO_HOUR");
+      const { amount, bonus } = quote;
+      const newBal = Math.round(((Number(user.balance) || 0) + amount) * 100) / 100;
+      const update = {
         balance: newBal,
         "sideHustle.lastCheckin": todayKey,
         "sideHustle.streak": streak
-      });
+      };
+      if (!t29SvActive()) {
+        const note = `Side hustle check-in: ${hustle.name}${bonus > 0 ? ` (day ${streak} streak, includes ${fmtMoney(bonus)} bonus)` : ""}`;
+        const receipt = buildLedgerEntry({ type: "side-hustle", to: username, amount, note });
+        Object.assign(update, reportFieldsForLedger(user, username, cls.txns || [], [receipt]));
+        t.update(classRef, { txns: appendBudgetLedger(t, classRef, cls, [receipt]) });
+      }
+      t.update(userRef, update);
+      return { ok: true, amount, streak, bonus };
     });
   } catch (e) {
+    if (e.message === "LOCKED") return { ok: false, error: "Side hustles are locked for you right now. Check the message on your dashboard for what will unlock them." };
     if (e.message === "NO_HUSTLE") return { ok: false, error: "Pick a side hustle and check-in time first." };
+    if (e.message === "NO_HOUR") return { ok: false, error: "This check-in hour is no longer offered. Pick another time or ask your teacher." };
     if (e.message === "WRONG_TIME") return { ok: false, error: "You can only check in within 15 minutes after your chosen time." };
     if (e.message === "ALREADY") return { ok: false, error: "You've already checked in today." };
     return { ok: false, error: "Something went wrong. Please try again." };
   }
-  await logTxn(classCode, { type: "side-hustle", to: username, amount, note: `Side hustle check-in: ${hustleName}${bonus > 0 ? ` (day ${streak} streak, includes ${fmtMoney(bonus)} bonus)` : ""}` });
-  return { ok: true, amount, streak, bonus };
 }
 
 async function buyInsurance(username, classCode, planId, opts) {
   const userRef = usersCol().doc(username);
   const classRef = classesCol().doc(classCode);
-  let planName = "";
-  let fee = 0, payRes = null;
+  let fee = 0;
   try {
     await fdb.runTransaction(async (t) => {
       const userSnap = await t.get(userRef);
@@ -2054,28 +2153,42 @@ async function buyInsurance(username, classCode, planId, opts) {
       if (!userSnap.exists || !classSnap.exists) throw new Error("NOT_FOUND");
       const user = userSnap.data();
       const cls = withNewModuleDefaults(classSnap.data());
-      const plan = cls.insurancePlans.find(p => p.id === planId && p.active);
-      if (!plan) throw new Error("NOT_FOUND");
+      if (user.role !== "student" || (user.classCode && user.classCode !== classCode) || cls.archived || cls.cvDeletionPending || user.cvDeletionPending) {
+        throw new Error("INSURANCE_CLASS");
+      }
+      const plan = cls.insurancePlans.find(p => p?.id === planId && p.active !== false);
+      if (!plan) throw new Error("INSURANCE_PLAN");
       // Insurance taken out after a big event happened can't be used to
       // cover it — the event has to be answered first.
-      if (user.role !== "teacher" && hasPendingBigEvent(cls, username)) throw new Error("BIG_EVENT");
-      user.insurance = user.insurance || [];
+      if (hasPendingBigEvent(cls, username)) throw new Error("BIG_EVENT");
+      user.insurance = Array.isArray(user.insurance) ? user.insurance : [];
       if (user.insurance.includes(planId)) throw new Error("ALREADY");
-      planName = insurancePlanName(plan);
-      fee = Math.max(0, Number(plan.signupFee) || 0);
-      const lifeVid = user.role === "teacher" ? "" : ((opts && opts.lifeVoucherId) || "");
+      if (opts?.expectedPlan && insurancePlanRevision(plan) !== opts.expectedPlan) throw new Error("INSURANCE_CHANGED");
+      const cents = Math.round(Number(plan.signupFee ?? 0) * 100);
+      if (!Number.isSafeInteger(cents) || cents < 0) throw new Error("INSURANCE_PRICE");
+      fee = cents / 100;
+      const lifeVid = fee > 0 ? opts?.lifeVoucherId || "" : "";
       if (lifeVid && !lifeFindVoucher(user, "insurance", lifeVid)) throw new Error("LIFEV");
       fee = applyLifeDiscount(user, "insurance", fee, lifeVid);
+      if (opts?.expectedFee != null && fee !== opts.expectedFee) throw new Error("FEE_CHANGED");
       if (lifeVid) lifeConsumeVoucher(user, "insurance", lifeVid);
-      const isTeacher = user.role === "teacher";
-      payRes = { card: 0, cash: fee };
-      if (!isTeacher && fee > 0) payRes = cardPayInTxn(user, cls, fee, opts, true);
+      const payRes = fee > 0 ? cardPayInTxn(user, cls, fee, opts, true) : { card: 0, cash: 0 };
       user.insurance.push(planId);
       const update = { insurance: user.insurance };
       if (lifeVid) update.lifeVoucherUsed = user.lifeVoucherUsed;
-      if (!isTeacher && fee > 0) {
-        update.balance = Math.round((user.balance - payRes.cash) * 100) / 100;
+      if (fee > 0) {
+        const nextCash = Math.round((Number(user.balance) - payRes.cash) * 100);
+        if (!Number.isSafeInteger(nextCash)) throw new Error("INSURANCE_BALANCE");
+        update.balance = nextCash / 100;
         if (payRes.card > 0) update.creditCard = user.creditCard;
+      }
+      if (!t29SvActive()) {
+        const planName = insurancePlanName(plan);
+        const entries = [buildLedgerEntry({ type: "insurance-buy", from: username, amount: 0, note: `Signed up for insurance: ${planName}. Premiums due weekly` })];
+        if (fee > 0) entries.push(...purchaseTxnParts(username, payRes, "Insurance", { type: "insurance-signup-fee",
+          note: `Sign-up fee for insurance: ${planName}` }).map(buildLedgerEntry).reverse());
+        Object.assign(update, reportFieldsForLedger(user, username, cls.txns, entries));
+        t.update(classRef, { txns: appendBudgetLedger(t, classRef, cls, entries) });
       }
       t.update(userRef, update);
     });
@@ -2083,41 +2196,43 @@ async function buyInsurance(username, classCode, planId, opts) {
     { const cm = cardPayError(e); if (cm) return { ok: false, error: cm }; }
     if (e.message === "ALREADY") return { ok: false, error: "You already have this plan." };
     if (e.message === "LIFEV") return { ok: false, error: "That life voucher isn't available any more (already used this week?). Pick another or none." };
+    if (e.message === "FEE_CHANGED") return { ok: false, refresh: true, error: "The sign-up fee changed. Review the current fee and try again." };
+    if (e.message === "INSURANCE_CHANGED") return { ok: false, refresh: true, error: "The plan terms changed. Review the plan before signing up." };
+    if (e.message === "INSURANCE_PLAN") return { ok: false, refresh: true, error: "That insurance plan is no longer available." };
+    if (e.message === "INSURANCE_CLASS") return { ok: false, error: "This class or account is no longer available for sign-up." };
+    if (e.message === "INSURANCE_PRICE") return { ok: false, error: "Ask your teacher to check the sign-up fee for this plan." };
+    if (e.message === "INSURANCE_BALANCE") return { ok: false, error: "The account balance could not be updated safely. Ask your teacher to check it." };
     if (e.message === "BIG_EVENT") return { ok: false, error: BIG_EVENT_BLOCK_MESSAGE };
     if (e.message === "BROKE") return { ok: false, error: `You don't have enough money to pay the ${fmtMoney(fee)} sign-up fee.` };
     return { ok: false, error: "Something went wrong. Please try again." };
   }
-  if (fee > 0) {
-    await logPurchaseTxn(classCode, username, payRes, "Insurance", { type: "insurance-signup-fee", from: username, amount: fee, note: `Sign-up fee for insurance: ${planName}` });
-  }
-  await logTxn(classCode, { type: "insurance-buy", from: username, amount: 0, note: `Signed up for insurance: ${planName}. Premiums due weekly` });
   return { ok: true };
 }
 // Returns { ok } (ok: false with an error when a student's own cancellation is held by a waiting big
 // event — see hasPendingBigEvent). A teacher cancelling a student's plan is never held.
-async function cancelInsurance(username, planId) {
+async function cancelInsurance(username, planId, expectedClassCode) {
   const userRef = usersCol().doc(username);
-  let blocked = false;
-  await fdb.runTransaction(async (t) => {
-    blocked = false;
+  return fdb.runTransaction(async (t) => {
     const snap = await t.get(userRef);
-    if (!snap.exists) return;
+    if (!snap.exists) return { ok: false, error: "This account is no longer available." };
     const user = snap.data();
+    if (expectedClassCode && expectedClassCode !== user.classCode) return { ok: false, error: "Your class has changed. Reload before cancelling cover." };
     if (t29SessionStudent() === username && user.classCode) {
       const clsSnap = await t.get(classesCol().doc(user.classCode));
-      if (clsSnap.exists && hasPendingBigEvent(withNewModuleDefaults(clsSnap.data()), username)) { blocked = true; return; }
+      const cls = clsSnap.exists ? withNewModuleDefaults(clsSnap.data()) : null;
+      if (!cls || cls.archived || cls.cvDeletionPending || user.cvDeletionPending) return { ok: false, error: "This class or account is no longer available for changes." };
+      if (hasPendingBigEvent(cls, username)) return { ok: false, error: BIG_EVENT_BLOCK_MESSAGE };
     }
-    user.insurance = (user.insurance || []).filter(id => id !== planId);
-    t.update(userRef, { insurance: user.insurance });
+    const held = Array.isArray(user.insurance) ? user.insurance : [];
+    if (held.includes(planId)) t.update(userRef, { insurance: held.filter(id => id !== planId) });
+    return { ok: true };
   });
-  return blocked ? { ok: false, error: BIG_EVENT_BLOCK_MESSAGE } : { ok: true };
 }
 
 /* ===================== Class store ===================== */
 // Per-student buying limit. item.buyLimit = most units ONE student may ever buy from the store (null = no limit).
 // It counts purchases, not what they own: user.storeBought[itemId] goes up with every unit bought and never
 // comes back down, so selling an item back or trading it away doesn't free up more allowance.
-function storeLimitParse(v) { const n = Math.floor(Number(v)); return v !== "" && v !== null && v !== undefined && n > 0 ? n : null; }
 function storeBuyLimit(item) { const n = Math.floor(Number(item && item.buyLimit)); return n > 0 ? n : null; }
 function storeBoughtCount(user, itemId) { return Math.max(0, Math.floor(Number(user && user.storeBought && user.storeBought[itemId])) || 0); }
 function storeBuyRoom(user, item) { const lim = storeBuyLimit(item); return lim === null ? Infinity : Math.max(0, lim - storeBoughtCount(user, item.id)); }
@@ -2127,58 +2242,71 @@ function storeLimitError(user, item) {
   return room <= 0 ? `You've already bought your limit of ${lim} ${item.name} (${lim} per student).`
     : `Your teacher limits ${item.name} to ${lim} per student and you've bought ${had} already, so you can buy ${room} more.`;
 }
+function storeStockTotal(item) {
+  if (item.stockTotal !== undefined) return item.stockTotal;
+  return item.stock == null ? null : Math.max(0, Number(item.stock) || 0) + Math.max(0, Number(item.sold) || 0);
+}
+function storeCatalogKey(item) {
+  return JSON.stringify([item.name, item.price, item.description || "", item.effect || "",
+    storeStockTotal(item), item.stars || 0, item.countsNetWorth !== false, storeBuyLimit(item)]);
+}
+function cleanStoreItem(item) {
+  const name = String(item.name || "").trim();
+  const priceText = String(item.price ?? "").trim();
+  const price = cleanAmount(priceText);
+  const whole = (value, minimum, label) => {
+    if (value == null || String(value).trim() === "") return null;
+    const number = Number(value);
+    if (!Number.isSafeInteger(number) || number < minimum) throw new Error(`Enter a whole number for ${label}.`);
+    return number;
+  };
+  if (!name) throw new Error("Enter an item name.");
+  if (!priceText || !Number.isSafeInteger(Math.round(price * 100)) || price < 0) throw new Error("Enter a valid price of $0 or more.");
+  const stars = whole(item.stars, 0, "lifestyle stars") ?? 0;
+  if (stars > 5) throw new Error("Enter between zero and five lifestyle stars.");
+  return { name, price, description: String(item.description || "").trim(), effect: String(item.effect || "").trim(),
+    stockTotal: whole(item.stock, 0, "stock"), stars, countsNetWorth: item.countsNetWorth !== false,
+    buyLimit: whole(item.buyLimit, 1, "the per-student limit") };
+}
 async function addStoreItem(classCode, item) {
+  const clean = cleanStoreItem(item);
   const classRef = classesCol().doc(classCode);
   await fdb.runTransaction(async (t) => {
     const snap = await t.get(classRef);
-    if (!snap.exists) return;
+    if (!snap.exists || snap.data().archived || snap.data().cvDeletionPending) throw new Error("This class is no longer available.");
     const cls = withNewModuleDefaults(snap.data());
     // stockTotal is the "bank" figure the teacher sets; stock is what's
     // actually left to buy right now; sold tracks units bought so far so
     // that a later change to stockTotal (see updateStoreItem) can be
     // applied as "bank total minus what's already gone out the door"
     // instead of blindly overwriting the remaining count.
-    const stockTotal = item.stock === "" || item.stock === undefined ? null : Math.max(0, Number(item.stock) || 0);
     cls.storeItems.push({
-      id: uid("item"), name: item.name, price: Math.max(0, Number(item.price) || 0),
-      description: item.description || "", effect: item.effect || "",
-      stock: stockTotal, stockTotal, sold: 0,
-      stars: Math.max(0, Math.min(5, Number(item.stars) || 0)),
-      countsNetWorth: item.countsNetWorth !== false,
-      buyLimit: storeLimitParse(item.buyLimit),
-      archived: false
+      id: uid("item"), ...clean, stock: clean.stockTotal, sold: 0, archived: false
     });
     t.update(classRef, { storeItems: cls.storeItems });
   });
 }
-async function updateStoreItem(classCode, itemId, item) {
+async function updateStoreItem(classCode, itemId, item, expected) {
+  const clean = cleanStoreItem(item);
   const classRef = classesCol().doc(classCode);
   let before = null, after = null; // what the teacher changed, for the owners' notification
   await fdb.runTransaction(async (t) => {
     before = null; after = null; // reset every attempt — this callback can be retried
     const snap = await t.get(classRef);
-    if (!snap.exists) return;
+    if (!snap.exists || snap.data().archived || snap.data().cvDeletionPending) throw new Error("This class is no longer available.");
     const cls = withNewModuleDefaults(snap.data());
     const existing = cls.storeItems.find(i => i.id === itemId);
-    if (!existing) return;
+    if (!existing || existing.archived) throw new Error("This item is no longer in the store.");
+    if (expected != null && storeCatalogKey(existing) !== expected) throw new Error("This item changed in another session. Reopen the item to review the latest version.");
     before = { name: existing.name, price: existing.price, stars: existing.stars || 0, effect: existing.effect || "",
                description: existing.description || "", countsNetWorth: existing.countsNetWorth !== false };
-    existing.name = item.name;
-    existing.price = Math.max(0, Number(item.price) || 0);
+    Object.assign(existing, clean);
     if (existing.price !== before.price) delete existing.preCrisisPrice;
-    existing.description = item.description || "";
-    existing.effect = item.effect || "";
-    const newStockTotal = item.stock === "" || item.stock === undefined ? null : Math.max(0, Number(item.stock) || 0);
-    const sold = existing.sold || 0;
-    existing.stockTotal = newStockTotal;
     // Re-derive what's left from the new bank total minus units already
     // sold (e.g. bank set to 5, 2 already sold -> 3 left), rather than
     // setting remaining stock straight to the entered number. Floored at
     // 0 in case the teacher lowers the bank below what's already sold.
-    existing.stock = newStockTotal === null ? null : Math.max(0, newStockTotal - sold);
-    existing.stars = Math.max(0, Math.min(5, Number(item.stars) || 0));
-    existing.countsNetWorth = item.countsNetWorth !== false;
-    existing.buyLimit = storeLimitParse(item.buyLimit);
+    existing.stock = clean.stockTotal === null ? null : Math.max(0, clean.stockTotal - (Number(existing.sold) || 0));
     t.update(classRef, { storeItems: cls.storeItems });
     after = { name: existing.name, price: existing.price, stars: existing.stars || 0, effect: existing.effect || "",
               description: existing.description || "", countsNetWorth: existing.countsNetWorth };
@@ -2192,10 +2320,12 @@ async function updateStoreItem(classCode, itemId, item) {
     if (after.countsNetWorth !== before.countsNetWorth) parts.push(after.countsNetWorth ? "it now counts towards your net worth" : "it no longer counts towards your net worth");
     if (after.description !== before.description) parts.push("its description changed");
     if (parts.length) {
-      const owners = await t29StudentsWhere(classCode, s => (s.storeItems || []).includes(itemId));
-      const priceUp = after.price > before.price;
-      await t29NotifyStudents(classCode, { to: owners, icon: "cart", tone: after.price === before.price ? "gold" : (priceUp ? "mint" : "coral"),
-        title: `Your teacher changed ${before.name}, which you own`, body: parts.join("; ") + ".", href: "store.html" });
+      try {
+        const owners = await t29StudentsWhere(classCode, s => (s.storeItems || []).includes(itemId));
+        const priceUp = after.price > before.price;
+        await t29NotifyStudents(classCode, { to: owners, icon: "cart", tone: after.price === before.price ? "gold" : (priceUp ? "mint" : "coral"),
+          title: `Your teacher changed ${before.name}, which you own`, body: parts.join("; ") + ".", href: "store.html" });
+      } catch (error) { console.warn("Store change notice could not be sent", error); }
     }
   }
 }
@@ -2203,25 +2333,28 @@ async function updateStoreItem(classCode, itemId, item) {
 // it's archived instead (hidden from the buyable list) so that students who
 // already own one can still sell it back for a refund, and it still counts
 // toward lifestyle rating / net worth as before.
-async function removeStoreItem(classCode, itemId) {
+async function removeStoreItem(classCode, itemId, expected) {
   const classRef = classesCol().doc(classCode);
   let gone = null;
   await fdb.runTransaction(async (t) => {
     gone = null; // reset every attempt — this callback can be retried
     const snap = await t.get(classRef);
-    if (!snap.exists) return;
+    if (!snap.exists || snap.data().archived || snap.data().cvDeletionPending) throw new Error("This class is no longer available.");
     const cls = withNewModuleDefaults(snap.data());
     const item = cls.storeItems.find(i => i.id === itemId);
-    if (!item) return;
+    if (!item || item.archived) throw new Error("This item is no longer in the store.");
+    if (expected != null && storeCatalogKey(item) !== expected) throw new Error("This item changed. Review the current item before removing it.");
     item.archived = true;
     t.update(classRef, { storeItems: cls.storeItems });
     gone = item.name;
   });
   if (gone) {
-    const owners = await t29StudentsWhere(classCode, s => (s.storeItems || []).includes(itemId));
-    await t29NotifyStudents(classCode, { to: owners, icon: "cart", tone: "gold",
-      title: `Your teacher removed ${gone} from the store`,
-      body: "You still own the one you bought, but nobody can buy it any more.", href: "store.html" });
+    try {
+      const owners = await t29StudentsWhere(classCode, s => (s.storeItems || []).includes(itemId));
+      await t29NotifyStudents(classCode, { to: owners, icon: "cart", tone: "gold",
+        title: `Your teacher removed ${gone} from the store`,
+        body: "You still own the one you bought, but nobody can buy it any more.", href: "store.html" });
+    } catch (error) { console.warn("Store removal notice could not be sent", error); }
   }
 }
 // Saves the teacher's chosen display order. The array order of
@@ -2233,7 +2366,7 @@ async function reorderStoreItems(classCode, orderedIds, sortMode) {
   const classRef = classesCol().doc(classCode);
   await fdb.runTransaction(async (t) => {
     const snap = await t.get(classRef);
-    if (!snap.exists) return;
+    if (!snap.exists || snap.data().archived || snap.data().cvDeletionPending) throw new Error("This class is no longer available.");
     const cls = withNewModuleDefaults(snap.data());
     const byId = new Map(cls.storeItems.map(i => [i.id, i]));
     const seen = new Set();
@@ -2253,7 +2386,12 @@ async function reorderStoreItems(classCode, orderedIds, sortMode) {
 async function setStoreSortMode(classCode, mode) {
   const allowed = ["manual", "name-asc", "name-desc", "price-asc", "price-desc", "stars-desc", "stock-asc", "sold-desc"];
   if (!allowed.includes(mode)) throw new Error("Unknown sort mode");
-  await classesCol().doc(classCode).update({ storeSortMode: mode });
+  const ref = classesCol().doc(classCode);
+  await fdb.runTransaction(async t => {
+    const snap = await t.get(ref);
+    if (!snap.exists || snap.data().archived || snap.data().cvDeletionPending) throw new Error("This class is no longer available.");
+    t.update(ref, { storeSortMode: mode });
+  });
 }
 /* ===================== What each store unit cost (caps sell-back refunds) =====================
    Selling back used to refund a flat 80% of the LIST price, so anything bought for less than
@@ -2267,18 +2405,19 @@ function storePaidList(user, itemId) {
   const owned = (user.storeItems || []).filter(id => id === itemId).length;
   const raw = (user.storePaid && user.storePaid[itemId]) || [];
   // Units that left some other way (a teacher took one) leave stale records: keep the cheapest.
-  return raw.map(Number).filter(n => isFinite(n) && n >= 0).sort((a, b) => a - b).slice(0, owned);
+  return (Array.isArray(raw) ? raw : []).map(Number).filter(n => isFinite(n) && n >= 0).sort((a, b) => a - b).slice(0, owned);
 }
 function storePaidSet(user, itemId, list) {
   user.storePaid = Object.assign({}, user.storePaid || {});
   if (list.length) user.storePaid[itemId] = list; else delete user.storePaid[itemId];
 }
 // Call AFTER the units were pushed onto user.storeItems. Returns true if user.storePaid changed.
-function storePaidAdd(user, itemId, perUnit, qty) {
-  const cost = Math.round(Number(perUnit) * 100) / 100;
-  if (user.role === "teacher" || !isFinite(cost) || cost < 0) return false;
+function storePaidAdd(user, itemId, total, qty) {
+  const cents = Math.round(Number(total) * 100);
+  if (user.role === "teacher" || !Number.isSafeInteger(cents) || cents < 0) return false;
+  const base = Math.floor(cents / qty), extra = cents % qty;
   const list = storePaidList(user, itemId);
-  for (let i = 0; i < qty; i++) list.push(cost);
+  for (let i = 0; i < qty; i++) list.push((base + Number(i < extra)) / 100);
   storePaidSet(user, itemId, list.sort((a, b) => a - b));
   return true;
 }
@@ -2294,6 +2433,22 @@ function storeRefundLabel(user, item) {
   const now = storeNextRefund(user, item);
   return now < flat ? fmtMoney(now) : "80%";
 }
+function storeCashAfter(user, change) {
+  const cents = Math.round(Number(user.balance ?? 0) * 100) + Math.round(change * 100);
+  if (!Number.isSafeInteger(cents)) throw new Error("INVALID_AMOUNT");
+  return cents / 100;
+}
+function checkStoreCheckout(cls, user, username, classCode) {
+  if (cls.archived || cls.cvDeletionPending || user.cvDeletionPending || user.classCode !== classCode) throw new Error("UNAVAILABLE");
+  if (user.role === "student" && isModuleLockedForStudentFromData(cls, user, username, "store")) throw new Error("LOCKED");
+}
+function validStorePrice(price) { return price != null && Number(price) >= 0 && Number.isSafeInteger(Math.round(Number(price) * 100)); }
+function storeCheckoutError(error) {
+  if (error.message === "UNAVAILABLE") return "Your account or class is no longer available.";
+  if (error.message === "LOCKED") return "The Store is locked right now. Check your dashboard for what's needed to unlock it.";
+  if (error.message === "INVALID_AMOUNT") return "The price or balance cannot safely be used for this purchase. Ask your teacher to check it.";
+  return "";
+}
 
 // opts = { useCard, voucherId } — pay with the credit card and/or use a card voucher.
 async function buyStoreItem(username, classCode, itemId, qty, opts) {
@@ -2303,7 +2458,7 @@ async function buyStoreItem(username, classCode, itemId, qty, opts) {
   qty = Math.min(qty, 999); // each unit is pushed onto the user's doc, so an absurd qty could hang the tab or blow Firestore's 1 MB doc limit
   const userRef = usersCol().doc(username);
   const classRef = classesCol().doc(classCode);
-  let itemName = "", usedCard = false, voucherNote = "", payRes = null, limMsg = "";
+  let limMsg = "";
   try {
     await fdb.runTransaction(async (t) => {
       const userSnap = await t.get(userRef);
@@ -2311,33 +2466,37 @@ async function buyStoreItem(username, classCode, itemId, qty, opts) {
       if (!userSnap.exists || !classSnap.exists) throw new Error("NOT_FOUND");
       const user = userSnap.data();
       const cls = withNewModuleDefaults(classSnap.data());
-      voucherNote = ""; // reset every attempt — a retried callback would otherwise stack notes
+      checkStoreCheckout(cls, user, username, classCode);
+      let voucherNote = "";
       const item = cls.storeItems.find(i => i.id === itemId);
       if (!item || item.archived) throw new Error("NOT_FOUND");
-      if (item.stock !== null && item.stock < qty) throw new Error("OUT");
+      if (!validStorePrice(item.price) || !validStorePrice(Number(item.price) * qty)) throw new Error("INVALID_AMOUNT");
+      if (item.stock != null && item.stock < qty) throw new Error("OUT");
       if (user.role !== "teacher" && storeBuyRoom(user, item) < qty) { limMsg = storeLimitError(user, item); throw new Error("LIMITED"); }
       // No store tax — the price shown is what's paid.
       const isTeacher = user.role === "teacher";
-      usedCard = !!opts.useCard && !isTeacher;
+      const usedCard = !!opts.useCard && !isTeacher;
       // The class-store card discount needs the WHOLE bill on the card; a split gets cashback only.
       const pr = cardStorePricing(user, cls, item.price, qty, usedCard && !opts.split, isTeacher ? "" : opts.voucherId, nzDateKey(), isTeacher ? "" : opts.lifeVoucherId);
       if (opts.voucherId && !isTeacher && !pr.voucher) throw new Error("VOUCHER");
       if (opts.lifeVoucherId && !isTeacher && !pr.lifeVoucher) throw new Error("LIFEV");
       if (pr.lifeVoucher) lifeConsumeVoucher(user, "store", pr.lifeVoucher.id);
       const total = pr.total;
-      payRes = { card: 0, cash: total };
-      if (!isTeacher) payRes = cardPayInTxn(user, cls, total, { useCard: usedCard, split: !!opts.split, cardMax: opts.cardMax }, true);
+      const payRes = isTeacher ? { card: 0, cash: total }
+        : cardPayInTxn(user, cls, total, { useCard: usedCard, split: !!opts.split, cardMax: opts.cardMax }, true);
       if (pr.voucher) { cardConsumeVoucher(user.creditCard, pr.voucher); voucherNote = ` (${pr.voucher.label} voucher saved ${fmtMoney(pr.voucher.saves)})`; }
       if (pr.lifeVoucher) voucherNote += ` (${pr.lifeVoucher.pct}% life voucher: ${pr.lifeVoucher.name})`;
-      itemName = item.name;
-      if (item.stock !== null) item.stock -= qty;
-      item.sold = (item.sold || 0) + qty;
+      if (item.stock != null) item.stock -= qty;
+      item.sold = (Number(item.sold) || 0) + qty;
       user.storeItems = user.storeItems || [];
       for (let i = 0; i < qty; i++) user.storeItems.push(itemId);
       if (!isTeacher) storeBoughtAdd(user, itemId, qty);
-      const paidTouched = storePaidAdd(user, itemId, total / qty, qty);
+      const paidTouched = storePaidAdd(user, itemId, total, qty);
+      const entries = purchaseTxnParts(username, payRes, null, { type: "store-buy",
+        note: `Bought from store: ${item.name}${qty > 1 ? ` ×${qty}` : ""}${voucherNote}` }).map(buildLedgerEntry);
       if (!isTeacher) {
-        const patch = { balance: Math.round((user.balance - payRes.cash) * 100) / 100, storeItems: user.storeItems };
+        const patch = { balance: storeCashAfter(user, -payRes.cash), storeItems: user.storeItems,
+          ...reportFieldsForLedger(user, username, cls.txns, entries) };
         if (payRes.card > 0 || pr.voucher) patch.creditCard = user.creditCard;
         if (pr.lifeVoucher) patch.lifeVoucherUsed = user.lifeVoucherUsed;
         if (paidTouched) patch.storePaid = user.storePaid;
@@ -2345,9 +2504,11 @@ async function buyStoreItem(username, classCode, itemId, qty, opts) {
         t.update(userRef, patch);
       }
       else t.update(userRef, { storeItems: user.storeItems });
-      t.update(classRef, { storeItems: cls.storeItems });
+      t.update(classRef, { storeItems: cls.storeItems, txns: appendBudgetLedger(t, classRef, cls, entries) });
     });
   } catch (e) {
+    const checkoutError = storeCheckoutError(e);
+    if (checkoutError) return { ok: false, error: checkoutError };
     { const cm = cardPayError(e); if (cm) return { ok: false, error: cm }; }
     if (e.message === "OUT") return { ok: false, error: "Not enough stock left for that quantity." };
     if (e.message === "LIMITED") return { ok: false, error: limMsg || "You've reached your limit for that item." };
@@ -2358,7 +2519,6 @@ async function buyStoreItem(username, classCode, itemId, qty, opts) {
     if (e.message === "LIFEV") return { ok: false, error: "That life voucher isn't available any more (already used this week?). Pick another or none." };
     return { ok: false, error: "Something went wrong. Please try again." };
   }
-  await logPurchaseTxn(classCode, username, payRes, null, { type: "store-buy", note: `Bought from store: ${itemName}${qty > 1 ? ` ×${qty}` : ""}${voucherNote}` });
   return { ok: true, qty };
 }
 
@@ -2373,9 +2533,11 @@ async function buyStoreCart(username, classCode, lines, opts) {
     if (l && l.id && q > 0) want.set(l.id, (want.get(l.id) || 0) + q);
   });
   if (!want.size) return { ok: false, error: "Your cart is empty." };
+  const totalQty = [...want.values()].reduce((sum, qty) => sum + qty, 0);
+  if (!Number.isSafeInteger(totalQty) || totalQty > 999) return { ok: false, error: "Buy up to 999 units at a time. Remove some items and try again." };
   const userRef = usersCol().doc(username);
   const classRef = classesCol().doc(classCode);
-  let names = [], payRes = null, voucherNote = "", failName = "", totalQty = 0, paid = 0, limMsg = "";
+  let failName = "", paid = 0, limMsg = "";
   try {
     await fdb.runTransaction(async (t) => {
       const userSnap = await t.get(userRef);
@@ -2383,20 +2545,22 @@ async function buyStoreCart(username, classCode, lines, opts) {
       if (!userSnap.exists || !classSnap.exists) throw new Error("NOT_FOUND");
       const user = userSnap.data();
       const cls = withNewModuleDefaults(classSnap.data());
-      // Reset every attempt: a retried callback would otherwise stack these up.
-      voucherNote = ""; failName = ""; names = []; totalQty = 0;
+      checkStoreCheckout(cls, user, username, classCode);
+      let voucherNote = "";
+      const names = [];
       let base = 0;
       const picked = [];
       for (const [id, qty] of want) {
         const item = cls.storeItems.find(i => i.id === id);
         if (!item || item.archived) throw new Error("NOT_FOUND");
-        if (item.stock !== null && item.stock < qty) { failName = item.name; throw new Error("OUT"); }
+        if (!validStorePrice(item.price)) throw new Error("INVALID_AMOUNT");
+        if (item.stock != null && item.stock < qty) { failName = item.name; throw new Error("OUT"); }
         if (user.role !== "teacher" && storeBuyRoom(user, item) < qty) { limMsg = storeLimitError(user, item) + " Nothing was bought."; throw new Error("LIMITED"); }
         picked.push({ item, qty });
         base += Number(item.price) * qty;
         names.push(`${item.name}${qty > 1 ? ` ×${qty}` : ""}`);
-        totalQty += qty;
       }
+      if (!validStorePrice(base)) throw new Error("INVALID_AMOUNT");
       const isTeacher = user.role === "teacher";
       const usedCard = !!opts.useCard && !isTeacher;
       // Same pricing as a single purchase, applied to the whole basket (one voucher, one card discount).
@@ -2405,42 +2569,52 @@ async function buyStoreCart(username, classCode, lines, opts) {
       if (opts.lifeVoucherId && !isTeacher && !pr.lifeVoucher) throw new Error("LIFEV");
       if (pr.lifeVoucher) lifeConsumeVoucher(user, "store", pr.lifeVoucher.id);
       const total = pr.total;
-      payRes = { card: 0, cash: total };
-      if (!isTeacher) payRes = cardPayInTxn(user, cls, total, { useCard: usedCard, split: !!opts.split, cardMax: opts.cardMax }, true);
+      if (opts.expectedTotal != null && cardRound(opts.expectedTotal) !== total) throw new Error("PRICE_CHANGED");
+      const payRes = isTeacher ? { card: 0, cash: total }
+        : cardPayInTxn(user, cls, total, { useCard: usedCard, split: !!opts.split, cardMax: opts.cardMax }, true);
       if (pr.voucher) { cardConsumeVoucher(user.creditCard, pr.voucher); voucherNote = ` (${pr.voucher.label} voucher saved ${fmtMoney(pr.voucher.saves)})`; }
       if (pr.lifeVoucher) voucherNote += ` (${pr.lifeVoucher.pct}% life voucher: ${pr.lifeVoucher.name})`;
       user.storeItems = user.storeItems || [];
       let paidTouched = false;
-      const costShare = base > 0 ? total / base : 1; // the fraction of list price this checkout actually charged
+      let subtotal = 0, assignedCents = 0;
+      const totalCents = Math.round(total * 100);
       picked.forEach(({ item, qty }) => {
-        if (item.stock !== null) item.stock -= qty;
-        item.sold = (item.sold || 0) + qty;
+        if (item.stock != null) item.stock -= qty;
+        item.sold = (Number(item.sold) || 0) + qty;
         for (let i = 0; i < qty; i++) user.storeItems.push(item.id);
         if (!isTeacher) storeBoughtAdd(user, item.id, qty);
-        if (storePaidAdd(user, item.id, Number(item.price) * costShare, qty)) paidTouched = true;
+        subtotal += Number(item.price) * qty;
+        const throughLine = base > 0 ? Math.round(totalCents * (subtotal / base)) : 0;
+        if (storePaidAdd(user, item.id, (throughLine - assignedCents) / 100, qty)) paidTouched = true;
+        assignedCents = throughLine;
       });
+      const entries = purchaseTxnParts(username, payRes, null, { type: "store-buy",
+        note: `Bought from store: ${names.join(", ")}${voucherNote}` }).map(buildLedgerEntry);
       paid = total;
       if (!isTeacher) {
-        const patch = { balance: Math.round((user.balance - payRes.cash) * 100) / 100, storeItems: user.storeItems };
+        const patch = { balance: storeCashAfter(user, -payRes.cash), storeItems: user.storeItems,
+          ...reportFieldsForLedger(user, username, cls.txns, entries) };
         if (payRes.card > 0 || pr.voucher) patch.creditCard = user.creditCard;
         if (pr.lifeVoucher) patch.lifeVoucherUsed = user.lifeVoucherUsed;
         if (paidTouched) patch.storePaid = user.storePaid;
         if (user.storeBought) patch.storeBought = user.storeBought;
         t.update(userRef, patch);
       } else t.update(userRef, { storeItems: user.storeItems });
-      t.update(classRef, { storeItems: cls.storeItems });
+      t.update(classRef, { storeItems: cls.storeItems, txns: appendBudgetLedger(t, classRef, cls, entries) });
     });
   } catch (e) {
+    const checkoutError = storeCheckoutError(e);
+    if (checkoutError) return { ok: false, error: checkoutError };
     { const cm = cardPayError(e); if (cm) return { ok: false, error: cm }; }
     if (e.message === "OUT") return { ok: false, error: `Not enough stock left for ${failName || "one of the items"}. Nothing was bought.` };
     if (e.message === "LIMITED") return { ok: false, error: limMsg || "You've reached your limit for one of those items. Nothing was bought." };
     if (e.message === "BROKE") return { ok: false, error: "You don't have enough money for that." };
     if (e.message === "NOT_FOUND") return { ok: false, error: "One of those items isn't in the store any more. Nothing was bought." };
+    if (e.message === "PRICE_CHANGED") return { ok: false, error: "The total changed. Review the updated price before checking out again." };
     if (e.message === "VOUCHER") return { ok: false, error: "That voucher isn't valid any more. Pick another or none." };
     if (e.message === "LIFEV") return { ok: false, error: "That life voucher isn't available any more (already used this week?). Pick another or none." };
     return { ok: false, error: "Something went wrong. Please try again." };
   }
-  await logPurchaseTxn(classCode, username, payRes, null, { type: "store-buy", note: `Bought from store: ${names.join(", ")}${voucherNote}` });
   return { ok: true, qty: totalQty, total: paid };
 }
 
@@ -2470,27 +2644,29 @@ async function giveFreeStoreItem(classCode, username, itemId) {
       user.storeItems = user.storeItems || [];
       user.storeItems.push(itemId);
       t.update(userRef, { storeItems: user.storeItems });
+      const receipt = buildLedgerEntry({ type: "store-gift", to: username, amount: 0, note: `Given for free by teacher: ${itemName}` });
+      t.update(classRef, { txns: appendBudgetLedger(t, classRef, cls, [receipt]) });
     });
   } catch (e) {
     return { ok: false, error: "Something went wrong. Please try again." };
   }
-  await logTxn(classCode, { type: "store-gift", to: username, amount: 0, note: `Given for free by teacher: ${itemName}` });
   await t29NotifyStudents(classCode, { to: username, icon: "cart", tone: "mint",
     title: `Your teacher gave you ${itemName} for free`, body: "It is now in your belongings.", href: "store.html" });
   return { ok: true };
 }
 
-async function sellStoreItem(username, classCode, itemId, rate) {
+async function sellStoreItem(username, classCode, itemId, rate, expectedRefund) {
   const userRef = usersCol().doc(username);
   const classRef = classesCol().doc(classCode);
-  let itemName = "", payout = 0, effectiveRate = 0, capped = false;
+  let payout;
   try {
-    await fdb.runTransaction(async (t) => {
+    payout = await fdb.runTransaction(async (t) => {
       const userSnap = await t.get(userRef);
       const classSnap = await t.get(classRef);
       if (!userSnap.exists || !classSnap.exists) throw new Error("NOT_FOUND");
       const user = userSnap.data();
       const cls = withNewModuleDefaults(classSnap.data());
+      if (cls.archived || cls.cvDeletionPending || user.cvDeletionPending || user.classCode !== classCode) throw new Error("UNAVAILABLE");
       const item = cls.storeItems.find(i => i.id === itemId);
       if (!item) throw new Error("NOT_FOUND");
       user.storeItems = user.storeItems || [];
@@ -2498,33 +2674,35 @@ async function sellStoreItem(username, classCode, itemId, rate) {
       if (idx === -1) throw new Error("NOT_OWNED");
       const basis = storePaidList(user, itemId); // before the splice, while the unit still counts as owned
       user.storeItems.splice(idx, 1);
-      itemName = item.name;
-      effectiveRate = rate !== undefined ? rate : 0.8;
-      payout = Math.round(item.price * effectiveRate * 100) / 100;
-      capped = false; // reset every attempt — this callback can be retried
-      let paidChanged = false;
-      if (basis.length) {
-        if (rate === undefined) { // the student's own sell-back: never more than they paid for this unit
-          const cost = basis.shift();
-          if (cost < payout) { payout = cost; capped = true; }
-        } else basis.pop(); // a teacher took it back at a rate they chose: no cap, the cheapest records stay
-        storePaidSet(user, itemId, basis);
-        paidChanged = true;
-      }
-      if (item.stock !== null) item.stock += 1;
+      const effectiveRate = rate !== undefined ? rate : 0.8;
+      const flat = Math.round(item.price * effectiveRate * 100) / 100;
+      if (!Number.isSafeInteger(Math.round(flat * 100)) || flat < 0) throw new Error("BAD_REFUND");
+      const cost = rate === undefined ? basis.shift() : basis.pop();
+      const capped = rate === undefined && cost < flat;
+      const payout = capped ? cost : flat;
+      if (expectedRefund != null && payout !== expectedRefund) throw new Error("PRICE_CHANGED");
+      if (cost !== undefined) storePaidSet(user, itemId, basis);
       item.sold = Math.max(0, (item.sold || 0) - 1);
+      if (item.stock != null) item.stock = Number.isFinite(item.stockTotal) ? Math.max(0, item.stockTotal - item.sold) : item.stock + 1;
+      const entry = buildLedgerEntry({ type: "store-sell", to: username, amount: payout,
+        note: `Sold back to store: ${item.name} (${capped ? "refund capped at what you paid" : Math.round(effectiveRate * 100) + "% refund"})`,
+        ...(cost !== undefined ? { costBasisSold: cost } : {}) });
       const isTeacher = user.role === "teacher";
       const sellPatch = { storeItems: user.storeItems };
-      if (paidChanged) sellPatch.storePaid = user.storePaid;
-      if (!isTeacher) sellPatch.balance = Math.round((user.balance + payout) * 100) / 100;
+      if (cost !== undefined) sellPatch.storePaid = user.storePaid;
+      if (!isTeacher) Object.assign(sellPatch, { balance: storeCashAfter(user, payout) },
+        reportFieldsForLedger(user, username, cls.txns, [entry]));
       t.update(userRef, sellPatch);
-      t.update(classRef, { storeItems: cls.storeItems });
+      t.update(classRef, { storeItems: cls.storeItems, txns: appendBudgetLedger(t, classRef, cls, [entry]) });
+      return payout;
     });
   } catch (e) {
     if (e.message === "NOT_OWNED") return { ok: false, error: "You don't own that item." };
+    if (e.message === "PRICE_CHANGED") return { ok: false, stale: true, error: "The refund changed. Review the updated amount before selling." };
+    if (e.message === "UNAVAILABLE") return { ok: false, error: "Your account or class is no longer available." };
+    if (e.message === "INVALID_AMOUNT") return { ok: false, error: "The refund cannot safely be added to your balance. Ask your teacher to check it." };
     return { ok: false, error: "Something went wrong. Please try again." };
   }
-  await logTxn(classCode, { type: "store-sell", to: username, amount: payout, note: `Sold back to store: ${itemName} (${capped ? "refund capped at what you paid" : Math.round(effectiveRate * 100) + "% refund"})` });
   return { ok: true, payout };
 }
 
@@ -2536,50 +2714,57 @@ async function sellStoreItemBulk(username, classCode, itemId, qty, rate) {
   qty = Math.max(1, Math.floor(Number(qty)) || 1);
   const userRef = usersCol().doc(username);
   const classRef = classesCol().doc(classCode);
-  let itemName = "", totalPayout = 0, effectiveRate = 0, removedCount = 0;
+  let sale;
   try {
-    await fdb.runTransaction(async (t) => {
+    sale = await fdb.runTransaction(async (t) => {
       const userSnap = await t.get(userRef);
       const classSnap = await t.get(classRef);
       if (!userSnap.exists || !classSnap.exists) throw new Error("NOT_FOUND");
       const user = userSnap.data();
       const cls = withNewModuleDefaults(classSnap.data());
+      if (cls.archived || cls.cvDeletionPending || user.cvDeletionPending || user.classCode !== classCode) throw new Error("UNAVAILABLE");
       const item = cls.storeItems.find(i => i.id === itemId);
       if (!item) throw new Error("NOT_FOUND");
       user.storeItems = user.storeItems || [];
       const ownedCount = user.storeItems.filter(id => id === itemId).length;
       if (ownedCount === 0) throw new Error("NOT_OWNED");
-      removedCount = Math.min(qty, ownedCount);
-      itemName = item.name;
-      effectiveRate = rate !== undefined ? rate : 0.8;
+      const removedCount = Math.min(qty, ownedCount);
+      const effectiveRate = rate !== undefined ? rate : 0.8;
       const perUnitPayout = Math.round(item.price * effectiveRate * 100) / 100;
+      if (!Number.isSafeInteger(Math.round(perUnitPayout * 100)) || perUnitPayout < 0) throw new Error("BAD_REFUND");
       const basis = storePaidList(user, itemId); // same cost records as sellStoreItem
       const hadPaid = basis.length > 0;
-      let sum = 0;
+      let sum = 0, basisSum = 0, costKnown = 0;
       for (let i = 0; i < removedCount; i++) {
         const idx = user.storeItems.indexOf(itemId);
         user.storeItems.splice(idx, 1);
-        if (item.stock !== null) item.stock += 1;
-        item.sold = Math.max(0, (item.sold || 0) - 1);
-        let unit = perUnitPayout;
-        if (basis.length) { if (rate === undefined) unit = Math.min(unit, basis.shift()); else basis.pop(); }
-        sum += unit;
+        const cost = rate === undefined ? basis.shift() : basis.pop();
+        if (cost !== undefined) { basisSum += cost; costKnown++; }
+        sum += rate === undefined && cost !== undefined ? Math.min(perUnitPayout, cost) : perUnitPayout;
       }
+      item.sold = Math.max(0, (item.sold || 0) - removedCount);
+      if (item.stock != null) item.stock = Number.isFinite(item.stockTotal) ? Math.max(0, item.stockTotal - item.sold) : item.stock + removedCount;
       if (hadPaid) storePaidSet(user, itemId, basis);
-      totalPayout = Math.round(sum * 100) / 100;
+      const totalPayout = Math.round(sum * 100) / 100;
+      const entry = buildLedgerEntry({ type: "store-sell", to: username, amount: totalPayout,
+        note: `Sold back to store: ${item.name} ×${removedCount} (${Math.round(effectiveRate * 100)}% refund)`,
+        ...(costKnown === removedCount ? { costBasisSold: Math.round(basisSum * 100) / 100 } : {}) });
       const isTeacher = user.role === "teacher";
       const sellPatch = { storeItems: user.storeItems };
       if (hadPaid) sellPatch.storePaid = user.storePaid;
-      if (!isTeacher) sellPatch.balance = Math.round((user.balance + totalPayout) * 100) / 100;
+      if (!isTeacher) Object.assign(sellPatch, { balance: storeCashAfter(user, totalPayout) },
+        reportFieldsForLedger(user, username, cls.txns, [entry]));
       t.update(userRef, sellPatch);
-      t.update(classRef, { storeItems: cls.storeItems });
+      t.update(classRef, { storeItems: cls.storeItems, txns: appendBudgetLedger(t, classRef, cls, [entry]) });
+      return { ok: true, payout: totalPayout, removed: removedCount };
     });
   } catch (e) {
     if (e.message === "NOT_OWNED") return { ok: false, error: "You don't own that item." };
+    if (e.message === "UNAVAILABLE") return { ok: false, error: "The account or class is no longer available." };
+    if (e.message === "INVALID_AMOUNT") return { ok: false, error: "The refund cannot safely be added to this balance." };
     return { ok: false, error: "Something went wrong. Please try again." };
   }
-  await logTxn(classCode, { type: "store-sell", to: username, amount: totalPayout, note: `Sold back to store: ${itemName} ×${removedCount} (${Math.round(effectiveRate * 100)}% refund)` });
-  return { ok: true, payout: totalPayout, removed: removedCount };
+  return sale;
 }
 
 /* ===================== Life module =====================
@@ -2715,7 +2900,7 @@ async function addLifeItem(classCode, item) {
   const classRef = classesCol().doc(classCode);
   await fdb.runTransaction(async (t) => {
     const snap = await t.get(classRef);
-    if (!snap.exists) return;
+    if (!snap.exists) throw new Error("Class not found.");
     const cls = withNewModuleDefaults(snap.data());
     cls.lifeItems.push({
       id: uid("life"),
@@ -2768,15 +2953,18 @@ async function updateLifeItem(classCode, itemId, item) {
       await fdb.runTransaction(async (t) => {
         changed = false;
         const snap = await t.get(userRef);
-        if (!snap.exists) return;
-        const items = snap.data().lifeItems || [];
+        const classSnap = await t.get(classRef);
+        const student = snap.exists ? snap.data() : null;
+        const latest = classSnap.exists && (classSnap.data().lifeItems || []).find(i => i.id === itemId);
+        if (!student || student.classCode !== classCode || !latest) return;
+        const items = student.lifeItems || [];
         items.forEach(it => {
           if (it.templateId !== itemId) return;
           const paidCash = Number((it.benefits || {}).cashOnce) || 0;
-          it.name = name;
-          it.description = description;
-          it.benefits = Object.assign({}, benefits, { cashOnce: paidCash });
-          it.frequency = frequency;
+          it.name = latest.name;
+          it.description = latest.description || "";
+          it.benefits = Object.assign({}, latest.benefits, { cashOnce: paidCash });
+          it.frequency = normalizeLifeFrequency(latest.frequency);
           changed = true;
         });
         if (changed) t.update(userRef, { lifeItems: items });
@@ -2822,35 +3010,38 @@ async function removeLifeItem(classCode, itemId) {
 async function grantLifeItem(classCode, username, templateId, teacherUsername) {
   const userRef = usersCol().doc(username);
   const classRef = classesCol().doc(classCode);
-  let tmpl = null, cashOnce = 0;
+  let tmpl;
   try {
     await fdb.runTransaction(async (t) => {
       const userSnap = await t.get(userRef);
       const classSnap = await t.get(classRef);
       if (!userSnap.exists || !classSnap.exists) throw new Error("NOT_FOUND");
       const user = userSnap.data();
+      if (user.role !== "student" || user.classCode !== classCode) throw new Error("NO_STUDENT");
       const cls = withNewModuleDefaults(classSnap.data());
       tmpl = cls.lifeItems.find(i => i.id === templateId);
       if (!tmpl) throw new Error("NOT_FOUND");
       user.lifeItems = user.lifeItems || [];
       const benefits = sanitizeLifeBenefits(tmpl.benefits);
-      cashOnce = benefits.cashOnce;
+      const cashOnce = benefits.cashOnce;
       user.lifeItems.push({
         id: uid("life"), templateId: tmpl.id, name: tmpl.name,
-        description: tmpl.description, benefits,
+        description: tmpl.description || "", benefits,
         frequency: normalizeLifeFrequency(tmpl.frequency),
         grantedAt: nzDateKey(), grantedBy: teacherUsername || null
       });
-      const isTeacher = user.role === "teacher";
       const update = { lifeItems: user.lifeItems };
-      if (!isTeacher && cashOnce) update.balance = Math.round((user.balance + cashOnce) * 100) / 100;
+      const entry = buildLedgerEntry({ type: "life-grant", to: username, amount: cashOnce, note: `Life event: ${tmpl.name}` });
+      if (cashOnce) update.balance = Math.round((Number(user.balance || 0) + cashOnce) * 100) / 100;
+      Object.assign(update, reportFieldsForLedger(user, username, cls.txns || [], [entry]));
       t.update(userRef, update);
+      t.update(classRef, { txns: appendBudgetLedger(t, classRef, cls, [entry]) });
     });
   } catch (e) {
     if (e.message === "NOT_FOUND") return { ok: false, error: "That life item no longer exists." };
+    if (e.message === "NO_STUDENT") return { ok: false, error: "That student is no longer in this class." };
     return { ok: false, error: "Something went wrong. Please try again." };
   }
-  await logTxn(classCode, { type: "life-grant", to: username, amount: cashOnce, note: `Life event: ${tmpl.name}` });
   if (username !== teacherUsername) {
     const gp = lifeBenefitChangeParts({}, sanitizeLifeBenefits(tmpl.benefits)).map(s => s.replace(/ 0%? → /, " ").replace(/^(.*?) \$0\.00 → /, "$1 "));
     await t29NotifyStudents(classCode, { to: username, icon: "star", tone: "mint",
@@ -2861,20 +3052,25 @@ async function grantLifeItem(classCode, username, templateId, teacherUsername) {
 }
 async function revokeLifeItem(classCode, username, grantId) {
   const userRef = usersCol().doc(username);
-  let itemName = "";
-  await fdb.runTransaction(async (t) => {
+  const classRef = classesCol().doc(classCode);
+  const item = await fdb.runTransaction(async (t) => {
     const snap = await t.get(userRef);
-    if (!snap.exists) return;
+    const classSnap = await t.get(classRef);
+    if (!snap.exists || !classSnap.exists) return null;
     const user = snap.data();
+    if (user.classCode !== classCode) return null;
     const items = user.lifeItems || [];
     const found = items.find(i => i.id === grantId);
-    if (found) itemName = found.name;
+    if (!found) return null;
+    const cls = classSnap.data();
+    const entry = buildLedgerEntry({ type: "life-revoke", from: username, amount: 0, note: `Life event removed: ${found.name}` });
     t.update(userRef, { lifeItems: items.filter(i => i.id !== grantId) });
+    t.update(classRef, { txns: appendBudgetLedger(t, classRef, cls, [entry]) });
+    return found;
   });
-  if (itemName) {
-    await logTxn(classCode, { type: "life-revoke", from: username, amount: 0, note: `Life event removed: ${itemName}` });
+  if (item) {
     await t29NotifyStudents(classCode, { to: username, icon: "star", tone: "coral",
-      title: `Your teacher removed your life event: ${itemName}`, body: "Its benefits no longer apply to you.", href: "life.html" });
+      title: `Your teacher removed your life event: ${item.name}`, body: "Its benefits no longer apply to you.", href: "life.html" });
   }
   return { ok: true };
 }
@@ -3431,16 +3627,16 @@ async function revealBigEvent(classCode, logId) {
       found.basisNote = `${eventPercentText(def.costPercent)} of ${priced.label}`;
     }
     entry = Object.assign({}, found);
+    const classUpdate = { bigEventLog: liveCls.bigEventLog };
     if (entry.kind === "good") {
-      t.update(usersCol().doc(found.studentUser), { balance: Math.round(((Number(student.balance) || 0) + entry.cost) * 100) / 100 });
+      const note = `Big event windfall: "${entry.name}"` + bigEventAssetTag(entry) + (entry.description ? ": " + entry.description : "") + (entry.basisNote ? ` (${entry.basisNote})` : "");
+      const receipt = buildLedgerEntry({ type: "big-event", to: found.studentUser, amount: entry.cost, note });
+      const report = reportFieldsForLedger(student, found.studentUser, liveCls.txns || [], [receipt]);
+      t.update(usersCol().doc(found.studentUser), { balance: Math.round(((Number(student.balance) || 0) + entry.cost) * 100) / 100, ...report });
+      classUpdate.txns = appendBudgetLedger(t, classRef, liveCls, [receipt]);
     }
-    t.update(classRef, { bigEventLog: liveCls.bigEventLog });
+    t.update(classRef, classUpdate);
   });
-  // A good event's money arrives the moment it happens — the popup
-  // telling the student why is shown straight after (checkBigEventPopup).
-  if (entry && entry.kind === "good") {
-    await logTxn(classCode, { type: "big-event", to: entry.studentUser, amount: entry.cost, note: `Big event windfall: "${entry.name}"` + bigEventAssetTag(entry) + (entry.description ? ": " + entry.description : "") + (entry.basisNote ? ` (${entry.basisNote})` : "") });
-  }
   return entry;
 }
 
@@ -3453,7 +3649,6 @@ async function revealBigEvent(classCode, logId) {
 async function resolveBigEvent(username, classCode, logId, choice, paySource, planId) {
   const userRef = usersCol().doc(username);
   const classRef = classesCol().doc(classCode);
-  let outcomeNote = "", amount = 0, writeOffNet = null, bigCard = 0, assetTag = "";
   try {
     await fdb.runTransaction(async (t) => {
       const userSnap = await t.get(userRef);
@@ -3461,14 +3656,22 @@ async function resolveBigEvent(username, classCode, logId, choice, paySource, pl
       if (!userSnap.exists || !classSnap.exists) throw new Error("NOT_FOUND");
       const user = userSnap.data();
       const cls = withNewModuleDefaults(classSnap.data());
-      const entry = (cls.bigEventLog || []).find(e => e.id === logId && e.studentUser === username && e.status === "pending");
-      if (!entry) throw new Error("NOT_FOUND");
-      // Firestore can run this callback again after a concurrent update.
-      amount = 0;
-      writeOffNet = null;
-      bigCard = 0;
+      const entry = (cls.bigEventLog || []).find(e => e.id === logId && e.studentUser === username);
+      if (!entry || entry.status !== "pending") return; // another tab may have settled it
+      let outcomeNote = "", amount = 0, writeOffNet = null, bigCard = 0;
       const isTeacher = user.role === "teacher";
-      assetTag = bigEventAssetTag(entry);
+      const assetTag = bigEventAssetTag(entry);
+      const finish = (classFields = {}, userFields = {}) => {
+        const note = outcomeNote + assetTag;
+        const parts = writeOffNet !== null
+          ? [{ type: writeOffNet >= 0 ? "insurance-claim" : "property-sell", to: username, amount: writeOffNet, note }]
+          : bigCard > 0 ? purchaseTxnParts(username, { card: bigCard, cash: Math.round((amount - bigCard) * 100) / 100 }, "Big events", { type: "big-event", surprise: true, note })
+            : [{ type: "big-event", from: username, amount, note }];
+        const entries = parts.map(buildLedgerEntry).reverse();
+        Object.assign(userFields, reportFieldsForLedger(user, username, cls.txns || [], entries));
+        if (Object.keys(userFields).length) t.update(userRef, userFields);
+        t.update(classRef, { ...classFields, bigEventLog: cls.bigEventLog, txns: appendBudgetLedger(t, classRef, cls, entries) });
+      };
 
       if (choice === "forfeit") {
         // Defensive server-side check — the UI already hides this option
@@ -3478,22 +3681,20 @@ async function resolveBigEvent(username, classCode, logId, choice, paySource, pl
         entry.status = "lost";
         outcomeNote = `Didn't pay for "${entry.name}". Lost the associated ${entry.module}`;
         if (entry.module === "income") {
-          t.update(userRef, { jobId: null, jobTierId: null, jobTierSince: null, pendingPromotion: null });
+          finish({}, { jobId: null, jobTierId: null, jobTierSince: null, pendingPromotion: null });
         } else if (entry.module === "property") {
           // The property this event hit (older events: their first one).
           const prop = eventAssetNow(cls, username, "property", entry).property;
           if (prop) releasePropertyFields(prop);
-          t.update(classRef, { properties: cls.properties, bigEventLog: cls.bigEventLog });
+          finish({ properties: cls.properties });
         } else if (entry.module === "transport") {
           const veh = eventAssetNow(cls, username, "transport", entry).vehicle;
           if (veh) veh.owners = veh.owners.filter(o => o !== username);
-          t.update(classRef, { vehicles: cls.vehicles, bigEventLog: cls.bigEventLog });
-        }
-        if (entry.module === "income") t.update(classRef, { bigEventLog: cls.bigEventLog });
+          finish({ vehicles: cls.vehicles });
+        } else finish();
       } else if (choice === "pay") {
-        bigCard = 0;
         if (paySource === "savings") throw new Error("NO_SAVINGS_PAY");
-        const cash = user.balance || 0;
+        const cash = Number(user.balance) || 0;
         // Cash is allowed to go negative here, same as fines and choice
         // events elsewhere in the app. Hard-blocking it used to leave
         // students with takesAsset:false events and no matching insurance
@@ -3501,6 +3702,7 @@ async function resolveBigEvent(username, classCode, logId, choice, paySource, pl
         entry.status = "paid";
         amount = entry.cost;
         outcomeNote = `Paid ${fmtMoney(entry.cost)} for "${entry.name}"`;
+        const update = {};
         if (!isTeacher) {
           if (paySource === "card") {
             // As much as the card has room for goes on it; the rest comes out
@@ -3508,12 +3710,13 @@ async function resolveBigEvent(username, classCode, logId, choice, paySource, pl
             const cp = cardTakeEventCost(user, cls, entry.cost, true);
             if (!(cp.card > 0)) throw new Error("LIMIT");
             bigCard = cp.card;
-            t.update(userRef, { balance: Math.round((cash - cp.cash) * 100) / 100, creditCard: user.creditCard });
+            update.balance = Math.round((cash - cp.cash) * 100) / 100;
+            update.creditCard = user.creditCard;
           } else {
-            t.update(userRef, { balance: Math.round((cash - entry.cost) * 100) / 100 });
+            update.balance = Math.round((cash - entry.cost) * 100) / 100;
           }
         }
-        t.update(classRef, { bigEventLog: cls.bigEventLog });
+        finish({}, update);
       } else if (choice === "claim") {
         // The student pays the plan's excess plus whatever that plan's
         // type doesn't pay out for this event (nothing extra for events
@@ -3538,8 +3741,8 @@ async function resolveBigEvent(username, classCode, logId, choice, paySource, pl
           entry.claimNet = isTeacher ? 0 : option.net;
           writeOffNet = option.net;
           outcomeNote = `Claimed insurance (${insurancePlanName(option.plan)}) for "${entry.name}": ${writeOffText(option)}`;
-          if (!isTeacher && option.net !== 0) t.update(userRef, { balance: Math.round((cash + option.net) * 100) / 100 });
-          t.update(classRef, { properties: cls.properties, bigEventLog: cls.bigEventLog });
+          const update = !isTeacher && option.net ? { balance: Math.round((cash + option.net) * 100) / 100 } : {};
+          finish({ properties: cls.properties }, update);
           return;
         }
         // The excess (and anything the plan doesn't cover) can go on the card
@@ -3565,14 +3768,12 @@ async function resolveBigEvent(username, classCode, logId, choice, paySource, pl
           entry.lostVehicle = true;
           outcomeNote = `Claimed insurance (${insurancePlanName(option.plan)}) for "${entry.name}". Excess due ${fmtMoney(option.excessDue)}. `
             + `the insurer covered the damage to someone else's property, but not their own vehicle${veh && veh.name ? ` (${veh.name})` : ""}, so they lost it`;
-          if (!isTeacher && (toPay > 0 || bigCard > 0)) t.update(userRef, claimUpd());
-          t.update(classRef, { vehicles: cls.vehicles, bigEventLog: cls.bigEventLog });
+          finish({ vehicles: cls.vehicles }, !isTeacher && (toPay > 0 || bigCard > 0) ? claimUpd() : {});
           return;
         }
         outcomeNote = `Claimed insurance (${insurancePlanName(option.plan)}) for "${entry.name}". Excess due ${fmtMoney(option.excessDue)}`
           + (option.uncovered > 0 ? ` + ${fmtMoney(option.uncovered)} not covered` : "");
-        if (!isTeacher && (toPay > 0 || bigCard > 0)) t.update(userRef, claimUpd());
-        t.update(classRef, { bigEventLog: cls.bigEventLog });
+        finish({}, !isTeacher && (toPay > 0 || bigCard > 0) ? claimUpd() : {});
       } else {
         throw new Error("BAD_CHOICE");
       }
@@ -3587,17 +3788,6 @@ async function resolveBigEvent(username, classCode, logId, choice, paySource, pl
     if (e.message === "NOT_FOUND") return { ok: false, error: "That event is no longer pending." };
     return { ok: false, error: "Something went wrong. Please try again." };
   }
-  outcomeNote += assetTag;
-  if (writeOffNet !== null) {
-    // Money came IN from the insurer (or, with a big mortgage, went out —
-    // logged the same way a sale that went negative is).
-    await logTxn(classCode, writeOffNet >= 0
-      ? { type: "insurance-claim", to: username, amount: writeOffNet, note: outcomeNote }
-      : { type: "property-sell", to: username, amount: writeOffNet, note: outcomeNote });
-    return { ok: true };
-  }
-  if (bigCard > 0) await logPurchaseTxn(classCode, username, { card: bigCard, cash: Math.round((amount - bigCard) * 100) / 100 }, "Big events", { type: "big-event", surprise: true, note: outcomeNote });
-  else await logTxn(classCode, { type: "big-event", from: username, amount, note: outcomeNote });
   return { ok: true };
 }
 
@@ -3908,11 +4098,19 @@ async function claimEventPopup(classCode, kind, logId) {
   return won;
 }
 
+function weeklyEventLedgerEntries(username, amount, card, note) {
+  if (!(card > 0)) return [buildLedgerEntry({ type: "event", to: username, amount, note })];
+  const cash = Math.round((amount + card) * 100) / 100;
+  const entries = [buildLedgerEntry({ type: "card-purchase", cat: "Random events", surprise: true, from: username, amount: card, note: note + " (credit card)" })];
+  if (cash < 0) entries.push(buildLedgerEntry({ type: "event", to: username, amount: cash, note: note + ` (${fmtMoney(card)} went on the credit card)` }));
+  return entries;
+}
+
 async function revealWeeklyEvent(classCode, eventLogId) {
   const classRef = classesCol().doc(classCode);
-  let entry = null, evCard = 0;
+  let entry = null;
   await fdb.runTransaction(async (t) => {
-    entry = null; evCard = 0;
+    entry = null;
     const snap = await t.get(classRef);
     if (!snap.exists) return;
     const liveCls = withNewModuleDefaults(snap.data());
@@ -3977,28 +4175,30 @@ async function revealWeeklyEvent(classCode, eventLogId) {
     entry = Object.assign({}, found);
     // The outcome and its money commit together. A failed charge leaves the
     // event available to retry instead of permanently marking it resolved.
-    if (entry.type === "fixed" && (user.role !== "teacher" || entry.amount > 0)) {
-      let update;
-      if (entry.amount < 0) {
+    const classUpdate = { eventLog: liveCls.eventLog };
+    if (entry.type === "fixed") {
+      entry.amount = found.amount = Number(entry.amount ?? 0);
+      if (!Number.isFinite(entry.amount)) {
+        found.status = "skipped";
+        entry = null;
+        t.update(classRef, classUpdate);
+        return;
+      }
+      let update = {}, evCard = 0;
+      if (entry.amount < 0 && user.role !== "teacher") {
         const pay = cardTakeEventCost(user, liveCls, -entry.amount);
         evCard = pay.card;
         update = { balance: Math.round(((Number(user.balance) || 0) - pay.cash) * 100) / 100 };
         if (pay.card > 0) update.creditCard = user.creditCard;
-      } else update = { balance: Math.round(((Number(user.balance) || 0) + entry.amount) * 100) / 100 };
-      t.update(userRef, update);
+      } else if (user.role !== "teacher" || entry.amount > 0) update.balance = Math.round(((Number(user.balance) || 0) + entry.amount) * 100) / 100;
+      const note = entry.name + (entry.description ? ": " + entry.description : "") + (entry.basisNote ? " (" + entry.basisNote + ")" : "") + (entry.insuranceNote ? " " + entry.insuranceNote : "");
+      const entries = weeklyEventLedgerEntries(found.studentUser, entry.amount, evCard, note);
+      Object.assign(update, reportFieldsForLedger(user, found.studentUser, liveCls.txns || [], entries));
+      if (Object.keys(update).length) t.update(userRef, update);
+      classUpdate.txns = appendBudgetLedger(t, classRef, liveCls, entries);
     }
-    t.update(classRef, { eventLog: liveCls.eventLog });
+    t.update(classRef, classUpdate);
   });
-  if (!entry) return null;
-  if (entry.type === "fixed") {
-    // A cost goes on the student's card first if they switched that on (see cardTakeEventCost).
-    const evNote = entry.name + (entry.description ? ": " + entry.description : "") + (entry.basisNote ? " (" + entry.basisNote + ")" : "") + (entry.insuranceNote ? " " + entry.insuranceNote : "");
-    if (evCard > 0) {
-      const cashPart = Math.round((entry.amount + evCard) * 100) / 100; // still negative, or 0 if it all went on the card
-      if (cashPart < 0) await logTxn(classCode, { type: "event", to: entry.studentUser, amount: cashPart, note: evNote + ` (${fmtMoney(evCard)} went on the credit card)` });
-      await logTxn(classCode, { type: "card-purchase", cat: "Random events", surprise: true, from: entry.studentUser, amount: evCard, note: evNote + " (credit card)" });
-    } else await logTxn(classCode, { type: "event", to: entry.studentUser, amount: entry.amount, note: entry.name + (entry.description ? ": " + entry.description : "") + (entry.basisNote ? " (" + entry.basisNote + ")" : "") + (entry.insuranceNote ? " " + entry.insuranceNote : "") });
-  }
   return entry;
 }
 
@@ -4020,10 +4220,8 @@ function weeklyEventClaimOptions(cls, user, entry) {
 async function claimInsuranceForEvent(username, classCode, eventLogId, planId) {
   const userRef = usersCol().doc(username);
   const classRef = classesCol().doc(classCode);
-  let payout = 0, planName = "", eventName = "", writeOffNote = "";
   try {
-    await fdb.runTransaction(async (t) => {
-      writeOffNote = "";
+    return await fdb.runTransaction(async (t) => {
       const userSnap = await t.get(userRef);
       const classSnap = await t.get(classRef);
       if (!userSnap.exists || !classSnap.exists) throw new Error("NOT_FOUND");
@@ -4034,10 +4232,9 @@ async function claimInsuranceForEvent(username, classCode, eventLogId, planId) {
       if (!entry || entry.severity !== "bad" || entry.claimed || ["planned", "scheduled", "pending", "skipped"].includes(entry.status)) throw new Error("NOT_CLAIMABLE");
       const option = weeklyEventClaimOptions(cls, user, entry).find(o => o.plan.id === planId);
       if (!option) throw new Error("NO_PLAN");
-      payout = option.payout;
-      planName = insurancePlanName(option.plan);
-      eventName = entry.name || "";
-      const cash = user.balance || 0;
+      const payout = option.payout, cash = Number(user.balance) || 0;
+      let note = `Insurance claim (${insurancePlanName(option.plan)})` + (entry.name ? ` for "${entry.name}"` : "");
+      const classUpdate = { eventLog: cls.eventLog };
       entry.claimed = true;
       if (option.writeOff) {
         // Indemnity on house damage: the insurer pays the market price and
@@ -4045,13 +4242,15 @@ async function claimInsuranceForEvent(username, classCode, eventLogId, planId) {
         if (option.net < 0 && cash < -option.net) throw new Error("BROKE");
         releasePropertyFields(option.property);
         entry.writtenOff = true;
-        writeOffNote = writeOffText(option);
-        t.update(userRef, { balance: Math.round((cash + payout) * 100) / 100 });
-        t.update(classRef, { properties: cls.properties, eventLog: cls.eventLog });
-        return;
+        note += ": " + writeOffText(option);
+        classUpdate.properties = cls.properties;
       }
-      t.update(userRef, { balance: Math.round((cash + payout) * 100) / 100 });
-      t.update(classRef, { eventLog: cls.eventLog });
+      const receipt = buildLedgerEntry({ type: payout >= 0 ? "insurance-claim" : "property-sell", to: username, amount: payout, note });
+      const report = reportFieldsForLedger(user, username, cls.txns || [], [receipt]);
+      t.update(userRef, { balance: Math.round((cash + payout) * 100) / 100, ...report });
+      classUpdate.txns = appendBudgetLedger(t, classRef, cls, [receipt]);
+      t.update(classRef, classUpdate);
+      return { ok: true, payout, writeOff: !!option.writeOff };
     });
   } catch (e) {
     if (e.message === "NO_PLAN") return { ok: false, error: "You don't have an insurance plan that covers this." };
@@ -4059,13 +4258,6 @@ async function claimInsuranceForEvent(username, classCode, eventLogId, planId) {
     if (e.message === "BROKE") return { ok: false, error: "You don't have enough cash to cover what's still owed on the mortgage." };
     return { ok: false, error: "Something went wrong. Please try again." };
   }
-  const note = `Insurance claim (${planName})` + (eventName ? ` for "${eventName}"` : "") + (writeOffNote ? `: ${writeOffNote}` : "");
-  // A write-off with a big mortgage can leave the student owing money —
-  // logged the same way a sale that went negative is.
-  await logTxn(classCode, payout >= 0
-    ? { type: "insurance-claim", to: username, amount: payout, note }
-    : { type: "property-sell", to: username, amount: payout, note });
-  return { ok: true, payout, writeOff: !!writeOffNote };
 }
 
 // Resolves a pending multiple-choice weekly event: applies the balance
@@ -4074,16 +4266,15 @@ async function claimInsuranceForEvent(username, classCode, eventLogId, planId) {
 async function resolveChoiceEvent(username, classCode, logId, optionId) {
   const userRef = usersCol().doc(username);
   const classRef = classesCol().doc(classCode);
-  let amount = 0, note = "", outcome = "", evCard = 0;
   try {
-    await fdb.runTransaction(async (t) => {
+    return await fdb.runTransaction(async (t) => {
       const userSnap = await t.get(userRef);
       const classSnap = await t.get(classRef);
       if (!userSnap.exists || !classSnap.exists) throw new Error("NOT_FOUND");
       const user = userSnap.data();
       const cls = withNewModuleDefaults(classSnap.data());
-      const entry = (cls.eventLog || []).find(e => e.id === logId && e.studentUser === username && e.status === "pending");
-      if (!entry) throw new Error("NOT_FOUND");
+      const entry = (cls.eventLog || []).find(e => e.id === logId && e.studentUser === username);
+      if (!entry || entry.status !== "pending") return { ok: false, finished: true };
       let option = (entry.options || []).find(o => o.id === optionId);
       if (!option) throw new Error("NOT_FOUND");
 
@@ -4102,36 +4293,37 @@ async function resolveChoiceEvent(username, classCode, logId, optionId) {
         if (liveOption && !liveOption.percent && !option.percent) option = liveOption;
       }
 
-      amount = option.amount;
-      outcome = option.outcome || "";
+      const amount = Number(option.amount), outcome = option.outcome || "";
+      if (!Number.isFinite(amount)) throw new Error("INVALID_AMOUNT");
       entry.status = "resolved";
       entry.revealedDay = entry.revealedDay || nzDateKey();
       entry.chosenOptionId = optionId;
       entry.amount = amount;
       entry.outcome = outcome;
-      note = `${entry.name}. Chose "${option.label}"` + (option.outcome ? `: ${option.outcome}` : "")
+      const note = `${entry.name}. Chose "${option.label}"` + (option.outcome ? `: ${option.outcome}` : "")
         + (option.percent && entry.basisLabel ? ` (${eventPercentText(option.percent)} of ${entry.basisLabel})` : "");
       const isTeacher = user.role === "teacher";
-      evCard = 0;
+      let evCard = 0;
+      const update = {};
       if (!isTeacher) {
+        const cash = Number(user.balance) || 0;
         if (amount < 0 && cardEventsOn(user)) {
           // The student chose to put unexpected costs on their card first.
           const cp = cardTakeEventCost(user, cls, -amount);
           evCard = cp.card;
-          t.update(userRef, { balance: Math.round((user.balance - cp.cash) * 100) / 100, creditCard: user.creditCard });
-        } else t.update(userRef, { balance: Math.round((user.balance + amount) * 100) / 100 });
+          update.balance = Math.round((cash - cp.cash) * 100) / 100;
+          if (cp.card > 0) update.creditCard = user.creditCard;
+        } else update.balance = Math.round((cash + amount) * 100) / 100;
       }
-      t.update(classRef, { eventLog: cls.eventLog });
+      const entries = weeklyEventLedgerEntries(username, amount, evCard, note);
+      Object.assign(update, reportFieldsForLedger(user, username, cls.txns || [], entries));
+      if (Object.keys(update).length) t.update(userRef, update);
+      t.update(classRef, { eventLog: cls.eventLog, txns: appendBudgetLedger(t, classRef, cls, entries) });
+      return { ok: true, amount, outcome };
     });
   } catch (e) {
     return { ok: false, error: "Something went wrong. Please try again." };
   }
-  if (evCard > 0) {
-    const cashPart = Math.round((amount + evCard) * 100) / 100; // still negative, or 0 if it all went on the card
-    if (cashPart < 0) await logTxn(classCode, { type: "event", to: username, amount: cashPart, note: note + ` (${fmtMoney(evCard)} went on the credit card)` });
-    await logTxn(classCode, { type: "card-purchase", cat: "Random events", surprise: true, from: username, amount: evCard, note: note + " (credit card)" });
-  } else await logTxn(classCode, { type: "event", to: username, amount, note });
-  return { ok: true, amount, outcome };
 }
 
 // Insurance premiums are NOT auto-deducted. Students are responsible for
@@ -4283,10 +4475,10 @@ function lifestyleLabelFor(score, thresholds, stats) {
 // Convenience wrapper: works out a student's lifestyle score AND the extra
 // stats (net worth, owned property/vehicle comfort) needed to enforce band
 // requirements, then returns the label they actually qualify for.
-async function lifestyleBandForStudent(username, classCode, precomputedBoard) {
-  const cls = withNewModuleDefaults(await getClassCached(classCode));
+async function lifestyleBandForStudent(username, classCode, precomputedBoard, snapshot) {
+  const cls = snapshot?.cls ?? withNewModuleDefaults(await getClassCached(classCode));
   if (!cls) return "";
-  const score = await lifestyleRating(username, classCode);
+  const score = snapshot?.score ?? await lifestyleRating(username, classCode);
   // Accept an already-computed leaderboard when the caller has one handy
   // (e.g. render() loops that just built it) instead of recomputing it —
   // classLeaderboard() re-reads every student in the class, so doing that
@@ -4473,9 +4665,9 @@ async function lifestyleRating(username, classCode) {
 // Same computation as lifestyleRating(), but returns the itemised list of
 // what's adding to (or subtracting from) the score instead of just the
 // final number — powers the student-facing "why is my score X" popup.
-async function lifestyleRatingBreakdown(username, classCode) {
-  const cls = withNewModuleDefaults(await getClassCached(classCode));
-  const user = await getUserCached(username);
+async function lifestyleRatingBreakdown(username, classCode, snapshot) {
+  const cls = snapshot?.cls ?? withNewModuleDefaults(await getClassCached(classCode));
+  const user = snapshot?.student ?? await getUserCached(username);
   if (!cls || !user) return { items: [], total: 0, overridden: false };
   if (user.lifestyleOverride !== undefined && user.lifestyleOverride !== null) {
     return { items: [], total: Math.max(0, Math.round(Number(user.lifestyleOverride) || 0)), overridden: true };
@@ -4962,7 +5154,7 @@ async function addQuiz(classCode, quiz) {
   const classRef = classesCol().doc(classCode);
   await fdb.runTransaction(async (t) => {
     const snap = await t.get(classRef);
-    if (!snap.exists) return;
+    if (!snap.exists) throw new Error("Class not found.");
     const cls = withNewModuleDefaults(snap.data());
     cls.quizzes.push(clean);
     t.update(classRef, { quizzes: cls.quizzes });
@@ -4972,20 +5164,19 @@ async function addQuiz(classCode, quiz) {
 
 async function updateQuiz(classCode, quizId, quiz) {
   const classRef = classesCol().doc(classCode);
-  let error = null;
-  await fdb.runTransaction(async (t) => {
+  return fdb.runTransaction(async (t) => {
     const snap = await t.get(classRef);
-    if (!snap.exists) return;
+    if (!snap.exists) return { ok: false, error: "Class not found." };
     const cls = withNewModuleDefaults(snap.data());
     const idx = cls.quizzes.findIndex(q => q.id === quizId);
-    if (idx === -1) { error = "That quiz couldn't be found."; return; }
+    if (idx === -1) return { ok: false, error: "That quiz couldn't be found." };
     // Editing a quiz must not flip it on or off: Active/Paused is its own switch.
     const clean = normalizeQuiz(Object.assign({}, quiz, { active: cls.quizzes[idx].active }), cls.quizzes[idx]);
-    if (!clean.questions.length) { error = "Add at least one question with two or more answer options."; return; }
+    if (!clean.questions.length) return { ok: false, error: "Add at least one question with two or more answer options." };
     cls.quizzes[idx] = clean;
     t.update(classRef, { quizzes: cls.quizzes });
+    return { ok: true };
   });
-  return error ? { ok: false, error } : { ok: true };
 }
 
 async function removeQuiz(classCode, quizId) {
@@ -5044,11 +5235,11 @@ async function remindQuizStudents(classCode, quizId) {
   const q = cls && cls.quizzes.find(x => x.id === quizId);
   if (!q) return { ok: false, count: 0 };
   const todo = await t29StudentsWhere(classCode, s => !(quizResultFor(s, q.id) || {}).passed);
-  const label = (LIFESTYLE_LOCKABLE_MODULES.find(m => m.key === q.moduleKey) || {}).label;
+  const label = QUIZ_UNLOCKABLE_MODULES.find(m => m.key === quizModuleKey(q))?.label;
   await t29NotifyStudents(classCode, { to: todo, icon: "quiz", tone: "coral",
     title: `Reminder: pass the quiz "${q.title}"`,
     body: q.deadline ? `It was due ${quizDeadlineLabel(q.deadline)}.${label ? " " + label + " stays locked until you pass." : ""}` : (label ? label + " stays locked until you pass." : ""),
-    href: label ? (LIFESTYLE_NAV_HREF[q.moduleKey] || "student.html") : "student.html" });
+    href: label ? (LIFESTYLE_NAV_HREF[q.moduleKey] || "student.html") : "student.html#practiceQuizzes" });
   return { ok: true, count: todo.length };
 }
 const LIFESTYLE_NAV_HREF = { bank: "bank.html", budget: "budget.html", termdeposit: "termdeposit.html", kiwisaver: "kiwisaver.html", loan: "loan.html", market: "market.html", store: "store.html", jobs: "jobs.html", transport: "transport.html", property: "property.html", insurance: "insurance.html", bigevents: "events.html", life: "life.html", gambling: "gambling.html", marketplace: "marketplace.html", sidehustle: "student.html" };
@@ -5058,13 +5249,21 @@ async function addQuizzes(classCode, quizzes) {
   const clean = (quizzes || []).map(q => normalizeQuiz(q)).filter(q => q.questions.length);
   if (!clean.length) return { ok: false, error: "Nothing to add." };
   const classRef = classesCol().doc(classCode);
-  await fdb.runTransaction(async (t) => {
+  return fdb.runTransaction(async (t) => {
     const snap = await t.get(classRef);
-    if (!snap.exists) return;
+    if (!snap.exists) return { ok: false, error: "Class not found." };
     const cls = withNewModuleDefaults(snap.data());
-    t.update(classRef, { quizzes: cls.quizzes.concat(clean) });
+    const titles = new Set(cls.quizzes.map(q => String(q.title || "").trim().toLowerCase()));
+    const added = [];
+    for (const q of clean) {
+      const title = q.title.toLowerCase();
+      if (titles.has(title)) continue;
+      titles.add(title);
+      added.push(q);
+    }
+    if (added.length) t.update(classRef, { quizzes: cls.quizzes.concat(added) });
+    return { ok: true, count: added.length };
   });
-  return { ok: true, count: clean.length };
 }
 // Teacher: switch every quiz on (locking its module) or off at once.
 async function setAllQuizzesActive(classCode, active) {
@@ -5080,27 +5279,32 @@ async function setAllQuizzesActive(classCode, active) {
 }
 
 function quizResultFor(user, quizId) {
-  return ((user && user.quizResults) || {})[quizId] || null;
+  const result = ((user && user.quizResults) || {})[quizId];
+  return result && !(result.rewarded && result.attempts === 0) ? result : null;
 }
 
 // Grades one attempt and records it. Returns a per-question review so the
 // student immediately sees WHICH ones they got wrong and why — the whole
 // point of a literacy quiz is the explanation, not the score.
-async function submitQuizAttempt(username, classCode, quizId, answers) {
+function quizQuestionContent(quiz) {
+  return JSON.stringify([quizModuleKey(quiz), quiz.passMark, quiz.reward,
+    quiz.questions.map(q => [q.id, q.text, q.options, q.answer, q.explain || ""])]);
+}
+
+async function submitQuizAttempt(username, classCode, quizId, answers, shownQuiz) {
   const userRef = usersCol().doc(username);
   const classRef = classesCol().doc(classCode);
-  let outcome = null, rewardPaid = 0, quizTitle = "";
   try {
-    await fdb.runTransaction(async (t) => {
-      rewardPaid = 0; // reset every attempt — this callback can be retried
+    return await fdb.runTransaction(async (t) => {
       const userSnap = await t.get(userRef);
       const classSnap = await t.get(classRef);
       if (!userSnap.exists || !classSnap.exists) throw new Error("NOT_FOUND");
       const user = userSnap.data();
+      if (user.role !== "student" || user.classCode !== classCode) throw new Error("NOT_FOUND");
       const cls = withNewModuleDefaults(classSnap.data());
       const quiz = cls.quizzes.find(q => q.id === quizId);
       if (!quiz || !quiz.active) throw new Error("NOT_FOUND");
-      quizTitle = quiz.title;
+      if (shownQuiz && quizQuestionContent(quiz) !== quizQuestionContent(shownQuiz)) throw new Error("CHANGED");
 
       const review = quiz.questions.map(q => {
         const raw = answers ? answers[q.id] : undefined;
@@ -5119,7 +5323,7 @@ async function submitQuizAttempt(username, classCode, quizId, answers) {
       const prev = results[quizId] || { passed: false, bestPct: 0, attempts: 0, rewarded: false };
       const newlyPassed = passed && !prev.passed;
       const reward = quizRewardAmount(quiz.reward);
-      const payReward = newlyPassed && reward > 0 && !prev.rewarded && user.role !== "teacher";
+      const payReward = newlyPassed && reward > 0 && !prev.rewarded;
       results[quizId] = {
         passed: prev.passed || passed,
         bestPct: Math.max(prev.bestPct || 0, pct),
@@ -5133,21 +5337,21 @@ async function submitQuizAttempt(username, classCode, quizId, answers) {
       // The reward is paid once, on the first pass ever — retaking a quiz
       // you've already passed can never farm it again.
       if (payReward) {
-        rewardPaid = reward;
+        const entry = buildLedgerEntry({ type: "quiz-reward", to: username, amount: reward, note: `Passed the quiz: ${quiz.title}` });
         update.balance = Math.round((Number(user.balance || 0) + reward) * 100) / 100;
+        Object.assign(update, reportFieldsForLedger(user, username, cls.txns || [], [entry]));
+        t.update(classRef, { txns: appendBudgetLedger(t, classRef, cls, [entry]) });
       }
       t.update(userRef, update);
-      outcome = { ok: true, correct, total, pct, passed, newlyPassed, passMark: quiz.passMark, review };
+      const moduleKey = quizModuleKey(quiz);
+      const remaining = moduleKey && getQuizLockedModulesFromData(cls, { ...user, quizResults: results }).includes(moduleKey);
+      return { ok: true, correct, total, pct, passed, newlyPassed, passMark: quiz.passMark, review, reward: payReward ? reward : 0, remaining: !!remaining };
     });
   } catch (e) {
-    if (e.message === "NOT_FOUND") return { ok: false, error: "That quiz couldn't be found." };
+    if (e.message === "NOT_FOUND") return { ok: false, changed: true, error: "This quiz is no longer available." };
+    if (e.message === "CHANGED") return { ok: false, changed: true, error: "Your teacher changed this quiz. Close it, then open it again to see the new questions." };
     return { ok: false, error: "Something went wrong. Please try again." };
   }
-  if (rewardPaid > 0) {
-    await logTxn(classCode, { type: "quiz-reward", to: username, amount: rewardPaid, note: `Passed the quiz: ${quizTitle}` });
-  }
-  if (outcome) outcome.reward = rewardPaid;
-  return outcome || { ok: false, error: "Something went wrong. Please try again." };
 }
 
 // Teacher override: wipe one student's result for a quiz so they start
@@ -5162,14 +5366,18 @@ async function resetQuizResult(username, quizId) {
     const user = snap.data();
     const results = user.quizResults || {};
     hadResult = !!results[quizId]; classCode = user.classCode;
-    delete results[quizId];
+    if (!hadResult) return;
+    // Resetting coursework must preserve whether the one-off bonus was paid.
+    if (results[quizId].rewarded) results[quizId] = { passed: false, bestPct: 0, lastPct: 0, attempts: 0, lastDate: "", rewarded: true };
+    else delete results[quizId];
     t.update(userRef, { quizResults: results });
   });
   if (hadResult && classCode) {
     const cls = await getClass(classCode).catch(() => null);
     const q = cls && (cls.quizzes || []).find(x => x.id === quizId);
     await t29NotifyStudents(classCode, { to: username, icon: "star", tone: "gold",
-      title: `Your teacher reset your result for the quiz${q ? ": " + q.title : ""}`, body: "You can take it again.", href: "quizzes.html" });
+      title: `Your teacher reset your result for the quiz${q ? ": " + q.title : ""}`, body: "You can take it again.",
+      href: q && quizModuleKey(q) ? LIFESTYLE_NAV_HREF[q.moduleKey] : "student.html#practiceQuizzes" });
   }
   return { ok: true };
 }

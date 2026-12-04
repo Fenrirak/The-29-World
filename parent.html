@@ -13,7 +13,7 @@
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="manifest" href="manifest.json">
 <meta name="theme-color" content="#1f2b44">
-<link rel="stylesheet" href="style.css?v=0cd32fef">
+<link rel="stylesheet" href="style.css?v=a4186f55">
 <link rel="preconnect" href="https://www.gstatic.com" crossorigin>
 <link rel="preconnect" href="https://firestore.googleapis.com" crossorigin>
 <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/13.1.0/firebase-app.js">
@@ -27,11 +27,11 @@
 </header>
 
 <main class="parent-main">
-  <div id="parentLoading" class="card">
+  <div id="parentLoading" class="card" role="status">
     <p class="muted-small" style="margin:0;"><span class="t29-spinner"></span> Loading the report card…</p>
   </div>
 
-  <div id="parentError" class="card hidden">
+  <div id="parentError" class="card hidden" role="alert">
     <h1 id="parentErrorTitle">This link isn't working</h1>
     <p id="parentErrorText">It may have been turned off, or only part of it was copied. Ask your child or their teacher for a new family link.</p>
   </div>
@@ -53,8 +53,8 @@
 </footer>
 
 <script type="module" src="firebase-init.js?v=d7bdcd49"></script>
-<script defer src="offline.js?v=22128dca"></script>
-<script defer src="icons.js?v=434561ec"></script>
-<script defer src="parent.js?v=8d9fccce"></script>
+<script defer src="offline.js?v=5c36136d"></script>
+<script defer src="icons.js?v=38daf39d"></script>
+<script defer src="parent.js?v=6ec3c9ff"></script>
 </body>
 </html>

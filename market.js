@@ -328,7 +328,7 @@ async function init() {
     console.error("Stock Market failed to load:", err);
     const list = document.getElementById("companyList");
     if (list) {
-      list.innerHTML = `<div class="card"><p class="error-msg" style="margin:0;">Something went wrong loading the Stock Market page: ${(err && err.message) || err}. Try refreshing, if it keeps happening, open the browser console (F12) and check for a red error, then share it so it can be fixed.</p></div>`;
+      list.innerHTML = `<div class="card"><p class="error-msg" style="margin:0;">Something went wrong loading the Stock Market page: ${escapeHtml(String(err?.message || err))}. Try refreshing, if it keeps happening, open the browser console (F12) and check for a red error, then share it so it can be fixed.</p></div>`;
     }
   }
 }
@@ -584,7 +584,7 @@ async function render(background = false) {
   } catch (err) {
     console.error("Stock Market render failed:", err);
     const list = document.getElementById("companyList");
-    if (list) list.innerHTML = `<div class="card"><p class="error-msg" style="margin:0;">Something went wrong showing the companies: ${(err && err.message) || err}. Try refreshing the page.</p></div>`;
+    if (list) list.innerHTML = `<div class="card"><p class="error-msg" style="margin:0;">Something went wrong showing the companies: ${escapeHtml(String(err?.message || err))}. Try refreshing the page.</p></div>`;
   }
 }
 
@@ -592,7 +592,8 @@ const dividendJobs = new Set();
 async function catchUpMarketDividends(cls) {
   const now = trustedNow(), today = nzDateKey(now);
   for (const [id, plan] of Object.entries(cls.dividendPlans || {})) {
-    if (cls.archived || today < plan.ex || (today < plan.pay && cls.dividendRegisters?.[id]) || dividendJobs.has(id)) continue;
+    const registered = cls.dividendRegisters?.[id];
+    if (cls.archived || today < plan.ex || (plan.issuer && !registered) || (today < plan.pay && registered) || dividendJobs.has(id)) continue;
     dividendJobs.add(id);
     try {
       await settleDividend(fdb, classesCol().doc(CLASS_CODE), u => usersCol().doc(u), id, today, now,
@@ -696,10 +697,11 @@ async function submitDividend(event) {
 
 async function stopDividend(id, plan) {
   if (!IS_TEACHER) return;
-  const question = nzDateKey() < plan.ex ? "Cancel this dividend and its future payments?" : "Stop future dividends? The recorded payment will still be made.";
+  const beforeCutoff = nzDateKey() < plan.ex;
+  const question = beforeCutoff ? "Cancel this dividend and its future payments?" : "Stop future dividends? The recorded payment will still be made.";
   if (!await t29Confirm(question)) return;
   try {
-    await saveDividendPlan(CLASS_CODE, id, null, plan.ex);
+    await saveDividendPlan(CLASS_CODE, id, null, plan, beforeCutoff);
     await render();
   } catch (err) { setCompanyMsg(id, `<p class="error-msg">${escapeHtml(err.message)}</p>`); }
 }

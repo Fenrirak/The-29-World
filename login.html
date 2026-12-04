@@ -12,7 +12,7 @@
 <link rel="manifest" href="manifest.json">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <meta name="theme-color" content="#1f2b44">
-<link rel="stylesheet" href="style.css?v=0cd32fef">
+<link rel="stylesheet" href="style.css?v=a4186f55">
 <style>
 .auth-home{display:inline-flex;align-items:center;gap:6px;margin:0 0 14px;font-weight:700;font-size:var(--fs-md);color:var(--navy-700);text-decoration:none}
 .auth-home:hover,.auth-home:focus-visible{text-decoration:underline}
@@ -241,7 +241,7 @@ html.dark-mode .auth-home{color:var(--heading-text)}
       <div class="admission-person"><strong id="joinStatusName"></strong><small id="joinStatusClass"></small></div>
       <button class="btn secondary" type="button" onclick="leaveJoinStatus()">Back to login</button>
     </section>
-    <div id="msg"></div>
+    <div id="msg" role="status"></div>
   </div>
 </div>
 
@@ -259,12 +259,12 @@ html.dark-mode .auth-home{color:var(--heading-text)}
   <div class="site-footer-copy">© 2026 29 World™. All rights reserved.</div>
 </footer>
 
-<script defer src="icons.js?v=434561ec"></script>
-<script defer src="offline.js?v=22128dca"></script>
-<script defer src="data-core.js?v=bff2a7e0"></script>
+<script defer src="icons.js?v=38daf39d"></script>
+<script defer src="offline.js?v=5c36136d"></script>
+<script defer src="data-core.js?v=b7822cbf"></script>
 <script defer src="on-demand.js?v=8865de24"></script>
 <script defer src="base-template-options.js?v=2587ecbb"></script>
-<script defer src="policy-config.js?v=c8b41560"></script>
+<script defer src="policy-config.js?v=14f39683"></script>
 <script>
 const loginScriptsReady = new Promise(resolve => document.addEventListener("DOMContentLoaded", resolve, { once: true }));
 // Set up the form while Firebase downloads. Account actions still wait for Auth.
@@ -382,8 +382,10 @@ function showPanel(which) {
 }
 
 function showMsg(text, ok) {
-  document.getElementById("msg").innerHTML =
-    `<div class="${ok ? 'success-msg' : 'error-msg'}">${text}</div>`;
+  const message = document.createElement("div");
+  message.className = ok ? "success-msg" : "error-msg";
+  message.textContent = text;
+  document.getElementById("msg").replaceChildren(message);
 }
 
 // Lets a link like import-template.html send a not-yet-logged-in teacher
@@ -499,12 +501,10 @@ async function doLoginInner(e) {
 
   // Only the sign-in name is used for autofill. Firebase handles the session.
   const key = "anw_remember_" + (isTeacherForm ? "teacher" : "student");
-  if (remember) {
-    const signInName = res.signInEmail || username;
-    localStorage.setItem(key, JSON.stringify({ username: signInName }));
-  } else {
-    localStorage.removeItem(key);
-  }
+  try {
+    if (remember) localStorage.setItem(key, JSON.stringify({ username: res.signInEmail || username }));
+    else localStorage.removeItem(key);
+  } catch { /* optional autofill must not interrupt a successful sign-in */ }
 
   if (res.applicant) { showJoinStatus(res.applicant); return false; }
   window.location.href = getSafeReturnTo() || (res.user.role === "teacher" ? "teacher-home.html" : "student.html");
@@ -514,9 +514,9 @@ async function doLoginInner(e) {
 // Pre-fill saved logins, if any, on page load
 function loadRememberedLogins() {
   ["teacher", "student"].forEach(role => {
-    const raw = localStorage.getItem("anw_remember_" + role);
-    if (!raw) return;
     try {
+      const raw = localStorage.getItem("anw_remember_" + role);
+      if (!raw) return;
       const saved = JSON.parse(raw);
       const uField = role === "teacher" ? "l-username" : "sl-username";
       const rField = role === "teacher" ? "l-remember" : "sl-remember";
@@ -581,10 +581,12 @@ async function doTeacherSignupInner(e) {
   const email = document.getElementById("t-email").value.trim();
   const useBaseTemplate = classMode === "create" && startChoice === "base";
   // Prepare the class tools before creating the account, so a failed download can be retried safely.
-  const classScripts = classMode === "later" ? [] : ["data-money.js?v=3dbcc41d", "data-life.js?v=b1c57345"];
-  if (useBaseTemplate) classScripts.push("data-property.js?v=0c1a0c05", "base-template.js?v=53ef6e2f");
+  const classScripts = classMode === "later" ? [] : ["data-money.js?v=e241aa70", "data-life.js?v=3f28972a"];
+  if (useBaseTemplate) classScripts.push("data-property.js?v=51432f77", "base-template.js?v=b32e5a64");
   await Promise.all(classScripts.map(t29LoadScript));
-  const res = await createTeacherAndClass(name, username, password, className, { title, lastName: last, email, classMode, coTeacherCode });
+  const res = await createTeacherAndClass(name, username, password, className, {
+    title, lastName: last, email, classMode, coTeacherCode, baseTerms: useBaseTemplate ? terms : undefined
+  });
   if (!res.ok) {
     if (res.setupPending) {
       if (typeof t29RecordPolicyAck === "function") t29RecordPolicyAck(username);
@@ -594,15 +596,6 @@ async function doTeacherSignupInner(e) {
     return false;
   }
   if (typeof t29RecordPolicyAck === "function") t29RecordPolicyAck(username);
-  if (useBaseTemplate) {
-    try {
-      const applied = await applyBaseTemplateToClass(res.code, terms);
-      if (!applied.ok) throw new Error(applied.error);
-    } catch (err) {
-      console.warn("Base template failed:", err);
-      alert("Your account and class were created, but the base template couldn't be added. You can create a new class from Teacher Home and pick the base template there.");
-    }
-  }
   if (res.joinError) alert("Your teacher account was created, but the class couldn't be opened. " + res.joinError + " You can try again from My Classes; you don't need to sign up again.");
   window.location.href = getSafeReturnTo() || (res.code ? (classMode === "create" ? "teacher.html?welcome=1" : "teacher.html") : "teacher-home.html");
   return false;
@@ -639,7 +632,7 @@ async function doStudentSignupInner(e) {
   const username = document.getElementById("s-username").value.trim();
   const password = document.getElementById("s-password").value;
   if (/\s/.test(username)) { showMsg("Usernames can't have spaces. Try something like sam.lee", false); return false; }
-  await t29LoadScript("data-money.js?v=3dbcc41d"); // The welcome grant uses the reporting and budget ledger helpers.
+  await t29LoadScript("data-money.js?v=e241aa70"); // The welcome grant uses the reporting and budget ledger helpers.
   const res = await createStudentAccount(name, username, password, code);
   if (!res.ok) { showMsg(res.error, false); return false; }
   if (typeof t29RecordPolicyAck === "function") t29RecordPolicyAck(username);
@@ -653,7 +646,7 @@ let stopJoinWatch;
 const joinStatusKey = "t29-waiting-for-class";
 function showJoinStatus(applicant) {
   if (stopJoinWatch) stopJoinWatch();
-  sessionStorage.setItem(joinStatusKey, applicant.username);
+  try { sessionStorage.setItem(joinStatusKey, applicant.username); } catch { /* reload recovery is optional */ }
   for (const id of ["roleTabs", "role-panel-teacher", "role-panel-student"]) document.getElementById(id).classList.add("hidden");
   document.getElementById("msg").replaceChildren();
   document.getElementById("joinStatusPanel").classList.remove("hidden");
@@ -675,7 +668,7 @@ function showJoinStatus(applicant) {
     if (user.authUid !== applicant.authUid || firebase.auth().currentUser?.uid !== user.authUid) return;
     if (user.role === "student") {
       stopJoinWatch();
-      sessionStorage.removeItem(joinStatusKey);
+      try { sessionStorage.removeItem(joinStatusKey); } catch { /* no waiting marker to clear */ }
       setSession(user.username, user.sessionVersion);
       location.replace("student.html?welcome=1");
     } else paint(user.joinStatus);
@@ -683,7 +676,7 @@ function showJoinStatus(applicant) {
 }
 async function leaveJoinStatus() {
   if (stopJoinWatch) stopJoinWatch();
-  sessionStorage.removeItem(joinStatusKey);
+  try { sessionStorage.removeItem(joinStatusKey); } catch { /* no waiting marker to clear */ }
   await firebase.auth().signOut();
   location.replace("login.html?role=student");
 }
@@ -720,18 +713,19 @@ document.addEventListener("DOMContentLoaded", async () => {
   const u = await getSessionUser();
   if (loginFormBusy) return;
   if (u) {
-    sessionStorage.removeItem(joinStatusKey);
+    try { sessionStorage.removeItem(joinStatusKey); } catch { /* no waiting marker to clear */ }
     location.replace(getSafeReturnTo() || (u.role === "teacher" ? "teacher-home.html" : "student.html"));
     return;
   }
   // A reload of the waiting screen should resume the signed-in student's request.
-  const waiting = sessionStorage.getItem(joinStatusKey);
+  let waiting;
+  try { waiting = sessionStorage.getItem(joinStatusKey); } catch { /* reload recovery is optional */ }
   if (waiting) {
     const profile = await getUser(waiting, { fresh: true }).catch(() => null);
     if (profile && profile.authUid === firebase.auth().currentUser?.uid) {
       if (profile.role === "applicant") showJoinStatus(profile);
       else if (profile.role === "student") {
-        sessionStorage.removeItem(joinStatusKey);
+        try { sessionStorage.removeItem(joinStatusKey); } catch { /* no waiting marker to clear */ }
         setSession(profile.username, profile.sessionVersion);
         location.replace("student.html?welcome=1");
       }

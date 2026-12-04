@@ -73,6 +73,7 @@ async function init() {
   await checkBigEventPopup(u.username, u.classCode);
   await checkAdjustmentPopup(u.username, u.classCode);
   await render(true);
+  startBudgetDateRefresh();
   t29WatchDoc("classes", u.classCode, (cls, info) => {
     if (!cls || info?.fromCache || info?.hasPendingWrites || (cls.crisisLog?.[0]?.id || null) === budgetLastCrisis) return;
     if (BUD_EDIT) {
@@ -83,6 +84,31 @@ async function init() {
       render().catch(err => console.warn("Budget refresh after a crisis failed", err));
     }
   });
+}
+
+let budgetRenderedDay = "";
+function startBudgetDateRefresh() {
+  let timer, refreshing = false;
+  async function checkDate() {
+    clearTimeout(timer);
+    if (document.hidden || refreshing) return;
+    refreshing = true;
+    try {
+      if (BUD_EDIT) {
+        if (BUD_EDIT.week !== budgetWeekStartKey()) budExpireEdit(BUD_EDIT);
+      } else if (budgetRenderedDay !== nzDateKey()) await render(true);
+    } catch (error) {
+      console.warn("Budget date refresh failed", error);
+    } finally {
+      refreshing = false;
+      const now = trustedNow();
+      const midnight = nzTimeToMs(dateKeyPlusDays(nzDateKey(now), 1), 0);
+      if (!document.hidden) timer = setTimeout(checkDate, Math.max(500, midnight - now.getTime() + 250));
+    }
+  }
+  window.addEventListener("online", checkDate);
+  document.addEventListener("visibilitychange", checkDate);
+  checkDate();
 }
 
 let budgetLastCrisis = null;
@@ -102,12 +128,21 @@ async function render(fresh = false) {
       .then(cls => classWithBudgetHistory(cls, CURRENT.classCode))
   ]);
   if (request !== budgetRenderRequest) return;
+  const unavailable = !me || !cls;
+  document.getElementById("budgetUnavailable").classList.toggle("hidden", !unavailable);
+  document.getElementById("budgetCard").classList.toggle("hidden", unavailable || IS_TEACHER);
+  document.getElementById("budgetTeacherCard").classList.toggle("hidden", unavailable || !IS_TEACHER);
+  if (unavailable) {
+    document.getElementById("budgetCrisis").classList.add("hidden");
+    return;
+  }
   paintBudgetCrises(cls);
-  document.getElementById("budgetCard").classList.toggle("hidden", IS_TEACHER);
-  document.getElementById("budgetTeacherCard").classList.toggle("hidden", !IS_TEACHER);
   if (IS_TEACHER) {
-    const allStudents = await getClassStudents(me.classCode, cls);
-    if (request === budgetRenderRequest) renderBudgetTeacher(cls, allStudents);
+    const allStudents = await getClassStudents(CURRENT.classCode, cls);
+    if (request === budgetRenderRequest) {
+      renderBudgetTeacher(cls, allStudents);
+      budgetRenderedDay = nzDateKey();
+    }
   } else {
     renderBudgetStudent(me, cls);
   }
@@ -120,6 +155,7 @@ async function render(fresh = false) {
    or redrawing the page under their cursor. */
 let BUDGET_VIEW = null;
 let budgetTargetDirty = false;
+let budgetTargetPending = false;
 let budgetClass = null;
 
 const BUD_STATUS = {
@@ -159,6 +195,7 @@ function budSaveValue() {
 
 function renderBudgetStudent(me, cls) {
   const v = buildBudgetView(cls, me, CURRENT.username);
+  budgetRenderedDay = v.todayKey;
   BUDGET_VIEW = v;
   BUD_ME = me;
   budgetClass = cls;
@@ -229,12 +266,12 @@ function renderBudgetStudent(me, cls) {
    const cardList = [v.card].concat(v.card.others || []), manyCards = cardList.length > 1;
    cardList.forEach(cd => {
     const hot = cd.limit > 0 && cd.balance / cd.limit >= 0.85;
-    const earn = cd.cashbackSoFar > 0 ? `<span class="bud-cashback" title="Comes off your closing balance when the statement closes">+${fmtMoney(cd.cashbackSoFar)} cashback</span>` : "";
+    const earn = cd.cashbackSoFar > 0 ? `<span class="bud-cashback" title="Applied at the next statement">+${fmtMoney(cd.cashbackSoFar)} cashback</span>` : "";
     rows.push(row(manyCards ? `${budEsc(cd.plan.name)} card${cd === v.card ? " (for purchases)" : ""}` : "Credit card", `<strong>${fmtMoney(cd.balance)}</strong> of ${fmtMoney(cd.limit)}${earn}`,
       cd.limit > 0 ? (cd.balance / cd.limit) * 100 : 0, hot ? "cardhot" : "cardbal",
       (cd.stmtRemaining > 0 ? `${fmtMoney(cd.stmtRemaining)} closing balance due ${budEsc(cardDateLabel(cd.dueKey))} · ` : "")
         + (cd.unbilled > 0 ? `${fmtMoney(cd.unbilled)} spent since the last statement, closing ${budEsc(cardDateLabel(cd.nextCloseKey))}` : `Next statement closes ${budEsc(cardDateLabel(cd.nextCloseKey))}`)
-        + (cd.cashbackSoFar > 0 ? ` · ${fmtMoney(cd.cashbackSoFar)} cashback earned so far comes off your closing balance` : "")));
+        + (cd.cashbackSoFar > 0 ? ` · Cashback can reduce the closing balance. Any extra goes into cash.` : "")));
    });
   }
   // KiwiSaver comes off their pay before it reaches them, so it's shown
@@ -345,7 +382,8 @@ function renderBudgetStudent(me, cls) {
 /* The board in budget-days.js keeps its current draft while a commit updates the totals. */
 let BUD_EDIT = null;
 let BUD_ME = null;            // the student's doc, for the saved edits
-let BUD_RESET_OPEN = false;   // the "reset to automatic" choice is showing
+let BUD_RESET_OPEN = null;
+let budgetResetPending = false;
 let BUD_FLASH = "";           // the last save/reset message
 
 function budShowCommit(result) {
@@ -354,13 +392,27 @@ function budShowCommit(result) {
   ++budgetRenderRequest;
   renderBudgetStudent(Object.assign({}, BUD_ME, { budget: result.budget }), budgetClass);
 }
-function budResetAsk(open) { BUD_RESET_OPEN = !!open; BUD_FLASH = ""; if (BUDGET_VIEW) budRenderEditArea(BUDGET_VIEW); }
+function budResetAsk(open) {
+  if (budgetResetPending || !BUDGET_VIEW) return;
+  BUD_RESET_OPEN = open ? {week: BUDGET_VIEW.weekStartKey, edits: budClone(BUD_ME.budget?.edits || null)} : null;
+  BUD_FLASH = "";
+  budRenderEditArea(BUDGET_VIEW);
+  document.querySelector(open ? ".days-reset button" : ".days-read-note button")?.focus({ preventScroll: true });
+}
 async function budReset(scope) {
-  const v = BUDGET_VIEW; if (!v) return;
-  const res = await resetBudgetEdits(CURRENT.username, scope, v.weekStartKey);
-  BUD_RESET_OPEN = false;
-  BUD_FLASH = res.ok ? `<div class="success-msg">${scope === "future" ? "Back to automatic for this week and future weeks." : "Back to automatic for this week."}</div>` : `<div class="error-msg">${budEsc(res.error)}</div>`;
-  if (res.ok) budShowCommit(res); else budRenderEditArea(v);
+  const pending = BUD_RESET_OPEN;
+  if (!pending || budgetResetPending || BUD_EDIT || !["week", "future"].includes(scope)) return;
+  budgetResetPending = true;
+  budRenderEditArea(BUDGET_VIEW);
+  const res = await resetBudgetEdits(CURRENT.username, scope, pending.week, pending.edits)
+    .catch(() => ({ ok: false, error: "Couldn't reset. Check your connection and try again." }));
+  budgetResetPending = false;
+  BUD_RESET_OPEN = null;
+  BUD_FLASH = res.ok ? `<div class="success-msg" role="status">${scope === "future" ? "Back to automatic for this week and future weeks." : "Back to automatic for this week."}</div>` : `<div class="error-msg" role="alert">${budEsc(res.error)}</div>`;
+  if (res.ok) budShowCommit(res);
+  else if (res.review) await render(true).catch(() => budRenderEditArea(BUDGET_VIEW));
+  else budRenderEditArea(BUDGET_VIEW);
+  document.getElementById("budEditStart").focus({ preventScroll: true });
 }
 // The plan part, redrawn on every keystroke — only reads the input, never
 // the database.
@@ -373,13 +425,15 @@ function budgetRecalc(editing = false) {
 
   // Quick amounts: a share of what's left after bills.
   const chips = document.getElementById("budChips");
+  const chipFocus = chips.contains(document.activeElement) ? document.activeElement.dataset.percent : null;
   chips.innerHTML = left > 0
     ? [10, 20, 30, 50].map(p => {
         const amt = Math.round(left * p) / 100;
         const on = save !== null && Math.abs(save - amt) < 0.005;
-        return `<button type="button" class="bud-chip${on ? " on" : ""}" aria-pressed="${on}" onclick="budgetPickPercent(${p})">${p}% <span>${fmtMoney(amt)}</span></button>`;
+        return `<button type="button" class="bud-chip${on ? " on" : ""}" data-percent="${p}" aria-pressed="${on}" onclick="budgetPickPercent(${p})">${p}% <span>${fmtMoney(amt)}</span></button>`;
       }).join("")
     : "";
+  if (chipFocus) [...chips.children].find(button => button.dataset.percent === chipFocus)?.focus({ preventScroll: true });
 
   const s = Math.max(save || 0, v.autoSave);
   const spend = budgetRound(Math.max(0, left - s));
@@ -424,13 +478,15 @@ function budgetPickPercent(p) {
 
 async function saveBudgetPlan(e) {
   e.preventDefault();
+  if (budgetTargetPending) return false;
+  const input = document.getElementById("budSave");
+  const savedAmount = input.value;
   const box = document.getElementById("budMsg");
-  const btn = document.getElementById("budSaveBtn");
-  btn.disabled = true;
+  setBudgetTargetPending(true);
   try {
-    const res = await saveBudget(CURRENT.username, document.getElementById("budSave").value);
+    const res = await saveBudget(CURRENT.username, savedAmount);
     if (res.ok) {
-      budgetTargetDirty = false;
+      if (input.value === savedAmount) budgetTargetDirty = false;
       budShowCommit(res);
       flashMsg(box, `<div class="success-msg">Plan saved. It keeps going every week until you change it.</div>`);
     } else {
@@ -439,32 +495,46 @@ async function saveBudgetPlan(e) {
   } catch (err) {
     box.innerHTML = `<div class="error-msg">Your plan couldn't be saved. Check your connection and try again.</div>`;
   } finally {
-    btn.disabled = false;
+    setBudgetTargetPending(false);
   }
   return false;
 }
 
 async function budgetClear() {
-  if (!await t29Confirm("Clear your budget plan?")) return;
-  const button = document.getElementById("budClearBtn");
-  button.disabled = true;
+  if (budgetTargetPending) return;
+  const input = document.getElementById("budSave");
+  setBudgetTargetPending(true);
   try {
+    if (!await t29Confirm("Clear your budget plan?")) return;
+    const priorEdit = input.value;
     const res = await clearBudget(CURRENT.username);
-    budgetTargetDirty = false;
+    if (input.value === priorEdit) budgetTargetDirty = false;
     budShowCommit(res);
     document.getElementById("budMsg").innerHTML = '<div class="success-msg">Weekly target cleared.</div>';
   } catch (e) {
     document.getElementById("budMsg").innerHTML = '<div class="error-msg">Couldn’t clear your target. Check your connection and try again.</div>';
   } finally {
-    button.disabled = false;
+    setBudgetTargetPending(false);
   }
+}
+
+function setBudgetTargetPending(waiting) {
+  budgetTargetPending = waiting;
+  document.getElementById("budSaveBtn").disabled = waiting;
+  document.getElementById("budClearBtn").disabled = waiting;
 }
 
 /* ---------------- Teacher: everyone's budget ---------------- */
 function renderBudgetTeacher(cls, students) {
   document.getElementById("budWeekTeacher").textContent = budWeekLabel(budgetWeekStartKey());
-  const rows = classBudgetOverviewFromData(cls, students.filter(s => s.role !== "teacher"));
-  document.getElementById("noBudTeacher").classList.toggle("hidden", rows.length > 0);
+  const roster = new Set(cls.students || []);
+  const classCode = cls.code || CURRENT.classCode;
+  const current = students.filter(s => s?.role === "student" && s.classCode === classCode && roster.has(s.username));
+  const rows = classBudgetOverviewFromData(cls, current);
+  const note = document.getElementById("noBudTeacher");
+  if (rows.length < roster.size) note.textContent = `${rows.length} of ${roster.size} student records are available for this overview.`;
+  else note.textContent = rows.length ? "" : "No students in this class yet.";
+  note.classList.toggle("hidden", !note.textContent);
 
   const planned = rows.filter(r => r.planned);
   const onTrack = rows.filter(r => r.status === "ok");

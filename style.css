@@ -461,6 +461,9 @@ html.nav-bell-pre .topbar-actions::before{
   z-index:200;
   width:272px;
   max-width:calc(100vw - 24px);
+  max-height:calc(100vh - 20px);
+  overflow-y:auto;
+  overscroll-behavior:contain;
   background:var(--card);
   border:1px solid var(--line);
   border-radius:var(--r-5);
@@ -1555,9 +1558,11 @@ html.dark-mode .be-lock-banner{background:rgba(204,74,52,0.16);color:var(--paste
 .notif-swipe-bg.show-label span:last-child{opacity:1;}
 .notif-swipe-bg .icon{flex:none;}
 @media (prefers-reduced-motion:reduce){.notif-swipe > .notif-row,.notif-swipe > .notif-swipe-bg,.notif-swipe.collapse{transition:none !important;}}
-a.notif-row:hover{background:var(--surface-1);}
+.notif-row-action{display:flex;align-items:flex-start;gap:11px;width:100%;min-width:0;flex:1;text-align:left;text-decoration:none;color:inherit;}
+button.notif-row-action{border:0;background:none;padding:0;margin:0;min-height:0;font:inherit;cursor:pointer;}
+.notif-row:has(a.notif-row-action:hover,button.notif-row-action:hover){background:var(--surface-1);}
 .notif-row.unread{background:var(--unread-bg);}
-a.notif-row.unread:hover{background:var(--unread-bg-hover);}
+.notif-row.unread:has(a.notif-row-action:hover,button.notif-row-action:hover){background:var(--unread-bg-hover);}
 /* A left rail marks the two things worth distinguishing at a glance:
    gold = unread, coral = something the student actually has to act on. */
 .notif-row.unread::before{
@@ -1580,7 +1585,7 @@ a.notif-row.unread:hover{background:var(--unread-bg-hover);}
 .notif-ic.gold{background:var(--pastel-gold-bg);color:var(--pastel-gold-text);}
 .notif-ic.navy{background:var(--pastel-navy-bg);color:var(--heading-text);}
 .notif-ic.lilac{background:var(--pastel-lilac-bg);color:var(--pastel-lilac-text);}
-.notif-body{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1;}
+.notif-body{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1;overflow-wrap:anywhere;}
 .notif-title{font-weight:800;font-size:var(--fs-md);color:var(--heading-text);line-height:var(--lh-snug);}
 .notif-sub{font-size:var(--fs-sm);color:var(--muted);line-height:var(--lh-normal);}
 .notif-time{font-size:var(--fs-xs);color:var(--muted-2);font-weight:700;text-transform:uppercase;letter-spacing:var(--ls-caps);margin-top:2px;}
@@ -2987,7 +2992,7 @@ html.dark-mode .t29-toast.success{border-color:var(--pastel-mint-border);backgro
 .goal-row{padding:12px 0;border-bottom:1px solid var(--line);}
 .goal-row:last-child{border-bottom:none;}
 .goal-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:7px;}
-.goal-name{color:var(--heading-text);font-size:var(--fs-base);}
+.goal-name{min-width:0;overflow-wrap:anywhere;color:var(--heading-text);font-size:var(--fs-base);}
 .goal-amounts{margin-left:auto;font-weight:800;color:var(--heading-text);font-size:var(--fs-lg);white-space:nowrap;}
 .goal-track{height:12px;}
 .goal-foot{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-top:6px;}
@@ -3014,9 +3019,10 @@ main.parent-main{max-width:1040px;padding-top:34px;}
 .pv-meta{display:flex;flex-wrap:wrap;gap:8px;}
 .pv-meta > span{
   display:inline-flex;align-items:center;gap:6px;padding:6px 12px;border-radius:var(--sw-s);
+  min-width:0;max-width:100%;overflow-wrap:anywhere;
   background:var(--surface-2);border:1px solid var(--line);color:var(--heading-text);font-size:var(--fs-md);font-weight:700;
 }
-.pv-meta .icon{width:13px;height:13px;color:var(--accent-text);}
+.pv-meta .icon{width:13px;height:13px;flex-shrink:0;color:var(--accent-text);}
 .pv-updated{margin:12px 0 0;font-size:var(--fs-md);}
 .pv-print{margin-top:0;}
 .pv-explainer{
@@ -3066,7 +3072,7 @@ main.parent-main{max-width:1040px;padding-top:34px;}
 .pv-goal:first-child{padding-top:2px;}
 .pv-goal:last-child{border-bottom:none;padding-bottom:2px;}
 .pv-goal-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;}
-.pv-goal-name{color:var(--heading-text);font-size:var(--fs-base);}
+.pv-goal-name{min-width:0;overflow-wrap:anywhere;color:var(--heading-text);font-size:var(--fs-base);}
 .pv-goal-amounts{margin-left:auto;font-weight:800;color:var(--heading-text);font-size:var(--fs-lg);white-space:nowrap;}
 .pv-goal-amounts span{font-weight:600;color:var(--muted);}
 .pv-goal-track{height:12px;}
@@ -3140,6 +3146,7 @@ html.dark-mode .pv-bar-fill.coral{background:linear-gradient(90deg,var(--coral-d
 }
 .t29-tour-card{
   position:fixed;width:min(340px, calc(100vw - 20px));
+  max-height:calc(100vh - 20px);overflow-y:auto;overscroll-behavior:contain;
   background:var(--card);color:var(--ink);border-radius:var(--r-5);
   box-shadow:var(--shadow-lg);padding:16px 18px 14px;
 }
@@ -3151,7 +3158,7 @@ html.dark-mode .pv-bar-fill.coral{background:linear-gradient(90deg,var(--coral-d
 .t29-tour-actions .btn{margin-top:0;}
 
 .t29-tour-offer{
-  position:fixed;right:16px;bottom:16px;z-index:2300;
+  position:fixed;right:16px;bottom:16px;z-index:900;
   width:min(320px, calc(100vw - 32px));
   background:var(--card);color:var(--ink);border:1.5px solid var(--line);
   border-radius:var(--r-4);box-shadow:var(--shadow-lg);padding:14px;
@@ -3239,6 +3246,7 @@ html.dark-mode .ins-cover-row input[type="checkbox"]{accent-color:var(--gold);}
 .ins-plan-info{flex:1 1 260px;min-width:0;display:flex;flex-direction:column;gap:4px;}
 .ins-plan-name{display:flex;align-items:center;flex-wrap:wrap;gap:8px;}
 .ins-plan-name strong{color:var(--navy-900);}
+.ins-co-name,.ins-plan-info,#myPlans .auto-details,#planList .company-card .flex-between > div{min-width:0;overflow-wrap:anywhere;}
 .ins-plan-price{font-size:var(--fs-lg);}
 .ins-plan-actions{display:flex;gap:8px;flex-wrap:wrap;}
 .ins-plan-msg{flex-basis:100%;}
@@ -3719,7 +3727,7 @@ html.dark-mode{
 .cc-set label{margin:0;font-size:var(--fs-lg);font-weight:800;}
 .cc-set p{margin:0 0 6px;font-size:var(--fs-sm);line-height:var(--lh-normal);color:var(--muted);}
 .cc-set > select,.cc-set > .cc-num{margin-top:auto;}
-.cc-set select{min-height:44px;}
+.cc-set select{min-width:0;max-width:100%;min-height:44px;text-overflow:ellipsis;}
 .cc-num{position:relative;}
 .cc-set .cc-num input{min-height:44px;padding:8px 12px;font-weight:800;}
 .cc-num.money i{position:absolute;left:14px;top:50%;transform:translateY(-50%);font-style:normal;font-weight:800;color:var(--muted);pointer-events:none;}

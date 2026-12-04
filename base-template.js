@@ -877,20 +877,3 @@ async function createClassFromBaseTemplate(teacherUsername, className, terms) {
   return { ok: true, code };
 }
 
-// Signup: the class already exists (and is empty), so lay the template over it.
-// Only ever used on a class with no students, so nothing of anyone's is touched.
-async function applyBaseTemplateToClass(classCode, terms) {
-  const ref = classesCol().doc(classCode);
-  return fdb.runTransaction(async t => {
-    const snap = await t.get(ref);
-    if (!snap.exists) return { ok: false, error: "Class not found." };
-    const existing = snap.data();
-    if ((existing.students || []).length) return { ok: false, error: "The base template can only be added to a class with no students." };
-    const cls = _cloneDoc(t29ApplyBaseTemplate(defaultClassData(classCode, existing.name, existing.teacher), terms));
-    cls.createdAt = existing.createdAt || cls.createdAt;
-    cls.coTeachers = existing.coTeachers || [];
-    cls.hasCoTeacherInvite = !!existing.hasCoTeacherInvite;
-    t.set(ref, cls);
-    return { ok: true };
-  });
-}

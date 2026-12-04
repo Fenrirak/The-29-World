@@ -25,12 +25,16 @@
   <h1>You're offline</h1>
   <p>29 World™ needs an internet connection to load your balance, class and activity. Check your Wi-Fi, then try again. Anything you had already finished before the connection dropped should be saved. Check it once you are back online.</p>
   <button type="button" onclick="retryPage()">Try again</button>
-  <br><a class="help-link" href="help.html#setup">Connection help</a>
+  <br><a class="help-link" id="connectionHelp" href="help.html#setup">Connection help</a>
 </main>
 <script>
+// The worker can serve these same bytes for routes inside a subfolder.
+const worker = window.isSecureContext && navigator.serviceWorker?.controller;
+const appRoot = new URL(".", worker ? worker.scriptURL : location.href);
+document.getElementById("connectionHelp").href = new URL("help.html#setup", appRoot).href;
 function retryPage() {
   // The service worker serves this document at the URL the visitor requested.
-  if (location.pathname.endsWith("/offline.html")) location.replace("index.html");
+  if (location.pathname === new URL("offline.html", appRoot).pathname) location.replace(new URL("index.html", appRoot));
   else location.reload();
 }
 window.addEventListener("online", retryPage, { once: true });

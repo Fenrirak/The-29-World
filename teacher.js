@@ -47,7 +47,7 @@ async function openBulkAddTools(button) {
   button.disabled = true;
   button.textContent = "Loading student tools…";
   try {
-    await t29LoadScript("bulk-students.js?v=a0e80b71");
+    await t29LoadScript("bulk-students.js?v=72817856");
     await openBulkAdd();
   } catch (e) {
     t29Toast("Couldn’t open Add students. Please try again.");
@@ -64,8 +64,8 @@ async function openClassExport(format) {
   const msg = document.getElementById("exportClassMsg");
   flashMsg(msg, "Loading class export…", 60000);
   try {
-    const scripts = [t29LoadScript("class-export.js?v=55903d79")];
-    if (format === "pdf") scripts.push(t29LoadScript("pdf-report.js?v=c833098a"));
+    const scripts = [t29LoadScript("class-export.js?v=0181d28e")];
+    if (format === "pdf") scripts.push(t29LoadScript("pdf-report.js?v=383a661d"));
     await Promise.all(scripts);
     await exportClassClick(format);
   } catch (e) {
@@ -437,7 +437,7 @@ function jobSelectHtml(cls, student) {
     const needsLoan = !current && jobStudentLoanRequired(j, student) > 0;
     opts += `<option value="${escapeHtml(j.id)}" ${current ? "selected" : ""} ${needsLoan ? "disabled" : ""}>${escapeHtml(j.title)}${needsLoan ? " (student applies)" : ""}</option>`;
   });
-  return `<select onchange="onAssignJob('${escapeJsAttr(student.username)}', this.value)">${opts}</select>`;
+  return `<select aria-label="Job for ${escapeHtml(student.name || student.username)}" onchange="onAssignJob('${escapeJsAttr(student.username)}', this.value)">${opts}</select>`;
 }
 
 function describeTxn(t, nameOf) {
@@ -473,6 +473,7 @@ function describeTxn(t, nameOf) {
     case "insurance-claim": return escapeHtml(`${nameOf(t.to)}: ${t.note}`);
     case "insurance-premium": return escapeHtml(`${nameOf(t.from)}: ${t.note}`);
     case "cash-interest": return escapeHtml(`${nameOf(t.to)}: ${t.note}`);
+    case "overdraft-interest": return escapeHtml(`${nameOf(t.from)}: ${t.note}`);
     case "savings-deposit": return escapeHtml(`${nameOf(t.from)}: ${t.note || "Deposited into Savings Account"}`);
     case "savings-withdraw": return escapeHtml(`${nameOf(t.to)}: ${t.note || "Withdrew from Savings Account"}`);
     case "account-close": return escapeHtml(`${nameOf(t.to)}: ${t.note || "Closed an account"}`);
@@ -532,6 +533,7 @@ function badge(type) {
     "big-event": ["coral", "star", "Big event"],
     "insurance-claim": ["mint", "shield", "Insurance claim"], "insurance-premium": ["coral", "shield", "Premium"],
     "cash-interest": ["gold", "coin", "Cash interest"],
+    "overdraft-interest": ["coral", "coin", "Overdraft interest"],
     "account-close": ["gold", "piggy", "Account closed"], "savings-deposit": ["mint", "piggy", "Savings deposit"], "savings-withdraw": ["gold", "piggy", "Savings withdrawal"],
     "loan-taken": ["navy", "loan", "Loan"], "loan-repayment": ["mint", "loan", "Loan repayment"],
     "student-loan": ["navy", "loan", "Student loan"],
@@ -646,19 +648,20 @@ async function giveAdjustment(e) {
 
 function thresholdRowHtml(t) {
   t = t || {};
+  const id = uid("threshold");
   return `
     <div class="threshold-head">
-      <div><label>Label</label><input class="th-label" value="${(t.label || "").replace(/"/g, "&quot;")}"></div>
-      <div style="width:130px;"><label>From (inclusive)</label><input class="th-min" type="number" min="0" step="1" value="${t.min ?? 0}"></div>
-      <div style="width:130px;"><label>To (exclusive)</label><input class="th-max" type="number" min="0" step="1" value="${t.max ?? 10}"></div>
+      <div><label for="${id}-label">Label</label><input id="${id}-label" class="th-label" value="${escapeHtml(t.label || "")}"></div>
+      <div style="width:130px;"><label for="${id}-min">From (inclusive)</label><input id="${id}-min" class="th-min" type="number" min="0" step="1" value="${t.min ?? 0}"></div>
+      <div style="width:130px;"><label for="${id}-max">To (exclusive)</label><input id="${id}-max" class="th-max" type="number" min="0" step="1" value="${t.max ?? 10}"></div>
       <button class="btn small coral" type="button" onclick="this.closest('.threshold-row').remove()" style="flex-shrink:0;">${icon("trash", 13)} Remove</button>
     </div>
     <div class="threshold-reqs">
       <p class="muted-small threshold-reqs-label">Optional requirements. A student must also meet these to be shown this band, even if their score qualifies. Leave at 0 for no requirement.</p>
       <div class="grid grid-3">
-        <div><label>Min net worth</label><input class="th-min-networth" type="number" min="0" step="1" value="${t.minNetWorth || 0}"></div>
-        <div><label>Min property comfort (base comfort + living-in bonus stars)</label><input class="th-min-property" type="number" min="0" step="1" value="${t.minPropertyComfort || 0}"></div>
-        <div><label>Min transport comfort (stars of their comfiest vehicle)</label><input class="th-min-transport" type="number" min="0" max="5" step="1" value="${t.minTransportComfort || 0}"></div>
+        <div><label for="${id}-networth">Min net worth</label><input id="${id}-networth" class="th-min-networth" type="number" min="0" step="1" value="${t.minNetWorth || 0}"></div>
+        <div><label for="${id}-property">Min property comfort (base comfort + living-in bonus stars)</label><input id="${id}-property" class="th-min-property" type="number" min="0" step="1" value="${t.minPropertyComfort || 0}"></div>
+        <div><label for="${id}-transport">Min transport comfort (stars of their comfiest vehicle)</label><input id="${id}-transport" class="th-min-transport" type="number" min="0" max="5" step="1" value="${t.minTransportComfort || 0}"></div>
       </div>
     </div>
   `;
@@ -1490,39 +1493,32 @@ async function confirmRefundRate(removeQuestion, defaultPct) {
   pct = Math.max(0, Math.min(100, pct));
   return pct / 100;
 }
-// BUGFIX: this used to run confirmRefundRate() and pass the resulting
-// percentage to sellProperty() as a third argument. sellProperty() takes
-// only (classCode, propId) and always pays out the property's CURRENT
-// market price, deliberately, since property prices move every market
-// day, so a fixed percentage of a moving price would be meaningless (and
-// would quietly under- or over-pay depending on which way the market had
-// drifted since purchase). The percentage the teacher typed was silently
-// discarded and the student was paid full market price regardless, so
-// the prompt promised a refund rate that nothing honoured. Vehicles and
-// store items DO take a rate (their prices are fixed), which is why
-// profileRemoveVehicle/profileRemoveStoreItem below still use
-// confirmRefundRate. This now asks a question that matches what actually
-// happens, and reports the real numbers afterwards.
 async function profileRemoveProperty(propId) {
-  if (!await t29Confirm(
-    "Repossess this property?\n\n" +
-    "It goes back on the market and the student is paid its CURRENT market price " +
-    "(property prices move on every market day, so this won't necessarily match what they paid). " +
-    "Any mortgage still owing, plus the class's break fee, if one is set, comes out of that payout first, " +
-    "so the student can end up receiving nothing, or going backwards, on a heavily mortgaged property."
-  )) return;
-  const propName = (((await getClassCached(CLASS_CODE)).properties || []).find(p => p.id === propId) || {}).name || "your property";
-  const res = await sellProperty(CLASS_CODE, propId);
-  if (!res.ok) { alert("That property couldn't be repossessed, it may have already been sold."); return; }
-  await t29NotifyStudents(CLASS_CODE, { to: PROFILE_USER, icon: "house", tone: "coral",
-    title: `Your teacher repossessed your property ${propName}`,
-    body: `You were paid ${fmtMoney(res.payout)}: the market price of ${fmtMoney(res.marketPrice)}${res.mortgagePayoff > 0 ? `, less ${fmtMoney(res.mortgagePayoff)} mortgage payoff` : ""}${res.breakFee > 0 ? `, less ${fmtMoney(res.breakFee)} break fee` : ""}.`, href: "property.html" });
-  const parts = [`Market price ${fmtMoney(res.marketPrice)}`];
-  if (res.mortgagePayoff > 0) parts.push(`less ${fmtMoney(res.mortgagePayoff)} mortgage payoff`);
-  if (res.breakFee > 0) parts.push(`less ${fmtMoney(res.breakFee)} break fee`);
-  alert(`Repossessed.\n\n${parts.join("\n")}\n\nPaid to the student: ${fmtMoney(res.payout)}`);
+  const classCode = CLASS_CODE, owner = PROFILE_USER;
+  if (!owner) return;
+  let cls;
+  try { cls = await getClass(classCode); }
+  catch { alert("The property could not be checked. Check your connection and try again."); return; }
+  const prop = cls?.properties?.find(p => p.id === propId);
+  if (!prop || prop.owner !== owner) { alert("The owner of this property has changed. Review the latest listing before trying again."); return; }
+  const quote = propertySaleQuote(cls, prop);
+  const parts = [`Market price ${fmtMoney(quote.marketPrice)}`];
+  if (quote.mortgagePayoff > 0) parts.push(`less ${fmtMoney(quote.mortgagePayoff)} mortgage payoff`);
+  if (quote.breakFee > 0) parts.push(`less ${fmtMoney(quote.breakFee)} break fee`);
+  const proceeds = quote.payout < 0 ? `${fmtMoney(-quote.payout)} will come out of the student's balance.` : `The student will receive ${fmtMoney(quote.payout)}.`;
+  const rent = quote.rentCredit > 0 ? ` Unpaid rent of ${fmtMoney(quote.rentCredit)} will also be credited.` : "";
+  const tenancy = quote.tenant ? " The current classmate tenancy will end." : "";
+  if (!await t29Confirm(`Repossess ${prop.name}?\n\n${parts.join("\n")}\n\n${proceeds}${rent}${tenancy}`)) return;
+  let res;
+  try { res = await sellProperty(classCode, propId, owner, quote); }
+  catch { alert("The property sale could not be saved. Review the listing and try again."); return; }
+  if (!res.ok) { alert(res.error); return; }
+  await t29NotifyStudents(classCode, { to: owner, icon: "house", tone: "coral",
+    title: `Your teacher repossessed your property ${prop.name}`,
+    body: `Sale proceeds: ${fmtMoney(res.payout)} (${parts.join(" ")}).${rent}`, href: "property.html" });
+  alert(`Repossessed.\n\n${proceeds}${rent}`);
   await render();
-  await renderProfile(PROFILE_USER);
+  if (PROFILE_USER === owner) await renderProfile(owner);
 }
 async function profileEndRental(propId) {
   if (!await t29Confirm("Stop this rental and kick out the tenants? The student keeps the property, but stops earning rent immediately and will be asked to choose living-in-it or renting-out again next time they visit Property.")) return;
@@ -1579,13 +1575,11 @@ function vehicleTypeLabel(type) {
 async function profileRemoveVehicle(vehId, username) {
   const rate = await confirmRefundRate("Repossess this vehicle?", 90);
   if (rate === null) return;
-  const veh = ((await getClassCached(CLASS_CODE)).vehicles || []).find(v => v.id === vehId);
-  await sellVehicle(CLASS_CODE, vehId, username, rate);
-  if (veh) {
-    await t29NotifyStudents(CLASS_CODE, { to: username, icon: "car", tone: "coral",
-      title: `Your teacher took back your vehicle ${veh.name}`,
-      body: rate > 0 ? `You were refunded ${Math.round(rate * 100)}% of its price (${fmtMoney(Math.round(veh.price * rate * 100) / 100)}).` : "No refund was given.", href: "transport.html" });
-  }
+  const res = await sellVehicle(CLASS_CODE, vehId, username, rate);
+  if (!res.ok) { t29Toast(res.error, { type: "error" }); return; }
+  await t29NotifyStudents(CLASS_CODE, { to: username, icon: "car", tone: "coral",
+    title: `Your teacher took back your vehicle ${res.name}`,
+    body: res.payout > 0 ? `You were refunded ${fmtMoney(res.payout)}.` : "No refund was given.", href: "transport.html" });
   await render();
   await renderProfile(PROFILE_USER);
 }
@@ -1667,22 +1661,38 @@ async function profileRemoveInsurance(username, planId) {
 }
 
 async function removeStudentClick(username, name) {
-  if (await t29Confirm(`Remove ${name} from the class? Their account and balance will be permanently deleted. This cannot be undone.`)) {
+  if (!await t29Confirm(`Remove ${name} from the class? Their account and balance will be permanently deleted. This cannot be undone.`)) return;
+  try {
     await removeStudent(CLASS_CODE, username);
     await render();
+  } catch (err) {
+    console.warn("Could not confirm student removal", err);
+    t29Toast("Couldn't confirm removal. Reload the class and retry if the student is still listed.", { type: "error" });
   }
 }
 
 async function reopenThisClass() {
   const btn = document.getElementById("reopenClassBtn");
   btn.disabled = true;
-  await setClassArchived(CLASS_CODE, false);
-  await render();
-  btn.disabled = false;
+  try {
+    const result = await setClassArchived(CLASS_CODE, false);
+    if (result.ok) await render();
+    else t29Toast(result.error, { type: "error" });
+  } catch (err) {
+    console.warn("Could not confirm class reopening", err);
+    t29Toast("Couldn't confirm reopening. Reload the class to check its status.", { type: "error" });
+  } finally { btn.disabled = false; }
 }
 
 async function restartClass() {
-  const cls = await getClassCached(CLASS_CODE);
+  let cls;
+  try { cls = await getClass(CLASS_CODE); }
+  catch (err) {
+    console.warn("Could not load class before restart", err);
+    t29Toast("Couldn't load the class. Check your connection and try again.", { type: "error" });
+    return;
+  }
+  if (!cls) { t29Toast("This class is unavailable.", { type: "error" }); return; }
   const typed = await t29Prompt(
     `This will start "${cls.name}" again as if it were a brand-new class: every student goes back to the ${fmtMoney(t29WelcomeGrantOf(cls))} welcome grant, and everything they own or have done is wiped (jobs, houses, vehicles, shares, insurance, loans, savings, store items, events, activity and so on). Your settings, jobs, store, properties, companies, events, tax and everything else, stay exactly as they are.\n\nA report card snapshot of this term will be saved to the Reports page first, so nobody's progress is lost.\n\nThis cannot be undone. Type the class name exactly to confirm:`, "", { placeholder: "Class name", confirmText: "Restart class", danger: true }
   );
@@ -1691,13 +1701,11 @@ async function restartClass() {
     alert("That didn't match the class name, so nothing was changed.");
     return;
   }
-  const res = await resetClass(CLASS_CODE, CURRENT.username);
+  const res = await resetClass(CLASS_CODE, CURRENT.username, cls.createdAt ?? null);
   if (!res.ok) {
-    alert("Something went wrong. The class couldn't be restarted. Please try again.");
-  } else if (res.failed.length) {
-    alert(`Class restarted, but these students' accounts couldn't be reset: ${res.failed.join(", ")}. Run Restart class again to finish them.`);
+    alert(res.error);
   } else {
-    alert(`Class restarted. Everyone is back to the ${fmtMoney(t29WelcomeGrantOf(cls))} welcome grant, with all your settings kept. This term's report cards were saved to the Reports page.`);
+    alert(`Class restarted. Everyone is back to the ${fmtMoney(res.welcomeGrant)} welcome grant. The closing report cards are available in Reports.`);
   }
   await render();
 }

@@ -305,18 +305,24 @@ window.addEventListener("load", fitTopbar);
 
 // Re-check whenever the bar, its links or its buttons change size, not just on
 // window resize: a scrollbar appearing, a link added or relabelled, the bell
-// arriving. Callbacks run before paint, so there is no visible lag, and it
-// only refits on a width change or real overflow, so it can't loop.
+// arriving. Defer layout writes until the next frame so browsers can finish
+// delivering resize notifications for the current geometry.
 if ("ResizeObserver" in window) {
   let _lastFitW = 0;
   const startTopbarWatch = () => {
     const tb = document.querySelector(".topbar");
     if (!tb) return;
     _lastFitW = tb.clientWidth;
+    let fitFrame = null;
     const ro = new ResizeObserver(() => {
       const w = tb.clientWidth;
-      if (w !== _lastFitW) { _lastFitW = w; fitTopbar(); }
-      else if (_topbarOverflow(tb) > 1) fitTopbar();
+      if (w === _lastFitW && _topbarOverflow(tb) <= 1) return;
+      _lastFitW = w;
+      if (fitFrame !== null) return;
+      fitFrame = requestAnimationFrame(() => {
+        fitFrame = null;
+        fitTopbar();
+      });
     });
     ro.observe(tb);
     const nav = tb.querySelector("nav");

@@ -17,7 +17,9 @@ function pvEscape(s) {
 
 // Same format as fmtMoney() in data-core.js.
 function pvMoney(n) {
-  const v = Number(n) || 0;
+  const amount = Number(n ?? 0);
+  if (!Number.isFinite(amount)) return "—";
+  const v = amount || 0;
   return (v < 0 ? "-$" : "$") + Math.abs(v).toLocaleString("en-NZ", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
@@ -26,16 +28,16 @@ function pvIcon(name, size) {
 }
 
 function pvTimeAgo(ts) {
-  ts = Number(ts);
-  if (!ts) return "a while ago";
-  const mins = Math.round((Date.now() - ts) / 60000);
+  const date = new Date(Number(ts));
+  if (!date.getTime()) return "a while ago";
+  const mins = Math.round((Date.now() - date.getTime()) / 60000);
   if (mins < 2) return "just now";
   if (mins < 60) return `${mins} minutes ago`;
   const hours = Math.round(mins / 60);
   if (hours < 24) return `${hours} hour${hours === 1 ? "" : "s"} ago`;
   const days = Math.round(hours / 24);
   if (days < 14) return `${days} day${days === 1 ? "" : "s"} ago`;
-  return "on " + new Date(ts).toLocaleDateString("en-NZ", { day: "numeric", month: "long", year: "numeric" });
+  return "on " + date.toLocaleDateString("en-NZ", { timeZone: "Pacific/Auckland", day: "numeric", month: "long", year: "numeric" });
 }
 
 // One horizontal bar per category, biggest first, each scaled against the
@@ -44,7 +46,7 @@ function pvBars(map, colorClass, emptyText) {
   const entries = Object.entries(map && typeof map === "object" ? map : {})
     .map(([label, amt]) => [label, Number(amt) || 0]).filter(e => Number.isFinite(e[1]) && e[1] !== 0).sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]));
   if (!entries.length) return `<p class="pv-empty">${emptyText}</p>`;
-  const max = Math.max(...entries.map(e => Math.abs(e[1])));
+  const max = Math.abs(entries[0][1]);
   return `<div class="pv-bars">${entries.map(([label, amt]) => `
     <div class="pv-bar">
       <div class="pv-bar-label">${pvEscape(label)}</div>
@@ -71,16 +73,17 @@ function pvBuildReportHtml(doc, opts) {
   opts = opts || {};
   const v = doc.view || {};
   const savedLabel = v.accountingVersion === 2 ? "Net saved &amp; invested" : "Deposited &amp; invested (legacy)";
-  const first = String(v.name || "Your child").trim().split(/\s+/)[0];
+  const first = String(v.name || "").trim().split(/\s+/)[0] || "Your child";
 
   // Everything in the summary was written by a browser, so text is always
   // escaped and numbers are always forced to be numbers before display.
-  const goals = Array.isArray(v.goals) ? v.goals : [];
-  const loanCount = Math.max(0, Math.floor(Number(v.activeLoanCount) || 0));
+  const goals = Array.isArray(v.goals) ? v.goals.filter(g => g && typeof g === "object") : [];
+  const crises = Array.isArray(v.crisisEvents) ? v.crisisEvents.filter(e => e && typeof e === "object") : [];
+  const loanCount = Math.floor(Number(v.activeLoanCount));
   const goalsHtml = goals.length
     ? goals.map(g => {
         const target = Number(g.target) || 0, saved = Number(g.saved) || 0;
-        const pct = target > 0 ? Math.max(0, Math.min(100, Math.round((saved / target) * 100))) : 0;
+        const pct = Number.isFinite(target) && Number.isFinite(saved) && target > 0 ? Math.max(0, Math.min(100, Math.round((saved / target) * 100))) : 0;
         return `
           <div class="pv-goal">
             <div class="pv-goal-head">
@@ -117,9 +120,9 @@ function pvBuildReportHtml(doc, opts) {
       <div class="pv-hero-top">
         <div class="pv-hero-text">
           <div class="pv-eyebrow">Report card</div>
-          <h1>${pvEscape(v.name)}</h1>
+          <h1>${pvEscape(v.name || "Report card")}</h1>
           ${meta.length ? `<div class="pv-meta">${meta.map(m => `<span>${m}</span>`).join("")}</div>` : ""}
-          ${Array.isArray(v.crisisEvents) && v.crisisEvents.length ? `<h3>Classroom crises this month</h3><ul>${v.crisisEvents.map(e => `<li>${pvEscape(e.day)} · ${pvEscape(e.name)}<br>${pvEscape(e.summary)}</li>`).join("")}</ul>` : ""}
+          ${crises.length ? `<h3>Classroom crises this month</h3><ul>${crises.map(e => `<li>${pvEscape(e.day)} · ${pvEscape(e.name)}<br>${pvEscape(e.summary)}</li>`).join("")}</ul>` : ""}
           <p class="pv-updated">Last updated ${pvTimeAgo(doc.updatedAt)}</p>
         </div>
         ${opts.preview ? "" : `<button class="btn secondary no-print pv-print" onclick="window.print()">Print</button>`}
@@ -175,7 +178,7 @@ function pvBuildReportHtml(doc, opts) {
           ${Number(v.owed) ? tableRow("Owes (loans, mortgage and credit card)", "-" + pvMoney(v.owed), "pv-owed") : ""}
           ${tableRow("Net worth", pvMoney(v.netWorth), "pv-total")}
         </tbody></table>` : `<p class="pv-empty">Nothing yet.</p>`}
-        ${loanCount ? `<p class="pv-note">${loanCount} loan${loanCount === 1 ? "" : "s"} still being paid off.</p>` : ""}
+        ${Number.isSafeInteger(loanCount) && loanCount > 0 ? `<p class="pv-note">${loanCount} loan${loanCount === 1 ? "" : "s"} still being paid off.</p>` : ""}
       </section>
       <section class="card pv-card">
         <h2>${pvIcon("star", 20)} Entire history</h2>
@@ -201,9 +204,7 @@ function pvBuildReportHtml(doc, opts) {
 }
 
 function pvRender(doc) {
-  const v = doc.view || {};
   document.getElementById("parentError").classList.add("hidden");
-  document.title = `${v.name || "Report card"}, Family View | 29 World™`;
   document.getElementById("parentReport").innerHTML = pvBuildReportHtml(doc);
   document.getElementById("parentLoading").classList.add("hidden");
   document.getElementById("parentReport").classList.remove("hidden");
@@ -216,12 +217,23 @@ async function pvInit() {
     pvShowError("Can't connect right now", "Check your internet connection, then reload this page.");
     return;
   }
+  const showConnectionIssue = () => pvShowError("Can't connect right now", "Check your internet connection. The report will appear when it can be verified.");
+  const showInvalidLink = () => pvShowError("Link unavailable", "This family link is invalid or has been turned off. Ask for an updated link.");
+  const waitForReport = setTimeout(showConnectionIssue, 8000);
   try {
-    fdb.collection("parentViews").doc(token).onSnapshot(snap => {
-      if (snap.exists) pvRender(snap.data());
-      else pvShowError();
-    }, () => pvShowError("Report unavailable", "Check the family link and your internet connection."));
+    fdb.collection("parentViews").doc(token).onSnapshot({ includeMetadataChanges: true }, snap => {
+      if (snap.metadata.fromCache && navigator.onLine !== false) return;
+      clearTimeout(waitForReport);
+      if (snap.metadata.fromCache) showConnectionIssue();
+      else if (snap.exists) pvRender(snap.data());
+      else showInvalidLink();
+    }, error => {
+      clearTimeout(waitForReport);
+      if (error?.code === "permission-denied") showInvalidLink();
+      else pvShowError("Report unavailable", "Check your internet connection and reload the family link.");
+    });
   } catch (e) {
+    clearTimeout(waitForReport);
     console.error(e);
     if (navigator.onLine === false || (e && (e.code === "unavailable" || /offline/i.test(e.message || "")))) {
       pvShowError("Can't connect right now", "Check your internet connection, then reload this page.");

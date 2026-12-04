@@ -657,12 +657,24 @@
         notify("Connect to your account before importing a backup, so your whole worksheet library can be replaced safely.", true); return;
       }
       if (!await ask("Import this backup? It replaces the worksheets in your account and syncs those changes to your other devices.", "Import")) return;
-      S.data = normalizeData(parsed.data);
-      S.sync.replace(S.data);
-      selectModule(S.data.prefs.module || S.moduleKey, true);
-      saveNow();
-      render();
-      notify("Backup imported.");
+      if (!S.sync.status().loaded || navigator.onLine === false || S.sync.status().error) {
+        notify("The connection changed before import. Reconnect and choose the backup again.", true); return;
+      }
+      try {
+        S.data = normalizeData(parsed.data);
+        S.sync.replace(S.data);
+        selectModule(S.data.prefs.module || S.moduleKey, true);
+        saveNow();
+        render();
+        await S.sync.flush();
+        const { pending, localOK } = S.sync.status();
+        if (!pending) notify("Backup imported and saved to your account.");
+        else if (localOK) notify("Backup saved on this device. Use the sync status to check when it reaches your account.");
+        else notify("Some worksheets are still unsaved. Keep this page open and retry sync, or export a backup.", true);
+      } catch (err) {
+        console.warn("Worksheet import could not finish", err);
+        notify("Couldn't finish importing the backup. Keep the original file and check the sync status.", true);
+      }
     };
     reader.onerror = () => notify("The backup file could not be read. Choose it again and retry.", true);
     reader.readAsText(file);

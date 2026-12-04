@@ -16,12 +16,13 @@
      address in it answers. The other addresses are the ones the site's sign-in and saving
      check use (see firebase-init.js). They are opaque no-cors checks: any answer counts as reachable. */
   const SERVICES = [
-    { id: "website", hosts: [{ label: location.host || "this website", url: "index.html", same: true }] },
+    { id: "website", hosts: [{ label: location.host || "this website", url: "index.html", same: true, content: /^text\/html$/i }] },
     { id: "signin", hosts: [
       { label: "identitytoolkit.googleapis.com", url: "https://identitytoolkit.googleapis.com/" },
       { label: "securetoken.googleapis.com", url: "https://securetoken.googleapis.com/" }] },
     { id: "data", hosts: [{ label: "firestore.googleapis.com", url: "https://firestore.googleapis.com/" }] },
-    { id: "files", hosts: [{ label: "www.gstatic.com", url: "https://www.gstatic.com/firebasejs/" }] }
+    { id: "files", hosts: [{ label: "www.gstatic.com", url: "https://www.gstatic.com/firebasejs/13.1.0/firebase-app.js", cors: true,
+      content: /^(text\/javascript|application\/(javascript|x-javascript))$/i }] }
   ];
 
   const $ = id => document.getElementById(id);
@@ -84,44 +85,43 @@
   };
 
   /* ---- One address ---- */
-  async function probe(host) {
+  async function probe(host, signal) {
     const start = performance.now();
-    const ctl = new AbortController();
-    const timer = setTimeout(() => ctl.abort(), TIMEOUT_MS);
     try {
       const res = await fetch(host.url, {
         method: "HEAD",
-        mode: host.same ? "same-origin" : "no-cors",
+        mode: host.same ? "same-origin" : host.cors ? "cors" : "no-cors",
         cache: "no-store",
         credentials: "omit",
         referrerPolicy: "no-referrer",
-        signal: ctl.signal
+        signal
       });
       const ms = Math.round(performance.now() - start);
-      if (host.same && !res.ok) return { host, ok: false, ms, reason: "http", status: res.status };
+      if ((host.same || host.cors) && !res.ok) return { host, ok: false, ms, reason: "http", status: res.status };
+      const contentType = host.content && res.headers.get("content-type")?.split(";")[0].trim();
+      if (host.content && !host.content.test(contentType || "")) return { host, ok: false, ms, reason: "content" };
       return { host, ok: true, ms };
     } catch (err) {
-      return { host, ok: false, ms: Math.round(performance.now() - start), reason: ctl.signal.aborted ? "timeout" : "network" };
-    } finally {
-      clearTimeout(timer);
+      return { host, ok: false, ms: Math.round(performance.now() - start), reason: signal.aborted ? "timeout" : "network" };
     }
   }
 
   /* ---- One service (all of its addresses at once) ---- */
-  async function checkService(svc) {
-    const out = await Promise.all(svc.hosts.map(probe));
+  async function checkService(svc, signal) {
+    const out = await Promise.all(svc.hosts.map(host => probe(host, signal)));
     const failed = out.filter(o => !o.ok);
     return { svc, ok: failed.length === 0, ms: Math.max.apply(null, out.map(o => o.ms)), failed };
   }
   const stateOf = r => (!r.ok ? "down" : r.ms >= SLOW_MS ? "slow" : "ok");
 
   function describeFailure(r) {
-    const http = r.failed.find(f => f.reason === "http");
-    if (http) return "The website answered with an error (" + http.status + ").";
-    const who = r.failed.map(f => f.host.label).join(", ");
-    return r.failed.some(f => f.reason === "timeout")
-      ? "No answer within " + TIMEOUT_MS / 1000 + " seconds from " + who + "."
-      : "Couldn’t connect to " + who + ".";
+    return r.failed.map(f => {
+      const host = f.host.label;
+      if (f.reason === "http") return host + " answered with an error (" + f.status + ").";
+      if (f.reason === "content") return host + " returned an unexpected file type.";
+      if (f.reason === "timeout") return "No answer within " + TIMEOUT_MS / 1000 + " seconds from " + host + ".";
+      return "Couldn’t connect to " + host + ".";
+    }).join(" ");
   }
 
   /* ---- Drawing ---- */
@@ -193,6 +193,7 @@
 
   /* ---- Running the checks ---- */
   let running = false;
+  let pendingCheck;
   let recheckOnFinish = false;
   let connectionVersion = 0;
   let lastRun = 0;
@@ -208,11 +209,14 @@
     if (running) return;
     running = true;
     const version = connectionVersion;
+    let timer;
     setBusy(true);
     if (!firstDone) summary.setAttribute("aria-busy", "true");
     try {
       if (navigator.onLine === false) { showOffline(); return; }
-      const results = await Promise.all(services.map(checkService));
+      pendingCheck = new AbortController();
+      timer = setTimeout(() => pendingCheck.abort(), TIMEOUT_MS);
+      const results = await Promise.all(services.map(svc => checkService(svc, pendingCheck.signal)));
       /* If the connection dropped while checking, don't blame the services. */
       if (version !== connectionVersion) return;
       if (navigator.onLine === false) { showOffline(); return; }
@@ -238,6 +242,8 @@
     } catch (err) {
       if (version === connectionVersion) setSummary("offline", "The checks couldn’t run", "Reload this page and try again.");
     } finally {
+      clearTimeout(timer);
+      pendingCheck = null;
       running = false;
       setBusy(false);
       summary.removeAttribute("aria-busy");
@@ -257,6 +263,7 @@
   window.addEventListener("offline", () => {
     connectionVersion++;
     recheckOnFinish = false;
+    pendingCheck?.abort();
     showOffline();
   });
   window.addEventListener("pageshow", e => { if (e.persisted) run(); });
@@ -265,6 +272,9 @@
   });
   setInterval(() => { if (!document.hidden) run(); }, REFRESH_MS);
 
+  $("statusUnavailable").hidden = true;
+  summary.closest(".status-main").dataset.ready = "true";
+  summary.hidden = false;
   actions.hidden = false;
   run();
 
@@ -275,11 +285,14 @@
   const hostEls = document.querySelectorAll("#statusHosts code");
   if (copyBox && copyBtn && copyMsg && hostEls.length) {
     const text = Array.from(hostEls, el => el.textContent.trim()).join("\n");
+    let messageTimer;
     const say = t => {
       copyMsg.textContent = t;
-      setTimeout(() => { if (copyMsg.textContent === t) copyMsg.textContent = ""; }, 3500);
+      clearTimeout(messageTimer);
+      messageTimer = setTimeout(() => { copyMsg.textContent = ""; }, 3500);
     };
     const legacy = () => {
+      const focused = document.activeElement;
       const ta = document.createElement("textarea");
       ta.value = text;
       ta.setAttribute("readonly", "");
@@ -290,11 +303,12 @@
       let ok = false;
       try { ok = document.execCommand("copy"); } catch (_) { /* fall through */ }
       document.body.removeChild(ta);
+      focused?.focus?.();
       return ok;
     };
     const done = ok => say(ok ? "Addresses copied." : "Couldn’t copy them. Select the list and copy it by hand.");
     copyBtn.addEventListener("click", () => {
-      if (navigator.clipboard && window.isSecureContext) {
+      if (typeof navigator.clipboard?.writeText === "function" && window.isSecureContext) {
         navigator.clipboard.writeText(text).then(() => done(true), () => done(legacy()));
       } else {
         done(legacy());

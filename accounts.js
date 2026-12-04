@@ -10,6 +10,7 @@
 let AC_CLS = null, AC_ME = null, AC_STUDENTS = [];
 let AC_FILTER = "everyday";
 let AC_MOVE = { from: "", to: "" };
+let AC_MOVE_BUSY = false, AC_PRESET_BUSY = false;
 let AC_NOTICE = ""; // a one-off message for "My accounts" (e.g. a closed account re-opened because money landed in it)
 
 const acEsc = s => ccEsc(s);
@@ -221,13 +222,13 @@ function acRenderStudent(me, cls) {
   const canMove = openCount > 1;
   let html = `<div class="flex-between cc-head"><h2 id="hAcct">My accounts</h2><span class="cc-head-note">${acPlural(openCount, "account")}</span></div>`;
   html += `<p class="cc-intro">Each account here has its own interest, fees and rules, and you can move money between them any time. Your <strong>main account</strong> is the one your pay comes into and your purchases and payments come out of. It starts as your Cash balance, but you can make any everyday account your main one. It doesn't earn interest unless your teacher has set a cash rate, so put money to work in the others. ${interestScheduleLabel(cls)}</p>`;
-  if (intTax) html += `<div class="tax-note"><span>Interest is taxed at <strong>${t29TaxPct(intTax)}</strong> before it is paid to you.</span></div>`;
+  if (intTax) html += `<div class="tax-note"><span>Interest you earn is taxed at <strong>${t29TaxPct(intTax)}</strong>.</span></div>`;
   html += `<div class="ac-own-grid">${acSortedAccounts(me, cls, active).map(it => it.def === "cash" ? acCashTile(me, cls, canMove) : it.def === "savings" ? acSavingsTile(me, cls, canMove) : acOwnedTile(it.a, cls, canMove)).join("")}</div>`;
   if (pending.length) {
     html += `<h3 class="cc-sub">${icon("history", 16)} Waiting for approval</h3><div class="ac-pend">${pending.map(a => {
       const p = acctPlanById(cls, a.planId);
       return `<div class="ac-pend-row"><div>${p ? `<strong>${acEsc(p.name)}</strong> ${acKindBadge(p.kind)}` : `<strong>Account</strong>`}<div class="muted-small">Your teacher will approve it soon. Nothing else to do.</div></div>
-        <button class="btn small secondary" onclick="acCancelApp('${acEsc(a.id)}')">Withdraw</button></div>`;
+        <button class="btn small secondary" onclick="acCancelApp('${escapeJsAttr(a.id)}')">Withdraw</button></div>`;
     }).join("")}</div>`;
   }
   html += acMovePanel(me, cls);
@@ -240,7 +241,7 @@ function acRenderStudent(me, cls) {
 function acMainBadge(id) { return acctMainId(AC_ME) === id ? ` <span class="badge gold" title="Your pay comes in here and your payments come out of it">Main account</span>` : ""; }
 function acMainBtn(id, eligible) {
   if (!eligible || acctMainId(AC_ME) === id) return "";
-  return `<button class="btn small secondary" onclick="acSetMain('${acEsc(id)}')" title="Make this the account your pay comes into and your payments come out of">${icon("star", 13)} Make main</button>`;
+  return `<button class="btn small secondary" onclick="acSetMain('${escapeJsAttr(id)}')" title="Make this the account your pay comes into and your payments come out of">${icon("star", 13)} Make main</button>`;
 }
 async function acSetMain(id) {
   acMsg("acMsg", "");
@@ -256,25 +257,29 @@ async function acSetMain(id) {
 }
 // The "Close" button every open account has. `only` = it is the one account they have open, so it can't be closed.
 function acCloseBtn(id, name, only) {
-  return `<button class="btn small ghost" onclick="acClose('${acEsc(id)}')" aria-label="Close ${acEsc(name)}"${only ? ` title="You need at least one account open"` : ""}>Close</button>`;
+  return `<button class="btn small ghost" onclick="acClose('${escapeJsAttr(id)}')" aria-label="Close ${acEsc(name)}"${only ? ` title="You need at least one account open"` : ""}>Close</button>`;
 }
 function acMoveBtns(id, canMove) {
   if (!canMove) return "";
-  return `<button class="btn small gold" onclick="acQuick('${acEsc(id)}','in')">${icon("plus", 13)} Add money</button>
-        <button class="btn small secondary" onclick="acQuick('${acEsc(id)}','out')">${icon("download", 13)} Take out</button>`;
+  return `<button class="btn small gold" onclick="acQuick('${escapeJsAttr(id)}','in')">${icon("plus", 13)} Add money</button>
+        <button class="btn small secondary" onclick="acQuick('${escapeJsAttr(id)}','out')">${icon("download", 13)} Take out</button>`;
+}
+function acNextInterestRow(net, balance) {
+  const label = balance < 0 ? "Next overdraft interest" : "Next interest (after tax)";
+  const amount = net ? "≈ " + fmtSignedMoney(net < 0 ? "-" : "+", Math.abs(net)) : "$0.00";
+  return `<div class="ac-line"><span>${label}</span><strong class="${net < 0 ? "bad" : net > 0 ? "good" : ""}">${amount}</strong></div>`;
 }
 // The class's original Cash balance (the default everyday account), drawn exactly like the extra accounts.
 function acCashTile(me, cls, canMove) {
   const bal = acctRound(me.balance || 0), rate = Number(cls.cashInterestRate) || 0, per = acPeriod(cls);
-  const gross = bal > 0 && rate > 0 ? acctRound(bal * rate / 100) : 0;
-  const net = applyTaxToIncome(cls, "interest", gross).net;
+  const { net } = acctInterest(cls, Number(me.balance ?? 0), rate);
   return `<article class="ac-own k-everyday is-default">
     <div class="ac-own-body">
       <div class="ac-tile-head"><strong>Cash balance</strong>${acKindBadge("everyday")}${acMainBadge("cash")}</div>
       <div class="ac-bal"><span>Balance</span><strong>${t29SvActive() ? "Unlimited ∞" : fmtMoney(bal)}</strong></div>
       <div class="ac-rows">
         <div class="ac-line"><span>Interest rate</span><strong>${rate > 0 ? `${rate}% <small>per ${per.span}</small>` : "None"}</strong></div>
-        <div class="ac-line"><span>Next interest (after tax)</span><strong class="${net > 0 ? "good" : ""}">${net > 0 ? "≈ +" + fmtMoney(net) : "$0.00"}</strong></div>
+        ${acNextInterestRow(net, bal)}
         <div class="ac-line"><span>Withdrawals</span><strong>Unlimited</strong></div>
         <div class="ac-hint">${acctMainId(AC_ME) === "cash" ? "Included for everyone in your class. Your pay comes in here and your purchases come out of it." : "Included for everyone in your class. Your pay and payments use your main account instead."}</div>
       </div>
@@ -288,15 +293,14 @@ function acCashTile(me, cls, canMove) {
 // The class's original Savings Account, drawn exactly like the extra accounts so everything looks like one family.
 function acSavingsTile(me, cls, canMove) {
   const bal = acctRound(me.savings || 0), rate = Number(cls.interestRate) || 0, per = acPeriod(cls);
-  const gross = bal > 0 && rate > 0 ? acctRound(bal * rate / 100) : 0;
-  const net = applyTaxToIncome(cls, "interest", gross).net;
+  const { net } = acctInterest(cls, Number(me.savings ?? 0), rate);
   return `<article class="ac-own k-savings is-default">
     <div class="ac-own-body">
       <div class="ac-tile-head"><strong>Savings Account</strong>${acKindBadge("savings")}</div>
       <div class="ac-bal"><span>Balance</span><strong>${fmtMoney(bal)}</strong></div>
       <div class="ac-rows">
         <div class="ac-line"><span>Interest rate</span><strong>${rate > 0 ? `${rate}% <small>per ${per.span}</small>` : "None"}</strong></div>
-        <div class="ac-line"><span>Next interest (after tax)</span><strong class="${net > 0 ? "good" : ""}">${net > 0 ? "≈ +" + fmtMoney(net) : "$0.00"}</strong></div>
+        ${acNextInterestRow(net, bal)}
         <div class="ac-line"><span>Withdrawals</span><strong>Unlimited</strong></div>
         <div class="ac-hint">Included for everyone in your class.</div>
       </div>
@@ -309,21 +313,18 @@ function acSavingsTile(me, cls, canMove) {
 function acOwnedTile(a, cls, canMove) {
   const p = acctPlanById(cls, a.planId);
   if (!p) return `<article class="ac-own"><div class="ac-own-body"><strong>Account</strong><p class="muted-small">Your teacher removed this plan. You can still move your ${fmtMoney(a.balance || 0)} out below or close it.</p>
-      <div class="ac-own-actions"><button class="btn small secondary" onclick="acClose('${acEsc(a.id)}')">Close &amp; move the money</button></div></div></article>`;
+      <div class="ac-own-actions"><button class="btn small secondary" onclick="acClose('${escapeJsAttr(a.id)}')">Close &amp; move the money</button></div></div></article>`;
   const bal = acctRound(a.balance || 0), wd = a.wd || 0, lt = a.lifetime || {};
-  const bonus = wd === 0 && p.bonusRate > 0 ? p.bonusRate : 0;
-  const rate = (p.rate || 0) + bonus;
-  const gross = bal > 0 && bal >= (p.minBalance || 0) && rate > 0 ? acctRound(bal * rate / 100) : 0;
-  const net = applyTaxToIncome(cls, "interest", gross).net;
+  const { net } = acctInterest(cls, bal, p.rate, p, wd);
   const waived = p.feeWaiveAt > 0 && bal >= p.feeWaiveAt;
   const feeDue = p.fee > 0 && bal + net > 0 && !waived ? acctRound(Math.min(p.fee, bal + net)) : 0;
   const rows = [];
   rows.push(`<div class="ac-line"><span>Interest rate</span><strong>${p.rate > 0 ? `${p.rate}% <small>per ${acPeriod(cls).span}</small>` : "None"}</strong></div>`);
-  rows.push(`<div class="ac-line"><span>Next interest (after tax)</span><strong class="${net > 0 ? "good" : ""}">${net > 0 ? "≈ +" + fmtMoney(net) : "$0.00"}</strong></div>`);
+  rows.push(acNextInterestRow(net, bal));
   if (p.minBalance > 0 && bal < p.minBalance) rows.push(`<div class="ac-hint">Add ${fmtMoney(p.minBalance - bal)} more to start earning interest.</div>`);
   if (p.fee > 0) rows.push(`<div class="ac-line"><span>Account fee</span><strong class="${feeDue > 0 ? "bad" : "good"}">${feeDue > 0 ? "−" + fmtMoney(feeDue) : waived ? "Waived" : "$0.00"}</strong></div>`);
   if (p.fee > 0 && p.feeWaiveAt > 0 && !waived) rows.push(`<div class="ac-hint">Keep ${fmtMoney(p.feeWaiveAt)} in here and the fee is waived.</div>`);
-  if (p.bonusRate > 0) rows.push(wd === 0
+  if (bal >= 0 && p.bonusRate > 0) rows.push(wd === 0
     ? `<div class="ac-badge good">${icon("star", 13)} Bonus on track: +${p.bonusRate}% if you leave it alone</div>`
     : `<div class="ac-badge bad">${icon("history", 13)} Bonus missed this period. You've taken money out</div>`);
   if (p.maxWithdrawals > 0) {
@@ -363,7 +364,7 @@ function acRenderOpen(me, cls) {
   const st = acctSettings(cls), plans = acctPlansOf(cls), list = acctListOf(me);
   const off = !st.enabled;
   // Accounts the student already has (open, or waiting for approval) stay on the list, marked "You have this account".
-  const heldBy = {};
+  const heldBy = Object.create(null);
   list.forEach(a => { if (a.status === "active" || a.status === "pending") heldBy[a.planId] = a.status; });
   const countKind = k => list.filter(a => (a.status === "active" || a.status === "pending") && (acctPlanById(cls, a.planId) || {}).kind === k).length;
   const full = { everyday: countKind("everyday") >= st.maxEveryday, savings: countKind("savings") >= st.maxSavings };
@@ -412,7 +413,7 @@ function acPlanTile(me, cls, p, off, full, heldStatus) {
   else if (off) action = `<div class="cc-lock">${icon("lock", 14)}<span>Not open yet</span></div>`;
   else if (locked) action = `<div class="cc-lock">${icon("lock", 14)}<span>${acTierNeed(cls, p.minLifestyle)}. Yours is ${Math.floor(score * 10) / 10}</span></div>`;
   else if (atMax) action = `<div class="cc-lock">${icon("lock", 14)}<span>You've reached the limit of ${p.kind} accounts</span></div>`;
-  else action = `<button class="btn gold" onclick="acOpen('${acEsc(p.id)}')">${instant ? "Open this account" : "Apply for this account"}</button>`;
+  else action = `<button class="btn gold" onclick="acOpen('${escapeJsAttr(p.id)}')">${instant ? "Open this account" : "Apply for this account"}</button>`;
   return `<div class="cc-plan ac-plan ${heldStatus ? "ac-held" : locked || off || atMax ? "locked" : ""}">
     <div class="cc-plan-body">
       <div class="ac-tile-head"><strong>${acEsc(p.name)}</strong>${acKindBadge(p.kind)}</div>
@@ -489,7 +490,8 @@ function acQuick(id, dir) {
   acMoveHint();
   const panel = document.querySelector(".ac-move");
   if (panel) panel.scrollIntoView({ behavior: "smooth", block: "center" });
-  const amt = document.getElementById("acAmt"); if (amt) setTimeout(() => amt.focus({ preventScroll: true }), 350);
+  const next = !AC_MOVE.from ? f : !AC_MOVE.to ? t : document.getElementById("acAmt");
+  if (next) next.focus({ preventScroll: true });
 }
 // Explains the rules that apply to the two accounts currently picked
 function acMoveHint() {
@@ -510,17 +512,24 @@ function acMoveHint() {
 }
 async function acMove(e) {
   e.preventDefault();
+  if (AC_MOVE_BUSY) return false;
   const from = document.getElementById("acFrom").value, to = document.getElementById("acTo").value, amt = document.getElementById("acAmt").value;
   if (!from || !to) { acMsg("acMoveMsg", `<div class="error-msg">Choose an account for both From and To.</div>`); return false; }
-  const btn = document.getElementById("acMoveBtn"); btn.disabled = true;
-  const names = {}; acAccountChoices(AC_ME, AC_CLS).forEach(c => { names[c.id] = c.label; });
-  const res = await moveBankMoney(CURRENT.username, CURRENT.classCode, from, to, amt);
-  btn.disabled = false;
-  if (!res.ok) { acMsg("acMoveMsg", `<div class="error-msg">${acEsc(res.error)}</div>`); return false; }
-  const done = `Moved ${fmtMoney(Number(amt))} from ${names[from]} to ${names[to]}.`;
-  AC_MOVE = { from: "", to: "" }; // back to the defaults: main account / nothing chosen
-  await render();
-  acMsg("acMoveMsg", `<div class="success-msg">${acEsc(done)}</div>`);
+  const btn = document.getElementById("acMoveBtn");
+  AC_MOVE_BUSY = btn.disabled = true;
+  const names = new Map(acAccountChoices(AC_ME, AC_CLS).map(c => [c.id, c.label]));
+  try {
+    const res = await moveBankMoney(CURRENT.username, CURRENT.classCode, from, to, amt);
+    if (!res.ok) { acMsg("acMoveMsg", `<div class="error-msg">${acEsc(res.error)}</div>`); return false; }
+    const done = `Moved ${fmtMoney(Number(amt))} from ${names.get(from)} to ${names.get(to)}.`;
+    AC_MOVE = { from: "", to: "" };
+    document.getElementById("acAmt").value = "";
+    try { await render(); } catch (err) { console.warn("Account movement saved; refresh failed", err); }
+    acMsg("acMoveMsg", `<div class="success-msg">${acEsc(done)}</div>`);
+  } catch (err) {
+    console.warn("Could not move account funds", err);
+    acMsg("acMoveMsg", `<div class="error-msg">Couldn't confirm the move. Reload and check your balances before trying again.</div>`);
+  } finally { AC_MOVE_BUSY = btn.disabled = false; }
   return false;
 }
 
@@ -534,7 +543,8 @@ async function acOpen(planId) {
   acMsg("acOpenMsg", `<div class="success-msg">${res.status === "active" ? "Your account is open! Move some money in to get started." : "Application sent to your teacher."}</div>`);
 }
 async function acCancelApp(id) {
-  await cancelBankAccountApplication(CURRENT.username, id);
+  const res = await cancelBankAccountApplication(CURRENT.username, id);
+  if (!res.ok) { acMsg("acMsg", `<div class="error-msg">${acEsc(res.error)}</div>`); return; }
   await render();
 }
 async function acReopen(id) {
@@ -570,7 +580,7 @@ async function acClose(id) {
     const ok = await t29Confirm(`Close ${mine.label}? There's nothing in it, so no money needs to move.${cashNote ? "\n\n" + cashNote : ""}`, { confirmText: "Close account", danger: true });
     if (!ok) return;
   }
-  const res = await closeBankAccount(CURRENT.username, CURRENT.classCode, id, destId);
+  const res = await closeBankAccount(CURRENT.username, CURRENT.classCode, id, destId, bal);
   if (!res.ok) { acMsg("acMsg", `<div class="error-msg">${acEsc(res.error)}</div>`); return; }
   await render();
   acMsg("acMsg", `<div class="success-msg">${acEsc(res.srcName || "Account")} closed${res.moved > 0 ? `: ${fmtMoney(res.moved)} moved to ${acEsc(res.destName)}` : ""}. You can open it again from “Open an account” below.</div>`);
@@ -613,8 +623,8 @@ function acRenderTeacher(cls, students) {
         ${acFacts(p)}
         <div class="cc-perks">${acPerks(p)}</div>
         <div class="muted-small">${p.minLifestyle ? acTierNeed(cls, p.minLifestyle) : "Open to everyone"}</div>
-        <div class="cc-tplan-actions"><button class="btn small" onclick="acEditPlan('${acEsc(p.id)}')">Edit</button>
-          <button class="btn small coral" onclick="acRemovePlan('${acEsc(p.id)}')">${n > 0 ? "Retire" : "Delete"}</button></div>
+        <div class="cc-tplan-actions"><button class="btn small" onclick="acEditPlan('${escapeJsAttr(p.id)}')">Edit</button>
+          <button class="btn small coral" onclick="acRemovePlan('${escapeJsAttr(p.id)}')">${n > 0 ? "Retire" : "Delete"}</button></div>
       </div></div>`;
   }).join("") : `<div class="empty-state"><p>No accounts yet. Add a few from the recommended accounts, or build your own below.</p></div>`;
 
@@ -661,8 +671,8 @@ function acRenderTeacher(cls, students) {
       const sc = lifestyleRatingFromData(cls, s, s.username), ok = sc >= p.minLifestyle;
       return `<tr><td>${acEsc(s.name)}</td><td>${acEsc(p.name)} ${acKindBadge(p.kind)}</td>
         <td><span class="badge ${ok ? "mint" : "coral"}">${Math.floor(sc * 10) / 10} / ${p.minLifestyle} needed</span></td>
-        <td class="cc-row-actions"><button class="btn small mint" onclick="acApprove('${escapeJsAttr(s.username)}','${acEsc(a.id)}',${ok})">Approve</button>
-          <button class="btn small coral" onclick="acDecline('${escapeJsAttr(s.username)}','${acEsc(a.id)}')">Decline</button></td></tr>`;
+        <td class="cc-row-actions"><button class="btn small mint" onclick="acApprove('${escapeJsAttr(s.username)}','${escapeJsAttr(a.id)}',${ok})">Approve</button>
+          <button class="btn small coral" onclick="acDecline('${escapeJsAttr(s.username)}','${escapeJsAttr(a.id)}')">Decline</button></td></tr>`;
     }).join("")}</tbody></table></div>` : "";
 
   const useRows = active.length ? `<h3 class="cc-sub">${icon("users", 16)} Accounts in use (${active.length})</h3>
@@ -685,7 +695,7 @@ function acRenderTeacher(cls, students) {
       <div class="cc-panel-head"><h3>${icon("settings", 16)} Settings</h3><span class="muted-small">Changes save as soon as you make them</span></div>
       <div class="cc-settings">
         <div class="cc-set"><label for="acsApproval">New accounts</label><p>Who decides when a student opens one.</p>
-          <select id="acsApproval" onchange="acSaveSettings()"><option value="instant" ${st.approval !== "teacher" ? "selected" : ""}>Open instantly for eligible students</option><option value="teacher" ${st.approval === "teacher" ? "selected" : ""}>You approve each one</option></select></div>
+          <select id="acsApproval" onchange="acSaveSettings()"><option value="instant" ${st.approval !== "teacher" ? "selected" : ""}>Automatic when eligible</option><option value="teacher" ${st.approval === "teacher" ? "selected" : ""}>You approve each one</option></select></div>
         <div class="cc-set"><label for="acsEveryday">Extra everyday accounts</label><p>The most a student can hold at once.</p>
           <select id="acsEveryday" onchange="acSaveSettings()">${mustOpts(st.maxEveryday, 10)}</select></div>
         <div class="cc-set"><label for="acsSavings">Extra savings accounts</label><p>The most a student can hold at once.</p>
@@ -696,7 +706,7 @@ function acRenderTeacher(cls, students) {
     ${recoPanel}
     <h3 class="cc-sub">Your plans</h3>
     <div class="cc-tplans">${planRows}</div>
-    ${archived.length ? `<p class="muted-small cc-archived">Retired: ${archived.map(p => `${acEsc(p.name)} <a href="#" onclick="acRestorePlan('${acEsc(p.id)}');return false;">restore</a>`).join(" · ")}</p>` : ""}
+    ${archived.length ? `<p class="muted-small cc-archived">Retired: ${archived.map(p => `${acEsc(p.name)} <a href="#" onclick="acRestorePlan('${escapeJsAttr(p.id)}');return false;">restore</a>`).join(" · ")}</p>` : ""}
     <div class="cc-form-wrap"><button class="btn gold small" onclick="acEditPlan('')" id="acNewBtn">+ Build your own account</button>
       <form class="cc-form hidden" id="acPlanForm" onsubmit="return acSavePlan(event)"></form></div>
     ${pendRows}${useRows}`;
@@ -742,7 +752,7 @@ function acPlanFormHtml(p) {
       <div><label for="acp-kind">Type</label><select id="acp-kind" onchange="acKindChanged()"><option value="everyday" ${!sav ? "selected" : ""}>Everyday, for spending &amp; bills</option><option value="savings" ${sav ? "selected" : ""}>Savings, for growing money</option></select></div>
       <div><label for="acp-minls">Minimum lifestyle tier</label>${acTierSelectHtml(AC_CLS, p.minLifestyle)}<div class="muted-small">Students need at least this tier to open it</div></div>
       <div class="wide"><label for="acp-blurb">Short description <span class="muted-small">(optional, shown to students)</span></label><input id="acp-blurb" maxlength="90" value="${acEsc(p.blurb)}" placeholder="e.g. Save for something big, a small fee keeps you honest"></div>
-      ${fld("rate", "Interest rate (%)", p.rate, "0.01", `Paid ${acPeriod(AC_CLS).every}`)}
+      ${fld("rate", "Interest rate (%)", p.rate, "0.01", `Applied ${acPeriod(AC_CLS).every}. Negative balances are charged this rate.`)}
       ${fld("bonus", "No-withdrawal bonus (% extra)", p.bonusRate, "0.01", "Extra interest if nothing was taken out that period", "ac-sav-only " + (sav ? "" : "hidden"))}
       ${fld("minbal", "Balance needed to earn interest ($)", p.minBalance, "1", "0 = earns from the first dollar")}
       ${fld("fee", "Account fee ($)", p.fee, "0.01", "Taken each time interest is paid")}
@@ -771,18 +781,33 @@ function acCancelEdit() {
 }
 async function acSavePlan(e) {
   e.preventDefault();
+  const submit = e.currentTarget.querySelector('button[type="submit"]');
+  if (submit.disabled) return false;
   const g = id => document.getElementById("acp-" + id).value;
   const id = g("id");
   const old = id ? (AC_CLS.accountPlans || []).find(p => p.id === id) : null;
   const sav = g("kind") === "savings";
   const theme = (old && old.theme) || acRandomTheme(id); // colour is no longer shown, but plans keep one
-  await saveAccountPlan(CURRENT.classCode, {
-    id: id || undefined, name: g("name"), kind: g("kind"), blurb: g("blurb"), theme,
-    rate: g("rate"), bonusRate: sav ? g("bonus") : 0, minBalance: g("minbal"), fee: g("fee"), feeWaiveAt: g("waive"),
-    withdrawFee: g("wfee"), maxWithdrawals: sav ? g("maxwd") : 0, maxBalance: g("maxbal"), minLifestyle: g("minls"),
-    archived: old ? !!old.archived : false
-  });
-  await render();
+  submit.disabled = true;
+  try {
+    await saveAccountPlan(CURRENT.classCode, {
+      id: id || undefined, name: g("name"), kind: g("kind"), blurb: g("blurb"), theme,
+      rate: g("rate"), bonusRate: sav ? g("bonus") : 0, minBalance: g("minbal"), fee: g("fee"), feeWaiveAt: g("waive"),
+      withdrawFee: g("wfee"), maxWithdrawals: sav ? g("maxwd") : 0, maxBalance: g("maxbal"), minLifestyle: g("minls"),
+      archived: old ? !!old.archived : false
+    });
+  } catch (err) {
+    console.warn("Could not save account plan", err);
+    acMsg("acTMsg", `<div class="error-msg">Couldn't save the account plan. Check your connection and try again.</div>`);
+    submit.disabled = false;
+    return false;
+  }
+  try { await render(); }
+  catch (err) {
+    console.warn("Account plan saved; refresh failed", err);
+    acMsg("acTMsg", `<div class="success-msg">Account saved. Reload this page to see the updated plan.</div>`);
+    return false;
+  }
   acMsg("acTMsg", `<div class="success-msg">Account saved. Interest and fee changes apply from the next interest payment; withdrawal and balance limits apply straight away.</div>`);
   return false;
 }
@@ -794,27 +819,44 @@ async function acDismissReco(on) {
 }
 async function acAddPreset(key) {
   const pr = AC_PRESETS.find(x => x.key === key); if (!pr) return;
-  await saveAccountPlan(CURRENT.classCode, acPresetPlan(AC_CLS, pr));
-  await render();
-  acMsg("acTMsg", `<div class="success-msg">Added <strong>${acEsc(pr.name)}</strong>. Students have been told. Edit it any time below.</div>`);
+  return acAddPresets([pr]);
 }
 async function acAddAllPresets() {
   const have = new Set((AC_CLS.accountPlans || []).filter(p => !p.archived).map(p => p.name.toLowerCase()));
-  const todo = AC_PRESETS.filter(pr => !have.has(pr.name.toLowerCase()));
-  for (const pr of todo) {
-    // one at a time so every account gets its own unused colour
-    await saveAccountPlan(CURRENT.classCode, acPresetPlan(AC_CLS, pr));
-    AC_CLS = await getClass(CURRENT.classCode);
+  return acAddPresets(AC_PRESETS.filter(pr => !have.has(pr.name.toLowerCase())));
+}
+async function acAddPresets(presets) {
+  if (AC_PRESET_BUSY) return;
+  AC_PRESET_BUSY = true;
+  let added = 0;
+  try {
+    for (const preset of presets) {
+      const saved = await saveAccountPlan(CURRENT.classCode, acPresetPlan(AC_CLS, preset), { ifMissing: true });
+      if (saved) added++;
+      // Update available colours and settings for the next plan.
+      if (presets.length > 1) AC_CLS = await getClass(CURRENT.classCode);
+    }
+    await render();
+    acMsg("acTMsg", `<div class="success-msg">${added ? `Added ${acPlural(added, "account")}. Edit or remove them below.` : "These account plans are already on offer."}</div>`);
+  } catch (err) {
+    console.warn("Could not finish adding account plans", err);
+    acMsg("acTMsg", `<div class="error-msg">${added ? `Added ${acPlural(added, "account")}. ` : ""}Check your connection and retry to add any remaining plans.</div>`);
+  } finally {
+    AC_PRESET_BUSY = false;
   }
-  await render();
-  acMsg("acTMsg", `<div class="success-msg">Added ${acPlural(todo.length, "account")}. Edit or remove any of them below.</div>`);
 }
 async function acRemovePlan(id) {
   const n = AC_STUDENTS.filter(s => acctListOf(s).some(a => a.planId === id && (a.status === "active" || a.status === "pending"))).length;
   const ok = await t29Confirm(n > 0 ? `${acPlural(n, "student")} hold or applied for this account. It will be retired: hidden from new students, but existing accounts keep working. Continue?` : "Delete this account plan?");
   if (!ok) return;
-  await removeAccountPlan(CURRENT.classCode, id, n > 0);
-  await render();
+  try {
+    const removed = await removeAccountPlan(CURRENT.classCode, id, n > 0);
+    await render();
+    if (removed?.archived && !n) acMsg("acTMsg", `<div class="success-msg">A student just opened or applied for this plan, so it was retired. Their account keeps working.</div>`);
+  } catch (err) {
+    console.warn("Could not remove account plan", err);
+    acMsg("acTMsg", `<div class="error-msg">Couldn't confirm whether the plan was removed. Reload this page and check before trying again.</div>`);
+  }
 }
 async function acRestorePlan(id) {
   const p = (AC_CLS.accountPlans || []).find(x => x.id === id);
@@ -830,11 +872,11 @@ async function acSaveSettings() {
 async function acApprove(username, accountId, eligible) {
   if (!eligible && !await t29Confirm("This student is below the lifestyle rating for that account. Approve anyway?")) return;
   const res = await approveBankAccount(CURRENT.classCode, username, accountId);
-  if (!res.ok) acMsg("acTMsg", `<div class="error-msg">${acEsc(res.error)}</div>`);
   await render();
+  if (!res.ok) acMsg("acTMsg", `<div class="error-msg">${acEsc(res.error)}</div>`);
 }
 async function acDecline(username, accountId) {
   const res = await declineBankAccount(CURRENT.classCode, username, accountId);
-  if (!res.ok) acMsg("acTMsg", `<div class="error-msg">${acEsc(res.error)}</div>`);
   await render();
+  if (!res.ok) acMsg("acTMsg", `<div class="error-msg">${acEsc(res.error)}</div>`);
 }

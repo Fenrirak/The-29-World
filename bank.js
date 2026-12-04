@@ -79,6 +79,38 @@ async function init() {
   await checkBigEventPopup(u.username, u.classCode);
   await checkAdjustmentPopup(u.username, u.classCode);
   await render();
+  startBankAutoRetry();
+}
+
+// Retry an exact-day payment when a sleeping browser returns, reconnects,
+// or stays open across the next New Zealand day boundary.
+function startBankAutoRetry() {
+  let timer, retrying = false;
+  const schedule = () => {
+    clearTimeout(timer);
+    if (document.hidden) return;
+    const now = trustedNow();
+    const midnight = nzTimeToMs(dateKeyPlusDays(nzDateKey(now), 1), 0);
+    timer = setTimeout(retry, Math.max(500, midnight - now.getTime() + 250));
+  };
+  async function retry() {
+    if (retrying || document.hidden) return;
+    retrying = true;
+    try {
+      if (await processAutomations(CURRENT.classCode)) await render();
+    } catch (err) {
+      console.warn("Could not retry today's automatic payments", err);
+    } finally {
+      retrying = false;
+      schedule();
+    }
+  }
+  window.addEventListener("online", retry);
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) clearTimeout(timer);
+    else retry();
+  });
+  schedule();
 }
 
 // Everyone else in the class you can send money to / pay automatically —
@@ -242,6 +274,7 @@ async function render() {
     const map = {
       welcome: ["navy", "star", "Welcome"], wage: ["mint", "briefcase", "Wage"],
       interest: ["gold", "piggy", "Savings interest"], "cash-interest": ["gold", "coin", "Cash interest"], bonus: ["mint", "star", "Bonus"],
+      "overdraft-interest": ["coral", "coin", "Overdraft interest"],
       fine: ["coral", "coin", "Fine"], transfer: ["navy", "send", "Transfer"],
       automation: ["navy", "repeat", "Auto-pay"], "stock-buy": ["gold", "chart", "Stock buy"],
       "stock-dividend": ["mint", "chart", "Dividend"], "stock-sell": ["gold", "chart", "Stock sell"], "stock-close": ["gold", "building", "Delisted"],
@@ -315,7 +348,7 @@ function renderSavingsSettings(cls) {
   const num = (id, v) => `<div class="cc-num"><input id="${id}" type="number" min="0" max="20" step="0.1" inputmode="decimal" value="${v}" oninput="bsChanged()"></div>`;
   el.innerHTML = `
     <div class="flex-between cc-head"><h2 id="hSavingsSet">Savings &amp; interest</h2></div>
-    <p class="cc-intro">Set what students earn on their <strong>Savings Account</strong> and how often interest is paid. Rates are a percentage applied <strong>each time interest runs</strong>, so a 1% rate paid every week is far more generous than 1% paid every 4 weeks. The recommended accounts below are sized to match.</p>
+    <p class="cc-intro">Set the interest rates for the <strong>Savings Account</strong> and <strong>Cash balance</strong>. Each time interest runs, positive balances earn interest and negative balances are charged interest at the account’s rate. The recommended accounts below are sized to match the schedule.</p>
     <div class="cc-tstats bs-stats">
       <div class="cc-tstat"><span>Savings rate</span><strong>${rate}%</strong></div>
       <div class="cc-tstat"><span>Cash balance rate</span><strong>${cash}%</strong></div>
@@ -326,7 +359,7 @@ function renderSavingsSettings(cls) {
       <div class="cc-settings bs-set2">
         <div class="cc-set"><label for="bsRate">Savings interest rate (%)</label><p>Paid on every student's Savings Account.</p>
           ${num("bsRate", rate)}<div class="muted-small bs-hint" id="bsRateHint"></div></div>
-        <div class="cc-set"><label for="bsCash">Cash balance interest rate (%)</label><p>Leave at 0 so only money moved into Savings earns interest.</p>
+        <div class="cc-set"><label for="bsCash">Cash balance interest rate (%)</label><p>Set to 0 to turn off interest on the Cash balance.</p>
           ${num("bsCash", cash)}<div class="muted-small bs-hint" id="bsCashHint"></div></div>
       </div>
     </section>
@@ -491,6 +524,7 @@ async function addAuto(e) {
   if (btn.disabled) return false;
   btn.disabled = true;
   try {
+    const editId = EDITING_AUTO_ID;
     const day = document.getElementById("autoDay").value;
     const freq = document.getElementById("autoFreq").value;
     const amount = document.getElementById("autoAmount").value;
@@ -503,8 +537,8 @@ async function addAuto(e) {
     if (!to) { box.innerHTML = `<div class="error-msg">Choose who to pay.</div>`; return false; }
     if (!from) { box.innerHTML = `<div class="error-msg">Choose which account to pay with.</div>`; return false; }
     if (useCard && !(AUTO_CARD_CTX && to === AUTO_CARD_CTX.cls.teacher)) { box.innerHTML = `<div class="error-msg">A credit card can only pay your teacher. Pick one of your accounts to pay your classmate.</div>`; return false; }
-    let res = EDITING_AUTO_ID
-      ? await editAutomation(CURRENT.classCode, EDITING_AUTO_ID, CURRENT.username, day, freq, amount, to, note, false, useCard, from)
+    let res = editId
+      ? await editAutomation(CURRENT.classCode, editId, CURRENT.username, day, freq, amount, to, note, false, useCard, from)
       : await addAutomation(CURRENT.classCode, CURRENT.username, day, freq, amount, to, note, false, useCard, from);
     if (!res.ok && res.needsConfirm) {
       // Same amount/recipient/day/frequency already exists, but with a
@@ -515,8 +549,8 @@ async function addAuto(e) {
         : " It doesn't have a reference message.";
       const goAhead = await t29Confirm(`You already have an automatic payment set up for the same amount, recipient and day.${already}\n\nSet up this one too?`);
       if (goAhead) {
-        res = EDITING_AUTO_ID
-          ? await editAutomation(CURRENT.classCode, EDITING_AUTO_ID, CURRENT.username, day, freq, amount, to, note, true, useCard, from)
+        res = editId
+          ? await editAutomation(CURRENT.classCode, editId, CURRENT.username, day, freq, amount, to, note, true, useCard, from)
           : await addAutomation(CURRENT.classCode, CURRENT.username, day, freq, amount, to, note, true, useCard, from);
       } else {
         box.innerHTML = "";
@@ -525,8 +559,9 @@ async function addAuto(e) {
       }
     }
     if (res.ok) {
-      box.innerHTML = `<div class="success-msg">${EDITING_AUTO_ID ? "Automatic payment updated!" : "Automatic payment created!"}</div>`;
+      box.innerHTML = `<div class="success-msg">${editId ? "Automatic payment updated!" : "Automatic payment created!"}</div>`;
       cancelEditAuto();
+      if (day === nzDayName()) await safeBgJob(processAutomations(CURRENT.classCode), "processAutomations");
     } else {
       box.innerHTML = `<div class="error-msg">${res.error}</div>`;
     }
@@ -581,6 +616,7 @@ async function addSavingsAuto(e) {
   if (btn.disabled) return false;
   btn.disabled = true;
   try {
+    const editId = EDITING_SAV_AUTO_ID;
     const direction = { from: document.getElementById("xferFrom").value, to: document.getElementById("xferTo").value };
     const day = document.getElementById("savAutoDay").value;
     const freq = document.getElementById("savAutoFreq").value;
@@ -589,8 +625,8 @@ async function addSavingsAuto(e) {
     const box = document.getElementById("savAutoMsg");
     if (!direction.from || !direction.to) { box.innerHTML = `<div class="error-msg">Choose an account for both From and To.</div>`; return false; }
     if (direction.from === direction.to) { box.innerHTML = `<div class="error-msg">Pick two different accounts.</div>`; return false; }
-    let res = EDITING_SAV_AUTO_ID
-      ? await editSavingsAutomation(CURRENT.classCode, EDITING_SAV_AUTO_ID, CURRENT.username, day, freq, amount, direction, note)
+    let res = editId
+      ? await editSavingsAutomation(CURRENT.classCode, editId, CURRENT.username, day, freq, amount, direction, note)
       : await addSavingsAutomation(CURRENT.classCode, CURRENT.username, day, freq, amount, direction, note);
     if (!res.ok && res.needsConfirm) {
       // Same "are you sure" step as addAuto() above — same amount,
@@ -600,8 +636,8 @@ async function addSavingsAuto(e) {
         : " It doesn't have a note.";
       const goAhead = await t29Confirm(`You already have an automatic transfer set up for the same amount, accounts and day.${already}\n\nSet up this one too?`);
       if (goAhead) {
-        res = EDITING_SAV_AUTO_ID
-          ? await editSavingsAutomation(CURRENT.classCode, EDITING_SAV_AUTO_ID, CURRENT.username, day, freq, amount, direction, note, true)
+        res = editId
+          ? await editSavingsAutomation(CURRENT.classCode, editId, CURRENT.username, day, freq, amount, direction, note, true)
           : await addSavingsAutomation(CURRENT.classCode, CURRENT.username, day, freq, amount, direction, note, true);
       } else {
         box.innerHTML = "";
@@ -610,8 +646,9 @@ async function addSavingsAuto(e) {
       }
     }
     if (res.ok) {
-      box.innerHTML = `<div class="success-msg">${EDITING_SAV_AUTO_ID ? "Automatic transfer updated!" : "Automatic transfer created!"}</div>`;
+      box.innerHTML = `<div class="success-msg">${editId ? "Automatic transfer updated!" : "Automatic transfer created!"}</div>`;
       cancelEditSavAuto();
+      if (day === nzDayName()) await safeBgJob(processAutomations(CURRENT.classCode), "processAutomations");
     } else {
       box.innerHTML = `<div class="error-msg">${res.error}</div>`;
     }

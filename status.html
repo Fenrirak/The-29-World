@@ -28,10 +28,9 @@
 <link rel="manifest" href="manifest.json">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <meta name="theme-color" content="#1f2b44">
-<link rel="stylesheet" href="style.css?v=0cd32fef">
-<link rel="stylesheet" href="status.css?v=69ed91be">
-<script defer src="status.js?v=73a92130"></script>
-<noscript><style>.status-summary,.status-meta{display:none;}</style></noscript>
+<link rel="stylesheet" href="style.css?v=a4186f55">
+<link rel="stylesheet" href="status.css?v=bd883365">
+<script defer src="status.js?v=baa4a2d8"></script>
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -75,20 +74,20 @@
     <h1 id="statusTitle">System status</h1>
     <p class="about-lead">Check which services this device can reach.</p>
 
-    <div class="status-summary" id="statusSummary" data-state="checking" role="status">
+    <div class="status-summary" id="statusSummary" data-state="checking" role="status" hidden>
       <span class="status-summary-icon" id="statusSummaryIcon" aria-hidden="true"><span class="status-spinner"></span></span>
       <div>
         <p class="status-headline" id="statusHeadline">Checking services…</p>
         <p class="status-sub" id="statusSub">This takes a few seconds.</p>
       </div>
     </div>
-    <noscript><p class="status-noscript">Live checks need JavaScript. The advice further down this page still applies.</p></noscript>
+    <p class="status-unavailable" id="statusUnavailable">Live checks need JavaScript. If they don’t start, reload the page or use the connection steps below.</p>
 
     <div class="status-actions" id="statusActions" hidden>
       <button type="button" class="btn small" id="statusRefresh" aria-disabled="true"><span class="icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" focusable="false"><path d="M20 12a8 8 0 1 1-2.6-5.9" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/><path d="M20 4.5V9h-4.5" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg></span><span id="statusRefreshLabel">Checking…</span></button>
       <p class="muted-small status-checked" id="statusChecked"></p>
     </div>
-    <p class="muted-small status-note">These checks run in your browser and repeat every minute while this page is open. They show what this device can reach right now, so another device or network may see something different.</p>
+    <p class="muted-small status-note">Live checks repeat every minute while this page is visible. Another device or network may see different results.</p>
   </section>
 
   <section class="card about-card" id="services" aria-labelledby="statusServices">
@@ -147,7 +146,7 @@
 
   <section class="card about-card" id="notices" aria-labelledby="statusNotices">
     <h2 id="statusNotices">Notices</h2>
-    <p>No known problems or planned downtime right now.</p>
+    <p>No service notices have been posted.</p>
     <!--
       To post a notice, replace the paragraph above with a list like this (newest first), then remove the list when the notice is over:
       <ul class="status-notices">
@@ -195,7 +194,7 @@
     </details>
     <details>
       <summary>What do Reachable, Slow and Can’t reach mean?</summary>
-      <p>Reachable means the address answered in under 3 seconds. The checks do not sign you in or save a record. Slow means it answered, but took 3 seconds or longer. Can’t reach means the request failed, timed out after 10 seconds, or the website returned an error. Slow or unreachable usually means pages will load or save slowly, or not at all, on this device.</p>
+      <p>Reachable means the address answered in under 3 seconds. The checks do not sign you in or save a record. Slow means it answered, but took 3 seconds or longer. Can’t reach means the request failed, timed out after 10 seconds, or a website or supporting file returned an error or an unexpected file type.</p>
     </details>
     <details>
       <summary>Why is only one service marked Can’t reach?</summary>
@@ -203,7 +202,7 @@
     </details>
     <details>
       <summary>Does this page save anything about me?</summary>
-      <p>No. The checks don’t include your account, your class or anything you’ve entered, and nothing from them is saved. The small bars only cover this visit and clear when you leave the page.</p>
+      <p>29 World™ does not store these check results. The requests omit your account, your class and anything you’ve entered. The small bars show the recent checks from this tab.</p>
     </details>
     <details>
       <summary>Does this page show past outages?</summary>

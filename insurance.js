@@ -1,27 +1,31 @@
 let CURRENT, IS_TEACHER, EDITING_PLAN_ID = null;
+let EDITING_PLAN_REVISION = null, SAVING_PLAN = false, CHANGING_COVER = false;
+let RENDER_SEQUENCE = 0;
 // While a big event is waiting, signing up and cancelling are held (see bigEventLockUi in events-ui.js).
 let BE_LOCK = null;
 
 const DAY_INDEX = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
 
 function nextPaymentInfo(dayAbbr) {
-  const targetIdx = DAY_INDEX[dayAbbr];
-  if (targetIdx === undefined) return null;
+  const targetIdx = Object.hasOwn(DAY_INDEX, dayAbbr) ? DAY_INDEX[dayAbbr] : DAY_INDEX.Fri;
   // Payments run on the NZ calendar, so work out "today" in NZ time (using
   // the server-corrected clock), not the visiting device's own timezone.
-  const todayIdx = DAY_INDEX[nzDayName()];
+  const now = trustedNow();
+  const todayIdx = DAY_INDEX[nzDayName(now)];
   const daysUntil = (targetIdx - todayIdx + 7) % 7;
-  const next = new Date(trustedNow().getTime() + daysUntil * 86400000);
+  const next = new Date(`${dateKeyPlusDays(nzDateKey(now), daysUntil)}T12:00:00Z`);
   return {
     daysUntil,
-    dateStr: next.toLocaleDateString(undefined, { weekday: "long", month: "short", day: "numeric", timeZone: "Pacific/Auckland" }),
+    dateStr: next.toLocaleDateString("en-NZ", { weekday: "long", month: "short", day: "numeric", timeZone: "UTC" }),
     isToday: daysUntil === 0
   };
 }
 
+function insuranceStarCount(n) { return Math.max(0, Math.min(5, Math.trunc(Number(n) || 0))); }
+
 function stars(n) {
-  n = Number(n) || 0;
-  return '★'.repeat(n) + '☆'.repeat(5 - n);
+  n = insuranceStarCount(n);
+  return n ? '★'.repeat(n) + '☆'.repeat(5 - n) : "";
 }
 
 const COVERAGE_LABEL = { jobs: "Jobs / Income", general: "General (bad random events)", property: "Property", transport: "Transport" };
@@ -29,7 +33,8 @@ const COVERAGE_LABEL = { jobs: "Jobs / Income", general: "General (bad random ev
 // Property and transport plans are grouped into insurance companies (see
 // insuranceCompaniesOf in data-life.js). These are filled on every render.
 let COMPANIES = [];
-let PLANS_BY_ID = {};
+let PLANS_BY_ID = new Map();
+const heldInsurance = user => Array.isArray(user.insurance) ? user.insurance : [];
 // Company cards the viewer has opened — kept across re-renders (e.g. after
 // signing up) so the card they were looking at doesn't snap shut.
 const OPEN_COMPANIES = new Set();
@@ -65,7 +70,7 @@ function updatePlanFormForCoverage(companyId, insType) {
   const keep = companyId !== undefined ? companyId : sel.value;
   const companies = COMPANIES.filter(c => c.coverage === coverage);
   sel.innerHTML = `<option value="" disabled>Choose a company…</option>`
-    + companies.map(c => `<option value="${c.id}">${escapeHtml(c.name)}</option>`).join("")
+    + companies.map(c => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.name)}</option>`).join("")
     + `<option value="new">+ New company…</option>`;
   sel.value = (keep === "new" || companies.some(c => c.id === keep)) ? keep : (companies.length ? "" : "new");
   updateCompanyNameField();
@@ -85,28 +90,30 @@ function coverageText(p) {
 }
 
 // Sign up / cancel for students, edit / remove for the teacher.
-function planButtonsHtml(p, me, owned) {
+function planButtonsHtml(p, owned) {
+  const id = escapeHtml(p.id), arg = escapeHtml(JSON.stringify(p.id));
   if (IS_TEACHER) {
-    return `<button class="btn small secondary" onclick="startEditPlan('${p.id}')">Edit</button>
-      <button class="btn small coral" onclick="deletePlan('${p.id}')">Remove</button>`;
+    return `<button class="btn small secondary" onclick="startEditPlan(${arg})">Edit</button>
+      <button class="btn small coral" onclick="deletePlan(${arg})">Remove</button>`;
   }
   const held = BE_LOCK && BE_LOCK.locked ? BE_LOCK.attr : "";
   return owned
-    ? `<button class="btn small secondary" id="cancelBtn-${p.id}" onclick="cancelPlan('${p.id}')"${held}>Cancel cover</button>`
-    : `<button class="btn small gold" id="buyBtn-${p.id}" onclick="buyPlan('${p.id}', ${Number(p.signupFee) || 0})"${held}>Sign up</button>`;
+    ? `<button class="btn small secondary" id="cancelBtn-${id}" onclick="cancelPlan(${arg})"${held}>Cancel cover</button>`
+    : `<button class="btn small gold" id="buyBtn-${id}" onclick="buyPlan(${arg})"${held}>Sign up</button>`;
 }
 
 function planPriceHtml(p, me) {
   const fee = Number(p.signupFee) || 0;
+  const rating = stars(p.stars);
   return `<strong>${fmtMoney(p.price)}</strong>/week &middot; ${fmtMoney(p.excess)} excess`
     + (fee ? ` &middot; ${priceWithLifeDiscount(me, "insurance", fee)} sign-up fee` : "")
-    + (p.stars ? ` &middot; <span class="ticker-up">${stars(p.stars)}</span>` : "");
+    + (rating ? ` &middot; <span class="ticker-up" role="img" aria-label="${rating.lastIndexOf('★') + 1} out of 5 lifestyle stars">${rating}</span>` : "");
 }
 
 // A Jobs / General plan (or an older property/transport plan that isn't in
 // a company yet) — shown on its own card, same as always.
 function singlePlanCardHtml(p, me) {
-  const owned = (me.insurance || []).includes(p.id);
+  const owned = heldInsurance(me).includes(p.id);
   const needsCompany = IS_TEACHER && INSURANCE_TYPES[p.coverage];
   return `
     <div class="card company-card">
@@ -118,9 +125,9 @@ function singlePlanCardHtml(p, me) {
             ${needsCompany ? `<span class="badge coral">Not in a company yet. Click Edit to choose one</span>` : ""}</p>
           <p>${planPriceHtml(p, me)}</p>
         </div>
-        <div>${planButtonsHtml(p, me, owned)}</div>
+        <div>${planButtonsHtml(p, owned)}</div>
       </div>
-      <div id="msg-${p.id}"></div>
+      <div id="msg-${escapeHtml(p.id)}" role="status"></div>
     </div>`;
 }
 
@@ -139,23 +146,23 @@ function companyPlanRowHtml(p, me, owned) {
         ${insuranceTypeCoversText(p.coverage, p.insType) ? `<div class="ins-plan-covers">${escapeHtml(insuranceTypeCoversText(p.coverage, p.insType))}</div>` : ""}
         <div class="ins-plan-price">${planPriceHtml(p, me)}</div>
       </div>
-      <div class="ins-plan-actions">${planButtonsHtml(p, me, owned)}</div>
-      <div class="ins-plan-msg" id="msg-${p.id}"></div>
+      <div class="ins-plan-actions">${planButtonsHtml(p, owned)}</div>
+      <div class="ins-plan-msg" id="msg-${escapeHtml(p.id)}" role="status"></div>
     </div>`;
 }
 
 // A company card: closed it shows the name, how many plans and the
 // cheapest price; tapping it opens the list of plans to pick from.
 function companyCardHtml(co, me) {
-  const mine = new Set(me.insurance || []);
+  const mine = new Set(heldInsurance(me));
   const plans = co.plans.slice().sort((a, b) => (Number(a.price) || 0) - (Number(b.price) || 0));
   const ownedCount = plans.filter(p => mine.has(p.id)).length;
   const open = OPEN_COMPANIES.has(co.id);
   const cheapest = plans.length ? Math.min(...plans.map(p => Number(p.price) || 0)) : 0;
-  const kind = KIND_INFO[co.coverage];
+  const id = escapeHtml(co.id), arg = escapeHtml(JSON.stringify(co.id));
   return `
-    <div class="card ins-co${open ? " open" : ""}" id="co-${co.id}">
-      <button type="button" class="ins-co-head" aria-expanded="${open}" aria-controls="coBody-${co.id}" onclick="toggleCompany('${co.id}')">
+    <div class="card ins-co${open ? " open" : ""}" id="co-${id}">
+      <button type="button" class="ins-co-head" aria-expanded="${open}" aria-controls="coBody-${id}" onclick="toggleCompany(${arg})">
         <span class="ins-co-main">
           <span class="ins-co-name">${escapeHtml(co.name)}
             ${ownedCount ? `<span class="badge mint">You have ${ownedCount === 1 ? "1 plan" : ownedCount + " plans"}</span>` : ""}</span>
@@ -163,16 +170,16 @@ function companyCardHtml(co, me) {
         </span>
         <span class="ins-co-caret" aria-hidden="true">&#9656;</span>
       </button>
-      <div class="ins-co-body" id="coBody-${co.id}" ${open ? "" : "hidden"}>
+      <div class="ins-co-body" id="coBody-${id}" ${open ? "" : "hidden"}>
         <p class="muted-small">${IS_TEACHER
           ? "Students open this company to see these plans and pick the one they want."
           : "Pick the plan you want. You can have more than one plan, but each event can only be claimed once, on one plan."}</p>
         ${plans.map(p => companyPlanRowHtml(p, me, mine.has(p.id))).join("")}
         ${IS_TEACHER ? `
         <div class="ins-co-actions">
-          <button class="btn small gold" onclick="startAddToCompany('${co.id}')">Add a plan</button>
-          <button class="btn small secondary" onclick="renameCompany('${co.id}')">Rename company</button>
-          <button class="btn small coral" onclick="deleteCompany('${co.id}')">Remove company</button>
+          <button class="btn small gold" onclick="startAddToCompany(${arg})">Add a plan</button>
+          <button class="btn small secondary" onclick="renameCompany(${arg})">Rename company</button>
+          <button class="btn small coral" onclick="deleteCompany(${arg})">Remove company</button>
         </div>` : ""}
       </div>
     </div>`;
@@ -253,12 +260,15 @@ async function render() {
   // getUser and getClass are independent reads — CURRENT.classCode is
   // already known without needing `me` first, so fetch both at once
   // instead of waiting on one before starting the other.
+  const seq = ++RENDER_SEQUENCE;
   const [me, cls] = await Promise.all([getUserCached(CURRENT.username), getClassCached(CURRENT.classCode)]);
-  const plans = cls.insurancePlans || [];
+  if (seq !== RENDER_SEQUENCE) return;
+  if (!me || !cls) throw new Error("INSURANCE_CLASS");
+  const held = new Set(heldInsurance(me));
+  const plans = (cls.insurancePlans || []).filter(p => p?.id && (IS_TEACHER || p.active !== false || held.has(p.id)));
   BE_LOCK = IS_TEACHER ? null : bigEventLockUi(cls, CURRENT.username, "insurance");
-  COMPANIES = insuranceCompaniesOf(cls);
-  PLANS_BY_ID = {};
-  plans.forEach(p => { PLANS_BY_ID[p.id] = p; });
+  COMPANIES = insuranceCompaniesOf({ insurancePlans: plans });
+  PLANS_BY_ID = new Map(plans.map(p => [p.id, p]));
 
   if (IS_TEACHER) {
     t29FillSetting("insuranceDay", cls.insuranceDay || "Fri");
@@ -277,7 +287,8 @@ async function render() {
     html += `<h2 class="ins-section-title">${icon(KIND_INFO[coverage].icon, 22)} ${KIND_INFO[coverage].title}</h2>`;
     html += cos.map(co => companyCardHtml(co, me)).join("");
   });
-  const singles = plans.filter(p => !(p.companyId && INSURANCE_TYPES[p.coverage]));
+  const grouped = new Set(COMPANIES.flatMap(c => c.plans.map(p => p.id)));
+  const singles = plans.filter(p => !grouped.has(p.id));
   if (singles.length) {
     if (COMPANIES.length) html += `<h2 class="ins-section-title">${icon("shield", 22)} Other insurance</h2>`;
     html += singles.map(p => singlePlanCardHtml(p, me)).join("");
@@ -288,7 +299,7 @@ async function render() {
   list.innerHTML = html;
 
   if (!IS_TEACHER) {
-    const mine = plans.filter(p => (me.insurance || []).includes(p.id));
+    const mine = plans.filter(p => held.has(p.id));
     document.getElementById("noMine").classList.toggle("hidden", mine.length > 0);
     const box = document.getElementById("myPlans");
     box.innerHTML = "";
@@ -296,18 +307,35 @@ async function render() {
     mine.forEach(p => {
       const row = document.createElement("div");
       row.className = "auto-row";
-      let payText = `premiums due on ${cls.insuranceDay}s`;
-      if (payInfo) {
-        payText = payInfo.isToday
-          ? `<span class="badge gold">Payment due today</span>`
-          : `Next payment: ${payInfo.dateStr} (in ${payInfo.daysUntil} day${payInfo.daysUntil === 1 ? "" : "s"})`;
-      }
+      const payText = payInfo.isToday
+        ? `<span class="badge gold">Premium day is today</span>`
+        : `Next premium day: ${payInfo.dateStr} (in ${payInfo.daysUntil} day${payInfo.daysUntil === 1 ? "" : "s"})`;
       const typeLabel = insuranceTypeLabel(p.coverage, p.insType);
       const showType = typeLabel && typeLabel !== p.name;
       row.innerHTML = `<div class="auto-details"><strong>${escapeHtml(insurancePlanName(p))}</strong>${showType ? ` (${escapeHtml(typeLabel)})` : ""} &middot; ${fmtMoney(p.price)}/week &middot; ${fmtMoney(p.excess)} excess &middot; ${payText}</div>`;
       box.appendChild(row);
     });
   }
+}
+
+function insuranceMessage(target, message, success = false) {
+  const box = document.getElementById(target) || document.getElementById("insuranceStatus");
+  if (!box) return;
+  box.innerHTML = `<div class="${success ? "success-msg" : "error-msg"}">${escapeHtml(message)}</div>`;
+}
+
+function insuranceError(error) {
+  return ({
+    INSURANCE_CLASS: "This class is no longer available for this change. Reload to check your class.",
+    INSURANCE_PLAN: "This plan has already been removed. Refresh the list before trying again.",
+    INSURANCE_COMPANY: "This company is no longer available. Choose another company or make a new one.",
+    INSURANCE_COMPANY_EXISTS: "Another company of this type already has that name.",
+    INSURANCE_COMPANY_NAME: "Enter a company name.",
+    INSURANCE_CHANGED: "The insurance details have changed. Review them again before saving.",
+    INSURANCE_TYPE: "Choose a valid type of cover.",
+    INSURANCE_PRICE: "Enter a valid weekly price, excess and sign-up fee.",
+    INSURANCE_STARS: "Use a whole number from zero to five for lifestyle stars."
+  })[error?.message] || "The change could not be confirmed. Check your connection and reload the list before trying again.";
 }
 
 // Clears the plan details, leaving "What's covered" and the company as
@@ -321,9 +349,9 @@ function clearPlanDetails() {
 
 async function addPlan(e) {
   e.preventDefault();
-  const msg = document.getElementById("addMsg");
+  if (SAVING_PLAN) return false;
   const fail = (text, focusId) => {
-    msg.innerHTML = `<div class="error-msg">${text}</div>`;
+    insuranceMessage("addMsg", text);
     if (focusId) document.getElementById(focusId).focus();
     return false;
   };
@@ -345,43 +373,48 @@ async function addPlan(e) {
     if (!plan.companyId) return fail(`Choose which company sells this plan, or make a new one.`, "pCompany");
     if (plan.companyId === "new") {
       if (!plan.companyName) return fail(`Type the new company's name.`, "pCompanyName");
-      // Same name as a company that already exists? Add to that one rather
-      // than making a second company with the same name.
-      const same = COMPANIES.find(c => c.coverage === coverage && c.name.trim().toLowerCase() === plan.companyName.toLowerCase());
-      if (same) plan.companyId = same.id;
     }
     if (!insuranceTypeLabel(coverage, plan.insType)) return fail(`Choose which type of ${coverage} insurance this is.`, "pInsType");
   } else if (!plan.name) {
     return fail("Give this plan a name.", "pName");
   }
-  const companyName = plan.companyId === "new" ? plan.companyName : (COMPANIES.find(c => c.id === plan.companyId) || {}).name;
-  const wasEditing = !!EDITING_PLAN_ID;
-  if (wasEditing) {
-    await editInsurancePlan(CURRENT.classCode, EDITING_PLAN_ID, plan);
-    cancelEditPlan();
-    msg.innerHTML = `<div class="success-msg">Plan updated!</div>`;
-  } else {
-    await addInsurancePlan(CURRENT.classCode, plan);
-    clearPlanDetails();
-    msg.innerHTML = `<div class="success-msg">Plan added${hasCompanies && companyName ? ` to ${escapeHtml(companyName)}` : ""}!</div>`;
-  }
-  await render();
-  // Open the company the plan went into, and keep it picked in the form
-  // so another plan can be added to it straight away.
-  if (hasCompanies && companyName) {
-    const co = COMPANIES.filter(c => c.coverage === coverage && c.name === companyName.slice(0, 60)).pop();
-    if (co) {
-      if (!OPEN_COMPANIES.has(co.id)) toggleCompany(co.id);
-      if (!wasEditing) updatePlanFormForCoverage(co.id);
+  const editing = EDITING_PLAN_ID;
+  const submit = document.getElementById("addBtn"), cancel = document.getElementById("cancelEditBtn");
+  SAVING_PLAN = true;
+  submit.disabled = cancel.disabled = true;
+  try {
+    const saved = editing
+      ? await editInsurancePlan(CURRENT.classCode, editing, plan, EDITING_PLAN_REVISION)
+      : await addInsurancePlan(CURRENT.classCode, plan);
+    if (editing) cancelEditPlan();
+    else clearPlanDetails();
+    const message = editing ? "Plan updated." : `Plan added${saved.company ? ` to ${saved.company}` : ""}.`;
+    if (saved.companyId) OPEN_COMPANIES.add(saved.companyId);
+    try {
+      await render();
+      if (!editing && saved.companyId) updatePlanFormForCoverage(saved.companyId);
+      insuranceMessage("addMsg", message, true);
+    } catch {
+      insuranceMessage("addMsg", `${message} Reload to refresh the list.`, true);
     }
+  } catch (error) {
+    if (["INSURANCE_CHANGED", "INSURANCE_PLAN", "INSURANCE_COMPANY"].includes(error?.message)) {
+      window._rcDel?.("classes", CURRENT.classCode);
+      await render().catch(() => {});
+    }
+    insuranceMessage("addMsg", insuranceError(error));
+  } finally {
+    SAVING_PLAN = false;
+    submit.disabled = cancel.disabled = false;
   }
   return false;
 }
 
 function startEditPlan(id) {
-  const p = PLANS_BY_ID[id];
-  if (!p) return;
+  const p = PLANS_BY_ID.get(id);
+  if (!p || SAVING_PLAN) return;
   EDITING_PLAN_ID = p.id;
+  EDITING_PLAN_REVISION = insurancePlanRevision(p);
   document.getElementById("pCoverage").value = p.coverage || "general";
   updatePlanFormForCoverage(p.companyId || "", p.insType || "");
   // A plan named after its own type shows blank here, so changing the type
@@ -391,7 +424,7 @@ function startEditPlan(id) {
   document.getElementById("pPrice").value = p.price || 0;
   document.getElementById("pExcess").value = p.excess || 0;
   document.getElementById("pDesc").value = p.description || "";
-  document.getElementById("pStars").value = p.stars || 0;
+  document.getElementById("pStars").value = insuranceStarCount(p.stars);
   document.getElementById("pSignupFee").value = p.signupFee || 0;
   document.getElementById("hAdd").innerHTML = icon("edit", 18) + " Edit insurance plan";
   document.getElementById("addBtn").innerHTML = "Save changes";
@@ -402,6 +435,7 @@ function startEditPlan(id) {
 
 function cancelEditPlan() {
   EDITING_PLAN_ID = null;
+  EDITING_PLAN_REVISION = null;
   clearPlanDetails();
   document.getElementById("pCoverage").value = "general";
   updatePlanFormForCoverage("", "");
@@ -413,7 +447,7 @@ function cancelEditPlan() {
 // "Add a plan" on a company card: sets the form up for that company.
 function startAddToCompany(id) {
   const co = COMPANIES.find(c => c.id === id);
-  if (!co) return;
+  if (!co || SAVING_PLAN) return;
   cancelEditPlan();
   document.getElementById("pCoverage").value = co.coverage;
   updatePlanFormForCoverage(co.id, "");
@@ -426,8 +460,7 @@ async function renameCompany(id) {
   if (!co) return;
   const name = await t29Prompt("New name for this company:", co.name, { confirmText: "Rename", placeholder: "Company name" });
   if (name === null || !name.trim() || name.trim() === co.name) return;
-  await renameInsuranceCompany(CURRENT.classCode, id, name);
-  await render();
+  await insuranceCatalogueAction(() => renameInsuranceCompany(CURRENT.classCode, id, name, co.name), "Company renamed.");
 }
 
 async function deleteCompany(id) {
@@ -435,73 +468,117 @@ async function deleteCompany(id) {
   if (!co) return;
   const n = co.plans.length;
   if (!await t29Confirm(`Remove ${co.name} and its ${n === 1 ? "plan" : n + " plans"}? Students who have one of these plans will lose that cover.`)) return;
-  if (EDITING_PLAN_ID && co.plans.some(p => p.id === EDITING_PLAN_ID)) cancelEditPlan();
-  await removeInsuranceCompany(CURRENT.classCode, id);
-  OPEN_COMPANIES.delete(id);
-  await render();
+  await insuranceCatalogueAction(async () => {
+    await removeInsuranceCompany(CURRENT.classCode, id, co.plans.map(p => p.id));
+    if (EDITING_PLAN_ID && co.plans.some(p => p.id === EDITING_PLAN_ID)) cancelEditPlan();
+    OPEN_COMPANIES.delete(id);
+  }, "Company removed.");
 }
 
 async function deletePlan(id) {
-  if (await t29Confirm("Remove this insurance plan?")) {
+  const plan = PLANS_BY_ID.get(id);
+  if (!plan || !await t29Confirm(`Remove ${insurancePlanName(plan)}? Students who have this plan will lose that cover.`)) return;
+  await insuranceCatalogueAction(async () => {
+    await removeInsurancePlan(CURRENT.classCode, id, insurancePlanRevision(plan));
     if (id === EDITING_PLAN_ID) cancelEditPlan();
-    await removeInsurancePlan(CURRENT.classCode, id);
+  }, "Plan removed.");
+}
+
+async function insuranceCatalogueAction(change, success) {
+  try {
+    await change();
+  } catch (error) {
+    if (["INSURANCE_CHANGED", "INSURANCE_PLAN", "INSURANCE_COMPANY"].includes(error?.message)) {
+      window._rcDel?.("classes", CURRENT.classCode);
+      await render().catch(() => {});
+    }
+    insuranceMessage("insuranceStatus", insuranceError(error));
+    return;
+  }
+  try {
     await render();
+    insuranceMessage("insuranceStatus", success, true);
+  } catch {
+    insuranceMessage("insuranceStatus", `${success} Reload to refresh the list.`, true);
   }
 }
 
-async function buyPlan(id, fee) {
-  let lifeVid = "";
-  if (fee > 0) {
-    const lMe = await getUserCached(CURRENT.username);
-    const lv = await lifeAskVoucher(lMe, "insurance", fee, "Insurance sign-up fee");
-    if (lv === null) return;
-    lifeVid = lv;
-    fee = applyLifeDiscount(lMe, "insurance", fee, lifeVid);
-  }
-  if (fee > 0 && !await t29Confirm(`This plan has a one-off sign-up fee of ${fmtMoney(fee)}, charged immediately. Continue?`)) return;
-  // A free plan (fee === 0) skips the confirm() above, so — same as
-  // buy() in market.js — nothing else blocks a fast double-tap here.
+async function buyPlan(id) {
+  const plan = PLANS_BY_ID.get(id);
   const btn = document.getElementById("buyBtn-" + id);
-  if (btn && btn.disabled) return;
-  if (btn) btn.disabled = true;
+  if (!plan || !btn || btn.disabled || CHANGING_COVER) return;
+  CHANGING_COVER = true;
+  btn.disabled = true;
   try {
+    const cents = Math.round(Number(plan.signupFee ?? 0) * 100);
+    if (!Number.isSafeInteger(cents) || cents < 0) {
+      insuranceMessage("msg-" + id, "Ask your teacher to check the sign-up fee for this plan.");
+      return;
+    }
+    let fee = cents / 100, lifeVid = "";
+    if (fee > 0) {
+      const me = await getUserCached(CURRENT.username);
+      const chosen = await lifeAskVoucher(me, "insurance", fee, "Insurance sign-up fee");
+      if (chosen === null) return;
+      lifeVid = chosen;
+      fee = applyLifeDiscount(me, "insurance", fee, lifeVid);
+    }
+    if (fee > 0 && !await t29Confirm(`This plan has a one-off sign-up fee of ${fmtMoney(fee)}, charged immediately. Continue?`)) return;
     const pay = fee > 0 ? await cardAskPay(fee, "Insurance sign-up fee") : {};
     if (!pay) return; // backed out
-    const res = await buyInsurance(CURRENT.username, CURRENT.classCode, id, Object.assign({}, pay, { lifeVoucherId: lifeVid }));
-    // render() rebuilds the whole list, so the message goes in afterwards —
-    // written before it, it was wiped straight away and never seen.
-    await render();
-    const box = document.getElementById("msg-" + id);
-    if (box) box.innerHTML = res.ok
-      ? `<div class="success-msg">You're covered! Premiums are due weekly. Remember to set up an automatic payment to your teacher on the Bank page so your cover doesn't lapse.</div>`
-      : `<div class="error-msg">${res.error}</div>`;
+    const res = await buyInsurance(CURRENT.username, CURRENT.classCode, id,
+      { ...pay, lifeVoucherId: lifeVid, expectedFee: fee, expectedPlan: insurancePlanRevision(plan) });
+    await showInsuranceResult(id, res, res.ok ? "cancelBtn-" : "buyBtn-", "You're covered. Set up your weekly premium payments to your teacher in Bank.");
+  } catch (error) {
+    insuranceMessage("msg-" + id, insuranceError(error));
   } finally {
-    if (btn) btn.disabled = false;
+    CHANGING_COVER = false;
+    btn.disabled = false;
+    if (btn.isConnected && document.activeElement === document.body) btn.focus({ preventScroll: true });
   }
 }
 
 async function cancelPlan(id) {
-  // Same double-tap guard as buyPlan above.
   const btn = document.getElementById("cancelBtn-" + id);
-  if (btn && btn.disabled) return;
-  const plan = PLANS_BY_ID[id];
+  if (!btn || btn.disabled || CHANGING_COVER) return;
+  CHANGING_COVER = true;
+  btn.disabled = true;
+  const plan = PLANS_BY_ID.get(id);
   const name = plan ? insurancePlanName(plan) : "this insurance";
-  if (!await t29Confirm(`Cancel ${name}?\n\nYou lose this cover straight away. To get it back you'd have to sign up again, and pay any sign-up fee again.`, { confirmText: "Cancel cover", cancelText: "Keep my cover", danger: true })) return;
-  if (btn) btn.disabled = true;
   try {
-    const res = await cancelInsurance(CURRENT.username, id);
-    // render() rebuilds the list, so a refusal (a big event is waiting) is put in afterwards, same as buyPlan.
-    await render();
-    const box = document.getElementById("msg-" + id);
-    if (box && res && !res.ok) box.innerHTML = `<div class="error-msg">${escapeHtml(res.error || "You can't cancel this right now.")}</div>`;
+    if (!await t29Confirm(`Cancel ${name}?\n\nYou lose this cover straight away. Signing up again can cost another fee. Review any recurring payment you set up in Bank.`, { confirmText: "Cancel cover", cancelText: "Keep my cover", danger: true })) return;
+    const res = await cancelInsurance(CURRENT.username, id, CURRENT.classCode);
+    await showInsuranceResult(id, res, res.ok ? "buyBtn-" : "cancelBtn-", "Cover cancelled. Review any recurring payment you set up in Bank.");
+  } catch (error) {
+    insuranceMessage("msg-" + id, insuranceError(error));
   } finally {
-    if (btn) btn.disabled = false;
+    CHANGING_COVER = false;
+    btn.disabled = false;
+    if (btn.isConnected && document.activeElement === document.body) btn.focus({ preventScroll: true });
   }
 }
 
-async function saveInsuranceDay() {
-  await classesColUpdateInsuranceDay(CURRENT.classCode, document.getElementById("insuranceDay").value);
-  await render();
+async function showInsuranceResult(id, result, nextAction, success) {
+  let message = result.ok ? success : result.error;
+  try {
+    if (result.refresh) window._rcDel?.("classes", CURRENT.classCode);
+    await render();
+    const button = document.getElementById(nextAction + id);
+    button?.focus({ preventScroll: true });
+  } catch {
+    if (result.ok) message += " Reload to refresh the list.";
+  }
+  insuranceMessage("msg-" + id, message, result.ok);
 }
 
-document.addEventListener("DOMContentLoaded", init);
+async function saveInsuranceDay() {
+  const day = document.getElementById("insuranceDay").value;
+  const button = document.getElementById("saveDayBtn");
+  if (!Object.hasOwn(DAY_INDEX, day) || button.disabled) return;
+  button.disabled = true;
+  try {
+    await insuranceCatalogueAction(() => classesColUpdateInsuranceDay(CURRENT.classCode, day), "Premium day saved.");
+  } finally { button.disabled = false; }
+}
+
+document.addEventListener("DOMContentLoaded", () => init().catch(error => insuranceMessage("insuranceStatus", insuranceError(error))));

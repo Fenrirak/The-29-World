@@ -1,5 +1,6 @@
 let CURRENT, IS_TEACHER, PLANS = [], planSignature;
 const pendingDeposits = new Set();
+const pendingWithdrawals = new Set();
 
 function paintChrome() {
   paintIconSlots();
@@ -66,6 +67,7 @@ async function render() {
   // already known without needing `me` first, so fetch both at once
   // instead of waiting on one before starting the other.
   const [me, cls] = await Promise.all([getUserCached(CURRENT.username), getClassCached(CURRENT.classCode)]);
+  if (!me || !cls) return;
   const plans = (cls.termDepositPlans || []).filter(p => p.active);
   // Background reconciliation can finish while the student is entering an amount.
   const signature = JSON.stringify(plans);
@@ -79,16 +81,22 @@ async function render() {
     document.getElementById("noMine").classList.toggle("hidden", deposits.length > 0);
     const box = document.getElementById("myDeposits");
     box.innerHTML = "";
+    const today = nzDateKey();
     deposits.forEach(d => {
+      const terms = termDepositPlanFor(d, cls);
+      const mature = d.matureDate && d.matureDate <= today;
+      const feePct = Math.min(100, Math.max(0, Number(terms?.earlyFeePct) || 0));
+      const state = !terms ? "Terms unavailable. Ask your teacher to check this deposit."
+        : mature ? "Ready for maturity payout" : `${feePct}% fee if withdrawn early`;
       const row = document.createElement("div");
       row.className = "auto-row";
       row.innerHTML = `
-        <div class="auto-details"><strong>${fmtMoney(d.amount)}</strong> in ${escapeHtml(d.plan.name)}
-          <div class="muted-small">Matures ${escapeHtml(d.matureDate || "date unavailable")} &middot; ${Math.min(100, Math.max(0, Number(d.plan.earlyFeePct) || 0))}% fee if withdrawn early</div>
+        <div class="auto-details"><strong>${fmtMoney(d.amount)}</strong> in ${escapeHtml(terms?.name || "Term deposit")}
+          <div class="muted-small">Matures ${escapeHtml(d.matureDate || "date unavailable")} &middot; ${state}</div>
         </div>
-        <button class="btn small coral" type="button">Withdraw early</button>
+        ${terms && !mature ? '<button class="btn small coral" type="button">Withdraw early</button>' : ""}
       `;
-      row.querySelector("button").addEventListener("click", () => withdrawEarly(d.id));
+      row.querySelector("button")?.addEventListener("click", () => withdrawEarly(d.id, feePct));
       box.appendChild(row);
     });
   }
@@ -180,10 +188,18 @@ async function saveEditPlan(e) {
     rate: document.getElementById("eRate").value,
     earlyFeePct: document.getElementById("eFee").value
   };
-  await editTermDepositPlan(CURRENT.classCode, id, plan);
-  document.getElementById("editMsg").innerHTML = `<div class="success-msg">Plan updated!</div>`;
-  document.getElementById("editPlanCard").classList.add("hidden");
-  await render();
+  const button = e.submitter || e.target.querySelector('[type="submit"]');
+  if (button?.disabled) return false;
+  if (button) button.disabled = true;
+  try {
+    await editTermDepositPlan(CURRENT.classCode, id, plan);
+    document.getElementById("editPlanCard").classList.add("hidden");
+    await render();
+  } catch {
+    document.getElementById("editMsg").textContent = "Couldn't save this plan. Refresh the page and try again.";
+  } finally {
+    if (button) button.disabled = false;
+  }
   return false;
 }
 
@@ -222,14 +238,24 @@ async function openDeposit(id) {
   }
 }
 
-async function withdrawEarly(depositId) {
-  if (await t29Confirm("Withdraw early? You'll pay the early withdrawal fee and forfeit interest.")) {
-    const result = await withdrawTermDepositEarly(CURRENT.username, depositId);
+async function withdrawEarly(depositId, feePct) {
+  if (pendingWithdrawals.has(depositId)) return;
+  pendingWithdrawals.add(depositId);
+  try {
+    const fee = feePct ? `You'll pay a ${feePct}% withdrawal fee and forfeit interest.` : "You'll forfeit interest.";
+    if (!await t29Confirm(`Withdraw early? ${fee}`)) return;
+    const result = await withdrawTermDepositEarly(CURRENT.username, depositId, feePct);
     if (!result.ok) {
+      if (result.feeChanged) {
+        window._rcDel?.("classes", CURRENT.classCode);
+        await render();
+      }
       await t29Alert(result.error || "Couldn't withdraw this deposit. Please try again.");
       return;
     }
     await render();
+  } finally {
+    pendingWithdrawals.delete(depositId);
   }
 }
 

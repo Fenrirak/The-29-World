@@ -16,7 +16,13 @@ let MANUAL_ITEMS = [];          // live items in the teacher's saved (custom) or
 let SORT_MODE = "manual";
 let DRAGGING = false;
 let SAVE_CHAIN = Promise.resolve(); // serialises saves so quick taps can't race
+let ORDER_SAVE_SEQUENCE = 0;
 let SORT_STATUS = "";
+let STORE_RENDER = 0;
+let ADDING_ITEM = false;
+const STORE_EDITS = new Map();
+const STORE_ITEM_PENDING = new Set();
+const STORE_SELLING = new Set();
 
 const SORT_MODES = [
   { id: "manual", label: "Custom order" },
@@ -56,9 +62,10 @@ function sortStoreItems(items, mode) {
 }
 let ME_CACHE = null;
 
+function storeStars(n) { return Math.max(0, Math.min(5, Math.floor(Number(n)) || 0)); }
 function starsHtml(n) {
-  n = Number(n) || 0;
-  return n > 0 ? `<span class="ticker-up">${'★'.repeat(n)}${'☆'.repeat(5 - n)}</span>` : "";
+  n = storeStars(n);
+  return n > 0 ? `<span class="ticker-up" aria-label="${n} of 5 lifestyle stars">${'★'.repeat(n)}${'☆'.repeat(5 - n)}</span>` : "";
 }
 
 function paintChrome() {
@@ -116,10 +123,13 @@ async function init() {
 
 async function render() {
   if (DRAGGING) return; // don't rebuild the list under a card being dragged
+  const request = ++STORE_RENDER;
   // getUser and getClass are independent reads — CURRENT.classCode is
   // already known without needing `me` first, so fetch both at once
   // instead of waiting on one before starting the other.
   const [me, cls] = await Promise.all([getUserCached(CURRENT.username), getClassCached(CURRENT.classCode)]);
+  if (request !== STORE_RENDER || DRAGGING) return;
+  if (!me || !cls) throw new Error("The store could not be refreshed.");
   ME_CACHE = me;
   CLS_CACHE = cls;
   ccStoreBarRender(me, cls); // "Pay with: Cash / Credit card" bar (creditcard.js)
@@ -130,6 +140,8 @@ async function render() {
   const items = sortStoreItems(MANUAL_ITEMS, SORT_MODE);
 
   const list = document.getElementById("itemList");
+  const active = document.activeElement;
+  const edits = new Map(MANUAL_ITEMS.filter(it => STORE_EDITS.has(it.id)).map(it => [it.id, $id("edit-" + it.id)]));
   list.innerHTML = "";
   document.getElementById("noItems").classList.toggle("hidden", items.length > 0);
 
@@ -137,12 +149,11 @@ async function render() {
   (me.storeItems || []).forEach(id => { ownedCounts[id] = (ownedCounts[id] || 0) + 1; });
 
   items.forEach(it => {
-    const outOfStock = it.stock !== null && it.stock <= 0;
+    const outOfStock = cartStockLeft(it) <= 0;
     // Teacher's per-student buying limit: how many more THIS student may buy (stock still caps it too).
     const lim = storeBuyLimit(it), room = IS_TEACHER ? Infinity : storeBuyRoom(me, it);
     const limitHit = !IS_TEACHER && !outOfStock && room <= 0;
-    const cap = Math.min(it.stock !== null ? it.stock : Infinity, room);
-    const maxQty = cap === Infinity ? null : cap;
+    const maxQty = Math.min(cartStockLeft(it), room, STORE_MAX_QTY);
     const owned = ownedCounts[it.id] || 0;
     const div = document.createElement("div");
     div.className = "card company-card store-card";
@@ -161,7 +172,7 @@ async function render() {
           ${it.description ? `<p>${escapeHtml(it.description)}</p>` : ""}
           ${it.effect ? `<p class="muted-small">Does: ${escapeHtml(it.effect)}</p>` : ""}
           <p>${priceWithLifeDiscount(me, "store", it.price)} ${starsHtml(it.stars)}</p>
-          <p class="muted-small">${it.stock === null ? "Unlimited stock" : `${it.stock} left in stock`}${IS_TEACHER ? ` · ${it.sold || 0} sold` : ""}${lim ? ` · ${IS_TEACHER ? `Limit ${lim} per student` : (room <= 0 ? `You've reached the limit of ${lim}` : `Limit ${lim} per student, you can buy ${room} more`)}` : ""}</p>
+          <p class="muted-small">${it.stock == null ? "Unlimited stock" : `${cartStockLeft(it)} left in stock`}${IS_TEACHER ? ` · ${Number(it.sold) || 0} sold` : ""}${lim ? ` · ${IS_TEACHER ? `Limit ${lim} per student` : (room <= 0 ? `You've reached the limit of ${lim}` : `Limit ${lim} per student, you can buy ${room} more`)}` : ""}</p>
           </div>
         </div>
         <div class="store-actions">
@@ -176,7 +187,7 @@ async function render() {
                    <div class="qty-stepper">
                      <button type="button" class="qty-btn" aria-label="Decrease quantity of ${escapeHtml(it.name)}" onclick="qtyStep('${it.id}', -1)">−</button>
                      <input id="qty-${it.id}" class="qty-input" aria-label="Quantity of ${escapeHtml(it.name)}" type="number" inputmode="numeric" min="1"
-                       ${maxQty !== null ? `max="${maxQty}"` : ""} step="1" value="1"
+                       max="${maxQty}" step="1" value="1"
                        onfocus="this.select()" onclick="this.select()"
                        oninput="qtyLiveInput('${it.id}')" onblur="qtyNormalize('${it.id}')"
                        onkeydown="if(event.key==='Enter'){qtyNormalize('${it.id}');event.preventDefault();}">
@@ -190,6 +201,11 @@ async function render() {
       <div id="edit-${it.id}" class="hidden"></div>
       <div id="msg-${it.id}"></div>
     `;
+    const draft = edits.get(it.id);
+    if (draft) {
+      div.querySelector("[id^='view-']").classList.add("hidden");
+      div.querySelector("[id^='edit-']").replaceWith(draft);
+    }
     list.appendChild(div);
   });
   ITEMS_CACHE = items;
@@ -201,6 +217,7 @@ async function render() {
     items.forEach(it => { if (!(it.stock !== null && it.stock <= 0)) { updateBuyLabel(it.id); updateCartBadge(it.id); } });
     renderCart();
   }
+  if (active?.isConnected && list.contains(active)) active.focus({ preventScroll: true });
 }
 
 function qtyStep(id, delta) {
@@ -253,6 +270,8 @@ function updateAllBuyLabels() { ITEMS_CACHE.forEach(it => updateBuyLabel(it.id))
 
 async function addItem(e) {
   e.preventDefault();
+  if (ADDING_ITEM) return false;
+  const btn = $id("addBtn"), msg = $id("addMsg");
   const item = {
     name: document.getElementById("iName").value.trim(),
     price: document.getElementById("iPrice").value,
@@ -263,61 +282,88 @@ async function addItem(e) {
     stars: document.getElementById("iStars").value,
     countsNetWorth: document.getElementById("iCountsNetWorth").checked
   };
-  await addStoreItem(CURRENT.classCode, item);
-  document.getElementById("addMsg").innerHTML = `<div class="success-msg">Item added!</div>`;
-  ["iName","iPrice","iStock","iLimit","iEffect","iDesc"].forEach(id => document.getElementById(id).value = "");
-  document.getElementById("iStars").value = 0;
-  document.getElementById("iCountsNetWorth").checked = true;
-  await render();
+  ADDING_ITEM = btn.disabled = true;
+  try {
+    await addStoreItem(CURRENT.classCode, item);
+    for (const [field, id] of Object.entries(STORE_ADD_FIELDS)) {
+      const input = $id(id);
+      if (input.value.trim() === item[field]) input.value = field === "stars" ? "0" : "";
+    }
+    const counts = $id("iCountsNetWorth");
+    if (counts.checked === item.countsNetWorth) counts.checked = true;
+    storeMessage(msg, "Item added!");
+    await refreshStore(msg);
+  } catch (error) { storeMessage(msg, error.message, true); }
+  finally { ADDING_ITEM = btn.disabled = false; }
   return false;
+}
+
+const STORE_ADD_FIELDS = { name: "iName", price: "iPrice", stock: "iStock", buyLimit: "iLimit", effect: "iEffect", description: "iDesc", stars: "iStars" };
+function storeMessage(node, message, error = false) {
+  if (node) node.innerHTML = `<div class="${error ? "error" : "success"}-msg" role="${error ? "alert" : "status"}">${escapeHtml(message)}</div>`;
+}
+async function refreshStore(msg) {
+  try { await render(); }
+  catch (error) { storeMessage(msg, "The store could not be refreshed. Reload it to see the latest items.", true); }
 }
 
 function editItem(id) {
   const it = ITEMS_CACHE.find(i => i.id === id);
-  if (!it) return;
+  if (!it || STORE_ITEM_PENDING.has(id)) return;
+  STORE_EDITS.set(id, storeCatalogKey(it));
   document.getElementById("view-" + id).classList.add("hidden");
   const box = document.getElementById("edit-" + id);
   box.classList.remove("hidden");
   box.innerHTML = `
     <div class="grid grid-3">
       <div>
-        <label>Item name</label>
-        <input id="e-name-${id}" value="${escapeHtml(it.name)}">
+        <label for="e-name-${id}">Item name</label>
+        <input id="e-name-${id}" value="${escapeHtml(it.name)}" required>
       </div>
       <div>
-        <label>Price</label>
-        <input id="e-price-${id}" type="number" min="0" step="0.01" value="${it.price}">
+        <label for="e-price-${id}">Price</label>
+        <input id="e-price-${id}" type="number" min="0" step="0.01" value="${escapeHtml(it.price)}" required>
       </div>
       <div>
-        <label>Stock (blank = unlimited)</label>
-        <input id="e-stock-${id}" type="number" min="0" step="1" value="${it.stockTotal === null || it.stockTotal === undefined ? "" : it.stockTotal}">
+        <label for="e-stock-${id}">Stock (blank = unlimited)</label>
+        <input id="e-stock-${id}" type="number" min="0" step="1" value="${escapeHtml(storeStockTotal(it) ?? "")}">
       </div>
     </div>
-    <label>Limit per student (blank = no limit)</label>
+    <label for="e-limit-${id}">Limit per student (blank = no limit)</label>
     <input id="e-limit-${id}" type="number" min="1" step="1" value="${storeBuyLimit(it) || ""}" placeholder="e.g. 3">
-    <label>What it does</label>
+    <label for="e-effect-${id}">What it does</label>
     <input id="e-effect-${id}" value="${escapeHtml(it.effect || "")}">
-    <label>Description</label>
+    <label for="e-desc-${id}">Description</label>
     <input id="e-desc-${id}" value="${escapeHtml(it.description || "")}">
-    <label>Lifestyle stars (0-5)</label>
-    <input id="e-stars-${id}" type="number" min="0" max="5" step="1" value="${it.stars || 0}">
+    <label for="e-stars-${id}">Lifestyle stars (0-5)</label>
+    <input id="e-stars-${id}" type="number" min="0" max="5" step="1" value="${storeStars(it.stars)}">
     <label style="display:flex;align-items:center;gap:8px;">
       <input type="checkbox" id="e-countsnw-${id}" ${it.countsNetWorth !== false ? "checked" : ""} style="width:20px;height:20px;min-height:auto;flex-shrink:0;">
       Counts towards net worth / leaderboard
     </label>
     <div class="row-flex" style="gap:8px;margin-top:14px;">
-      <button class="btn small gold" onclick="saveItemEdit('${id}')">Save changes</button>
-      <button class="btn small secondary" onclick="cancelItemEdit('${id}')">Cancel</button>
+      <button type="button" class="btn small gold" onclick="saveItemEdit('${id}')">Save changes</button>
+      <button type="button" class="btn small secondary" onclick="cancelItemEdit('${id}')">Cancel</button>
     </div>
+    <div id="e-status-${id}"></div>
   `;
+  $id("e-name-" + id).focus({ preventScroll: true });
 }
 
 function cancelItemEdit(id) {
-  document.getElementById("edit-" + id).classList.add("hidden");
-  document.getElementById("view-" + id).classList.remove("hidden");
+  if (STORE_ITEM_PENDING.has(id)) return;
+  STORE_EDITS.delete(id);
+  $id("edit-" + id)?.classList.add("hidden");
+  const view = $id("view-" + id);
+  view?.classList.remove("hidden");
+  view?.querySelector(".store-actions button")?.focus({ preventScroll: true });
 }
 
 async function saveItemEdit(id) {
+  if (STORE_ITEM_PENDING.has(id) || !STORE_EDITS.has(id)) return;
+  const form = $id("edit-" + id), msg = $id("e-status-" + id);
+  const invalid = form.querySelector("input:invalid");
+  if (invalid) { invalid.reportValidity(); return; }
   const item = {
     name: document.getElementById("e-name-" + id).value.trim(),
     price: document.getElementById("e-price-" + id).value,
@@ -328,29 +374,43 @@ async function saveItemEdit(id) {
     stars: document.getElementById("e-stars-" + id).value,
     countsNetWorth: document.getElementById("e-countsnw-" + id).checked
   };
-  await updateStoreItem(CURRENT.classCode, id, item);
-  await render();
+  STORE_ITEM_PENDING.add(id);
+  const buttons = [...form.querySelectorAll("button")];
+  buttons.forEach(button => { button.disabled = true; });
+  try {
+    await updateStoreItem(CURRENT.classCode, id, item, STORE_EDITS.get(id));
+    STORE_EDITS.delete(id);
+    storeMessage($id("storeFeedback"), "Item updated.");
+    await refreshStore($id("storeFeedback"));
+  } catch (error) {
+    await refreshStore($id("storeFeedback"));
+    storeMessage(msg.isConnected ? msg : $id("storeFeedback"), error.message, true);
+  }
+  finally {
+    STORE_ITEM_PENDING.delete(id);
+    buttons.forEach(button => { button.disabled = false; });
+  }
+  if (!STORE_EDITS.has(id)) cancelItemEdit(id);
 }
 
 async function deleteItem(id) {
-  if (await t29Confirm("Remove this item from the store?")) {
-    await removeStoreItem(CURRENT.classCode, id);
-    await render();
-  }
+  const item = ITEMS_CACHE.find(it => it.id === id);
+  if (!item || STORE_ITEM_PENDING.has(id)) return;
+  const expected = storeCatalogKey(item), msg = $id("storeFeedback");
+  STORE_ITEM_PENDING.add(id);
+  try {
+    if (!await t29Confirm(`Remove ${item.name} from the store?`)) return;
+    await removeStoreItem(CURRENT.classCode, id, expected);
+    storeMessage(msg, "Item removed.");
+    await refreshStore(msg);
+  } catch (error) {
+    await refreshStore(msg);
+    storeMessage(msg, error.message, true);
+  } finally { STORE_ITEM_PENDING.delete(id); }
 }
 
 async function sellItem(id) {
-  const sellItemObj = (MANUAL_ITEMS || []).find(i => i.id === id);
-  const refundLabel = sellItemObj && ME_CACHE ? storeRefundLabel(ME_CACHE, sellItemObj) : "80%";
-  if (!await t29Confirm(refundLabel === "80%"
-    ? "Sell this item back to the store for an 80% refund?"
-    : `Sell this item back to the store? You'll get ${refundLabel}. The most you can get back is what you paid for it.`)) return;
-  const res = await sellStoreItem(CURRENT.username, CURRENT.classCode, id);
-  if (!res.ok) { document.getElementById("msg-" + id).innerHTML = `<div class="error-msg">${res.error}</div>`; return; }
-  await render();
-  // render() rebuilds the item's card (and its message box), so the
-  // message goes in afterwards.
-  flashMsg(document.getElementById("msg-" + id), `<div class="success-msg">Sold back for ${fmtMoney(res.payout)}!</div>`);
+  await sellStoreUnit(id, () => $id("msg-" + id));
 }
 
 /* ===================== Student: inventory ===================== */
@@ -426,17 +486,27 @@ function invGo(id) {
 }
 
 async function invSell(id) {
+  await sellStoreUnit(id, () => $id("invMsg"));
+}
+
+async function sellStoreUnit(id, messageNode) {
   const it = ((CLS_CACHE && CLS_CACHE.storeItems) || []).find(i => i.id === id);
-  if (!it || !ME_CACHE) return;
-  const label = storeRefundLabel(ME_CACHE, it);
-  if (!await t29Confirm(label === "80%"
-    ? `Sell one ${it.name} back to the store for an 80% refund?`
-    : `Sell one ${it.name} back to the store? You'll get ${label}. The most you can get back is what you paid for it.`)) return;
-  const res = await sellStoreItem(CURRENT.username, CURRENT.classCode, id);
-  if (!res.ok) { const m = $id("invMsg"); if (m) m.innerHTML = `<div class="error-msg" style="margin-top:12px;">${escapeHtml(res.error)}</div>`; return; }
-  await render();
-  const m = $id("invMsg");
-  if (m) flashMsg(m, `<div class="success-msg" style="margin-top:12px;">Sold ${escapeHtml(it.name)} back for ${fmtMoney(res.payout)}!</div>`);
+  if (!it || !ME_CACHE || STORE_SELLING.has(id)) return;
+  const refund = storeNextRefund(ME_CACHE, it);
+  const opener = document.activeElement;
+  const openerId = opener?.closest(".store-card, .inv-tile, #invPanel")?.id;
+  STORE_SELLING.add(id);
+  try {
+    if (!await t29Confirm(`Sell one ${it.name} back to the store for ${fmtMoney(refund)}?`)) return;
+    const res = await sellStoreItem(CURRENT.username, CURRENT.classCode, id, undefined, refund);
+    if (res.ok || res.stale) await refreshStore($id("storeFeedback"));
+    storeMessage(messageNode() || $id("storeFeedback"), res.ok ? `Sold ${it.name} back for ${fmtMoney(res.payout)}!` : res.error, !res.ok);
+    if (!opener?.isConnected && openerId) {
+      const replacement = [...($id(openerId)?.querySelectorAll("button") || [])].find(button => button.textContent.includes("Sell back"));
+      (replacement || document.querySelector("#invPanel button.inv-head"))?.focus({ preventScroll: true });
+    }
+  } catch (error) { storeMessage(messageNode() || $id("storeFeedback"), error.message, true); }
+  finally { STORE_SELLING.delete(id); }
 }
 
 /* ===================== Student: shopping cart ===================== */
@@ -444,15 +514,17 @@ async function invSell(id) {
 // Checkout calls buyStoreCart() (data-money.js) when it exists, so the whole cart is ONE transaction.
 // Until that function exists it falls back to buying line by line (see checkoutCart).
 let CART = {}, CART_BUSY = false, CART_DONE = null, CART_MSG = "", CART_OPEN = false;
+const STORE_MAX_QTY = 999;
+let cartInertBackground = [];
 const cartApi = () => typeof buyStoreCart === "function";
 const cartKey = () => "anw_cart_" + CURRENT.username + "_" + CURRENT.classCode;
 function cartLoad() { try { const o = JSON.parse(localStorage.getItem(cartKey()) || "{}"); CART = o && typeof o === "object" ? o : {}; } catch (e) { CART = {}; } }
 function cartSave() { try { localStorage.setItem(cartKey(), JSON.stringify(CART)); } catch (e) { /* ignore */ } }
 const cartCount = () => Object.values(CART).reduce((a, b) => a + b, 0);
 const cartLines = () => ITEMS_CACHE.filter(it => CART[it.id] > 0).map(it => ({ it, qty: CART[it.id] }));
-const cartStockLeft = it => (it.stock === null || it.stock === undefined) ? Infinity : Math.max(0, it.stock);
+const cartStockLeft = it => it.stock == null ? Infinity : Math.max(0, Math.floor(Number(it.stock)) || 0);
 // What this student can still add: what's in stock, capped by the teacher's per-student buying limit.
-const cartStockMax = it => Math.min(cartStockLeft(it), storeBuyRoom(ME_CACHE, it));
+const cartStockMax = it => Math.min(STORE_MAX_QTY, cartStockLeft(it), storeBuyRoom(ME_CACHE, it));
 const cartCapIsLimit = it => storeBuyRoom(ME_CACHE, it) < cartStockLeft(it);
 
 // Drop sold-out / removed items and cap quantities to the stock that's left.
@@ -476,15 +548,17 @@ const cartPayOpts = () => ({ useCard: CC_STORE_PAY.useCard, voucherId: CC_STORE_
 const cartOrdered = lines => lines.slice().sort((a, b) => cartPrice(b.it.price, b.qty, "") - cartPrice(a.it.price, a.qty, ""));
 function cartTotals(lines) {
   const vid = CC_STORE_PAY.voucherId;
-  const sub = cardRound(lines.reduce((s, l) => s + cartPrice(l.it.price, l.qty, ""), 0));
+  const base = lines.reduce((sum, line) => sum + Number(line.it.price) * line.qty, 0);
+  const sub = cartApi() ? cartPrice(base, 1, "") : cardRound(lines.reduce((s, l) => s + cartPrice(l.it.price, l.qty, ""), 0));
   let total = 0;
-  if (lines.length && cartApi()) total = cartPrice(lines.reduce((s, l) => s + Number(l.it.price) * l.qty, 0), 1, vid, LIFE_STORE_VID);
+  if (lines.length && cartApi()) total = cartPrice(base, 1, vid, LIFE_STORE_VID);
   else if (lines.length) { const o = cartOrdered(lines); total = cardRound(o.reduce((s, l, i) => s + cartPrice(l.it.price, l.qty, i === 0 ? vid : "", i === 0 ? LIFE_STORE_VID : ""), 0)); }
   return { sub, total, saved: Math.max(0, cardRound(sub - total)) };
 }
 
 // ---- cart actions ----
 function addToCart(id) {
+  if (CART_BUSY) return;
   const it = ITEMS_CACHE.find(i => i.id === id); if (!it) return;
   const input = $id("qty-" + id), msg = $id("msg-" + id);
   const want = Math.max(1, Math.trunc(input?.valueAsNumber) || 1);
@@ -503,26 +577,33 @@ function updateCartBadge(id) {
   b.classList.toggle("hidden", !q); b.textContent = `In cart ×${q}`;
 }
 function cartSet(id, qty) {
+  if (CART_BUSY) return;
   const it = ITEMS_CACHE.find(i => i.id === id); if (!it) return;
-  qty = Math.min(Math.floor(qty), cartStockMax(it));
+  qty = Math.min(Math.max(0, Math.floor(Number(qty)) || 0), cartStockMax(it));
   if (qty < 1) delete CART[id]; else CART[id] = qty;
   cartSave(); CART_MSG = ""; updateCartBadge(id); renderCart();
 }
 const cartStep = (id, d) => cartSet(id, (CART[id] || 0) + d);
 const cartRemove = id => cartSet(id, 0);
-async function cartClear() { if (!cartCount() || !await t29Confirm("Remove everything from your cart?")) return; Object.keys(CART).forEach(id => { delete CART[id]; updateCartBadge(id); }); cartSave(); CART_MSG = ""; renderCart(); }
+async function cartClear() {
+  if (CART_BUSY || !cartCount() || !await t29Confirm("Remove everything from your cart?") || CART_BUSY) return;
+  Object.keys(CART).forEach(id => { delete CART[id]; updateCartBadge(id); });
+  cartSave(); CART_MSG = ""; renderCart();
+}
 
 async function checkoutCart() {
   if (CART_BUSY) return;
   const lines = cartLines(); if (!lines.length) return;
   CART_BUSY = true; CART_MSG = ""; renderCart();
   const opts = cartPayOpts(), snap = cartTotals(lines), done = [];
-  let err = "";
+  let err = "", paid = snap.total;
   try {
     if (cartApi()) {
       // One transaction for the whole cart (all-or-nothing, one voucher, one receipt).
-      const res = await buyStoreCart(CURRENT.username, CURRENT.classCode, lines.map(l => ({ id: l.it.id, qty: l.qty })), opts);
-      if (res && res.ok) done.push(...lines); else err = (res && res.error) || "The purchase didn't go through.";
+      const res = await buyStoreCart(CURRENT.username, CURRENT.classCode, lines.map(l => ({ id: l.it.id, qty: l.qty })),
+        { ...opts, expectedTotal: snap.total });
+      if (res && res.ok) { done.push(...lines); paid = res.total; }
+      else err = (res && res.error) || "The purchase didn't go through.";
     } else if (opts.split && opts.cardMax !== null) {
       err = "A card limit on a part-card payment needs the single-transaction checkout. Clear the limit box, or pay fully by card or cash.";
     } else {
@@ -536,26 +617,42 @@ async function checkoutCart() {
     }
   } catch (e) { console.error("Checkout failed", e); err = "Something went wrong. Please try again."; }
   done.forEach(l => delete CART[l.it.id]); cartSave();
-  if (done.length) CART_DONE = { lines: done.map(l => ({ name: l.it.name, qty: l.qty })), total: err ? null : snap.total };
+  if (done.length) CART_DONE = { lines: done.map(l => ({ name: l.it.name, qty: l.qty })), total: err ? null : paid };
   if (err) CART_MSG = `<div class="error-msg">${done.length ? `Bought ${done.length} of ${lines.length} items. ` : ""}${escapeHtml(err)}</div>`;
   CART_BUSY = false;
-  await render();
+  await refreshStore($id("storeFeedback"));
   renderCart();
 }
 
 // ---- drawer ----
 function cartOpen() {
+  if (CART_OPEN) return;
   CART_OPEN = true; renderCart();
-  $id("cartOverlay").classList.add("open"); $id("cartDrawer").classList.add("open");
+  const fab = $id("cartFab"), drawer = $id("cartDrawer");
+  fab.setAttribute("aria-expanded", "true");
+  $id("cartOverlay").classList.add("open"); drawer.classList.add("open");
+  drawer.inert = false;
+  drawer.removeAttribute("aria-hidden");
   document.body.classList.add("cart-lock");
-  setTimeout(() => { const c = $id("cartClose"); if (c) c.focus({ preventScroll: true }); }, 60);
+  cartInertBackground = [...document.querySelectorAll("body > :is(main, footer, .topbar)")].filter(el => !el.hasAttribute("inert"));
+  cartInertBackground.forEach(el => { el.inert = true; });
+  fab.inert = true;
+  $id("cartClose").focus({ preventScroll: true });
 }
 function cartCloseDrawer() {
+  if (!CART_OPEN) return;
   CART_OPEN = false; CART_DONE = null; CART_MSG = "";
-  $id("cartOverlay").classList.remove("open"); $id("cartDrawer").classList.remove("open");
+  const fab = $id("cartFab"), drawer = $id("cartDrawer");
+  fab.setAttribute("aria-expanded", "false");
+  $id("cartOverlay").classList.remove("open"); drawer.classList.remove("open");
+  drawer.inert = true;
   document.body.classList.remove("cart-lock");
+  cartInertBackground.forEach(el => { el.inert = false; });
+  cartInertBackground = [];
   renderCart();
-  const f = $id("cartFab"); if (f) f.focus({ preventScroll: true });
+  fab.inert = false;
+  fab.focus({ preventScroll: true });
+  drawer.setAttribute("aria-hidden", "true");
 }
 function cartContinue() { cartCloseDrawer(); }
 
@@ -570,8 +667,8 @@ function cartInjectCss() {
 .cf-count{min-width:24px;height:24px;padding:0 7px;border-radius:12px;background:var(--navy-900);color:var(--on-fill);font-size:var(--fs-sm);display:inline-flex;align-items:center;justify-content:center}
 .cart-overlay{position:fixed;inset:0;z-index:2001;background:var(--modal-scrim);opacity:0;pointer-events:none;transition:opacity .22s}
 .cart-overlay.open{opacity:1;pointer-events:auto}
-.cart-drawer{position:fixed;top:0;right:0;bottom:0;z-index:2002;width:min(430px,100vw);display:flex;flex-direction:column;background:var(--card);color:var(--ink);box-shadow:var(--shadow-edge-end);transform:translateX(102%);transition:transform .28s cubic-bezier(.2,.8,.2,1);visibility:hidden}
-.cart-drawer.open{transform:none;visibility:visible}
+.cart-drawer{position:fixed;top:0;right:0;bottom:0;z-index:2002;width:min(430px,100vw);display:flex;flex-direction:column;background:var(--card);color:var(--ink);box-shadow:var(--shadow-edge-end);transform:translateX(102%);transition:transform .28s cubic-bezier(.2,.8,.2,1);opacity:0;pointer-events:none}
+.cart-drawer.open{transform:none;opacity:1;pointer-events:auto}
 body.cart-lock{overflow:hidden}
 .cart-head{display:flex;align-items:center;gap:10px;padding:16px 18px;padding-top:calc(16px + env(safe-area-inset-top,0px));border-bottom:1px solid rgba(128,128,128,.25)}
 .cart-head h3{margin:0;flex:1;display:flex;align-items:center;gap:8px;font-size:1.2rem}
@@ -620,16 +717,30 @@ function cartBuildDom() {
   cartInjectCss();
   const fab = document.createElement("button");
   fab.type = "button"; fab.id = "cartFab"; fab.className = "cart-fab"; fab.setAttribute("aria-label", "Open cart"); fab.onclick = cartOpen;
+  fab.setAttribute("aria-controls", "cartDrawer");
+  fab.setAttribute("aria-expanded", "false");
   fab.innerHTML = `${icon("cart", 20)}<span>Cart</span><span class="cf-count" id="cartFabCount">0</span><span id="cartFabTotal"></span>`;
   const ov = document.createElement("div"); ov.id = "cartOverlay"; ov.className = "cart-overlay"; ov.onclick = cartCloseDrawer;
-  const dr = document.createElement("aside"); dr.id = "cartDrawer"; dr.className = "cart-drawer"; dr.setAttribute("role", "dialog"); dr.setAttribute("aria-modal", "true"); dr.setAttribute("aria-label", "Your cart");
+  const dr = document.createElement("aside"); dr.id = "cartDrawer"; dr.className = "cart-drawer"; dr.inert = true; dr.setAttribute("role", "dialog"); dr.setAttribute("aria-modal", "true"); dr.setAttribute("aria-hidden", "true"); dr.setAttribute("aria-label", "Your cart");
   dr.innerHTML = `
     <div class="cart-head"><h3>${icon("cart", 20)} Your cart</h3><button type="button" class="cart-clear" id="cartClearBtn" onclick="cartClear()">Clear</button><button type="button" class="cart-x" id="cartClose" aria-label="Close cart" onclick="cartCloseDrawer()">×</button></div>
     <div class="cart-body"><div id="cartLines"></div><div class="cart-pay" id="cartPay"></div></div>
     <div class="cart-foot" id="cartFoot"></div>`;
   document.body.append(fab, ov, dr);
-  const pay = $id("storePayBar"); if (pay) $id("cartPay").appendChild(pay); // "Pay with" now lives in the cart
-  document.addEventListener("keydown", e => { if (e.key === "Escape" && CART_OPEN) cartCloseDrawer(); });
+  for (const id of ["storePayBar", "storeLifeBar"]) {
+    const pay = $id(id);
+    if (pay) $id("cartPay").appendChild(pay);
+  }
+  dr.addEventListener("keydown", e => {
+    if (e.key === "Escape" && !e.defaultPrevented) { e.preventDefault(); e.stopPropagation(); cartCloseDrawer(); }
+    if (e.key !== "Tab") return;
+    const controls = [...dr.querySelectorAll("button, input, select, a[href]")].filter(el => !el.disabled && el.getClientRects().length && getComputedStyle(el).visibility === "visible");
+    const edge = e.shiftKey ? controls[0] : controls.at(-1);
+    if (document.activeElement === edge) {
+      e.preventDefault();
+      (e.shiftKey ? controls.at(-1) : controls[0])?.focus();
+    }
+  });
 }
 
 function renderCart() {
@@ -639,7 +750,10 @@ function renderCart() {
   $id("cartFabTotal").textContent = n ? fmtMoney(t.total) : "";
   $id("cartFab").setAttribute("aria-label", `Open cart, ${n} item${n === 1 ? "" : "s"}`);
   $id("cartClearBtn").classList.toggle("hidden", !n);
+  $id("cartClearBtn").disabled = CART_BUSY;
   const body = $id("cartLines"), foot = $id("cartFoot"), pay = $id("cartPay");
+  const active = document.activeElement;
+  const restore = body.contains(active) || foot.contains(active) ? active.dataset.cartFocus : null;
 
   if (CART_DONE && !n) {
     pay.classList.add("hidden");
@@ -647,6 +761,7 @@ function renderCart() {
       <p>${CART_DONE.total !== null ? `${fmtMoney(CART_DONE.total)} paid in one checkout.` : "These items are now yours."}</p>
       <ul class="cd-list">${CART_DONE.lines.map(l => `<li><span>${escapeHtml(l.name)}</span><strong>×${l.qty}</strong></li>`).join("")}</ul></div>`;
     foot.innerHTML = `${CART_MSG}<button type="button" class="btn gold cart-checkout" onclick="cartContinue()">Continue shopping</button>`;
+    if (restore) foot.querySelector("button").focus({ preventScroll: true });
     return;
   }
   pay.classList.remove("hidden");
@@ -654,6 +769,7 @@ function renderCart() {
     pay.classList.add("hidden");
     body.innerHTML = `<div class="cart-empty">${icon("cart", 48)}<h4>Your cart is empty</h4><p>Add items from the store, then check out when you're ready.</p></div>`;
     foot.innerHTML = `${CART_MSG}<button type="button" class="btn secondary cart-checkout" onclick="cartContinue()">Browse the store</button>`;
+    if (restore) foot.querySelector("button").focus({ preventScroll: true });
     return;
   }
   body.innerHTML = lines.map(l => {
@@ -662,12 +778,12 @@ function renderCart() {
       <div class="cl-name">${escapeHtml(it.name)}<span class="cl-unit">${fmtMoney(unit)} each</span></div>
       <div class="cl-price">${fmtMoney(cartPrice(it.price, l.qty, ""))}</div>
       <div class="cl-ctl" role="group" aria-label="Quantity of ${escapeHtml(it.name)}">
-        <button type="button" class="cl-step" aria-label="Decrease quantity of ${escapeHtml(it.name)}" ${l.qty <= 1 ? "disabled" : ""} onclick="cartStep('${it.id}', -1)">−</button>
+        <button type="button" class="cl-step" data-cart-focus="minus-${it.id}" aria-label="Decrease quantity of ${escapeHtml(it.name)}" ${CART_BUSY || l.qty <= 1 ? "disabled" : ""} onclick="cartStep('${it.id}', -1)">−</button>
         <span class="cl-q">${l.qty}</span>
-        <button type="button" class="cl-step" aria-label="Increase quantity of ${escapeHtml(it.name)}" ${l.qty >= max ? "disabled" : ""} onclick="cartStep('${it.id}', 1)">+</button>
+        <button type="button" class="cl-step" data-cart-focus="plus-${it.id}" aria-label="Increase quantity of ${escapeHtml(it.name)}" ${CART_BUSY || l.qty >= max ? "disabled" : ""} onclick="cartStep('${it.id}', 1)">+</button>
       </div>
-      <button type="button" class="cl-rm" onclick="cartRemove('${it.id}')">Remove</button>
-      ${l.qty >= max && max !== Infinity ? `<div class="cl-note">${cartCapIsLimit(it) ? `That's your limit of ${storeBuyLimit(it)} for this item.` : `That's all ${max} we have in stock.`}</div>` : ""}
+      <button type="button" class="cl-rm" data-cart-focus="remove-${it.id}" ${CART_BUSY ? "disabled" : ""} onclick="cartRemove('${it.id}')">Remove</button>
+      ${l.qty >= max ? `<div class="cl-note">${max === STORE_MAX_QTY ? `Buy up to ${STORE_MAX_QTY} units in one checkout.` : cartCapIsLimit(it) ? `That's your limit of ${storeBuyLimit(it)} for this item.` : `That's all ${max} we have in stock.`}</div>` : ""}
     </div>`;
   }).join("");
 
@@ -675,13 +791,17 @@ function renderCart() {
   const card = cardIsActive(ME_CACHE) && CC_STORE_PAY.useCard, split = card && CC_STORE_PAY.split;
   const cash = arrangedCashAvailable(ME_CACHE, CLS_CACHE), plan = card ? cardPlanById(CLS_CACHE, ME_CACHE.creditCard.planId) : null;
   const cardAvail = plan ? cardAvailable(ME_CACHE.creditCard, plan) : 0;
-  const cap = !card ? cash : split ? cardAvail + cash : cardAvail;
+  const cardMax = CC_STORE_PAY.cardMax === "" ? cardAvail : Math.min(cardAvail, Math.max(0, cardRound(CC_STORE_PAY.cardMax)));
+  const cap = !card ? cash : split ? cardMax + cash : cardAvail;
   const short = cardRound(t.total - cap), blocked = short > 0.004;
+  const splitBlocked = split && !cardSplitAllowed(ME_CACHE, CLS_CACHE, t.total);
   const cashLabel = arrangedOverdraftLimit(ME_CACHE) ? "cash and arranged overdraft" : "cash";
   const how = !card ? `Paying with ${cashLabel} · ${fmtMoney(cash)} available` : split ? `Paying part card, part ${cashLabel}` : `Paying by credit card · ${fmtMoney(cardAvail)} available`;
   let warn = "";
   if (blocked) warn = !card ? `You're ${fmtMoney(short)} short. Remove something to check out.`
     : split ? `You're ${fmtMoney(short)} over your combined spending limit.` : `Your card can only cover ${fmtMoney(cardAvail)}. Turn on "Part card, part cash" or remove something.`;
+  if (splitBlocked) warn = cardPayError({ message: "NO_SPLIT" });
+  if (n > STORE_MAX_QTY) warn = `Buy up to ${STORE_MAX_QTY} units at a time. Remove some items before checking out.`;
   let earn = "";
   if (cartApi() && card && !split && plan && plan.rewardEvery > 0 && plan.rewardBack > 0) {
     const steps = Math.floor(t.total / plan.rewardEvery + 1e-9);
@@ -695,7 +815,11 @@ function renderCart() {
     <div class="cs-sub">${how}</div>
     ${earn ? `<div class="cs-earn">${earn}</div>` : ""}
     ${warn ? `<div class="error-msg">${warn}</div>` : ""}${CART_MSG}
-    <button type="button" class="btn gold cart-checkout" onclick="checkoutCart()" ${blocked || CART_BUSY ? "disabled" : ""}>${CART_BUSY ? "Processing…" : `Check out · ${fmtMoney(t.total)}`}</button>`;
+    <button type="button" class="btn gold cart-checkout" data-cart-focus="checkout" onclick="checkoutCart()" ${blocked || splitBlocked || CART_BUSY || n > STORE_MAX_QTY ? "disabled" : ""}>${CART_BUSY ? "Processing…" : `Check out · ${fmtMoney(t.total)}`}</button>`;
+  if (restore) {
+    const match = [...$id("cartDrawer").querySelectorAll("[data-cart-focus]")].find(btn => btn.dataset.cartFocus === restore && !btn.disabled);
+    (match || $id("cartClose")).focus({ preventScroll: true });
+  }
 }
 
 /* ===================== Teacher: arranging the store ===================== */
@@ -768,11 +892,15 @@ function flipList(mutate, skip) {
 }
 
 function queueSave(fn) {
+  const sequence = ++ORDER_SAVE_SEQUENCE;
   setSortStatus("saving");
-  SAVE_CHAIN = SAVE_CHAIN.then(fn).then(() => setSortStatus("saved")).catch(err => {
+  SAVE_CHAIN = SAVE_CHAIN.then(fn).then(() => {
+    if (sequence === ORDER_SAVE_SEQUENCE) setSortStatus("saved");
+  }).catch(async err => {
     console.error("Saving store order failed", err);
+    if (sequence !== ORDER_SAVE_SEQUENCE) return;
     setSortStatus("error");
-    return render();
+    await refreshStore($id("storeFeedback"));
   });
 }
 
@@ -839,7 +967,7 @@ function gripKey(e, id) {
 // transform, and the real reorder happens once, on drop.
 function startDrag(e, id, handle) {
   if (!IS_TEACHER || SORT_MODE !== "manual" || DRAGGING) return;
-  if (e.pointerType === "mouse" && e.button !== 0) return;
+  if (!e.isPrimary || (e.pointerType === "mouse" && e.button !== 0)) return;
   const list = $id("itemList");
   const cards = [...list.children];
   const card = $id("item-" + id);
@@ -890,15 +1018,22 @@ function startDrag(e, id, handle) {
     if (dy) { window.scrollBy(0, dy); update(); }
     raf = requestAnimationFrame(tick);
   };
-  const onMove = ev => { y = ev.clientY; update(); };
-  const finish = () => {
-    if (done) return;
+  const onMove = ev => { if (ev.pointerId === e.pointerId) { y = ev.clientY; update(); } };
+  const onEscape = ev => {
+    if (ev.key !== "Escape") return;
+    ev.preventDefault(); ev.stopPropagation();
+    finish(ev);
+  };
+  const finish = ev => {
+    if (done || (ev.pointerId != null && ev.pointerId !== e.pointerId)) return;
     done = true;
     cancelAnimationFrame(raf);
+    window.removeEventListener("blur", finish);
+    document.removeEventListener("keydown", onEscape, true);
     ["pointermove", "pointerup", "pointercancel", "lostpointercapture"].forEach(t => handle.removeEventListener(t, t === "pointermove" ? onMove : finish));
     try { handle.releasePointerCapture(e.pointerId); } catch (_) {}
     const others = cards.filter(c => c !== card);
-    others.splice(target, 0, card);
+    others.splice(ev.type === "pointerup" ? target : k, 0, card);
     card.classList.remove("dragging");
     card.classList.add("settling");
     // One real reorder; FLIP glides every card from where it is now to its slot.
@@ -918,6 +1053,8 @@ function startDrag(e, id, handle) {
   handle.addEventListener("pointerup", finish);
   handle.addEventListener("pointercancel", finish);
   handle.addEventListener("lostpointercapture", finish);
+  window.addEventListener("blur", finish);
+  document.addEventListener("keydown", onEscape, true);
   update();
   raf = requestAnimationFrame(tick);
 }

@@ -1,5 +1,6 @@
 .audit/
 outputs/
 browser-test-accounts.md
+gha-creds-*.json
 node_modules/
 __pycache__/

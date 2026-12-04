@@ -91,7 +91,7 @@ async function showCurrentPeriod(cached = false) {
     const selected = picker.value;
     picker.innerHTML = '<option value="">Current report</option>' + report.archives.map(a =>
       `<option value="${a.periodEnd}">Saved ${new Date(a.periodEnd).toLocaleString("en-NZ", { timeZone: "Pacific/Auckland" })}</option>`).join("");
-    picker.value = selected;
+    picker.value = report.archives.some(a => String(a.periodEnd) === selected) ? selected : "";
     document.getElementById("reportPicker").classList.toggle("hidden", !report.archives.length);
     msg.textContent = "";
     selectReportPeriod();
@@ -102,9 +102,11 @@ async function showCurrentPeriod(cached = false) {
   }
 }
 function selectReportPeriod() {
+  if (!CURRENT_REPORT) return;
   const selected = Number(document.getElementById("reportPeriod").value);
   VIEWED_REPORT = CURRENT_REPORT.archives.find(r => r.periodEnd === selected) || CURRENT_REPORT;
   const archived = VIEWED_REPORT !== CURRENT_REPORT;
+  document.getElementById("reportLoadMsg").textContent = IS_TEACHER ? reportCoverageNote(VIEWED_REPORT) : "";
   document.querySelectorAll("[data-live-report]").forEach(el => el.classList.toggle("hidden", archived));
   render();
   if (MODAL_STUDENT) {
@@ -121,7 +123,7 @@ function watchReportChanges() {
   };
   t29WatchDoc("classes", CLASS_CODE, (cls, info) => {
     if (!cls || info?.fromCache || info?.hasPendingWrites) return;
-    const names = new Set(IS_TEACHER ? cls.students : [CURRENT.username]);
+    const names = new Set(IS_TEACHER ? (cls.students || []) : [CURRENT.username]);
     for (const [name, unsubscribe] of users) {
       if (!names.has(name)) { unsubscribe(); users.delete(name); }
     }
@@ -141,6 +143,10 @@ function fmtRange(start, end) {
   return `${s} – ${e}`;
 }
 
+function reportSavingsRate(value) {
+  return typeof value === "number" && Number.isFinite(value) ? `${value}%` : "—";
+}
+
 function render() {
   if (IS_TEACHER) renderTeacher();
   else renderStudent();
@@ -154,14 +160,16 @@ function renderTeacher() {
 
   const rows = document.getElementById("classReportRows");
   const students = (VIEWED_REPORT.students || []).slice().sort((a, b) => b.netWorth - a.netWorth);
-  document.getElementById("noStudentsMsg").style.display = students.length ? "none" : "";
+  const empty = document.getElementById("noStudentsMsg");
+  empty.style.display = students.length ? "none" : "";
+  empty.textContent = VIEWED_REPORT.unavailableStudents ? "No student records are available to show." : "No students in this class yet.";
   rows.innerHTML = students.map(s => `
     <tr>
       <td><div class="stack-val"><span class="student-avatar ${avatarClass(s.username)}" style="width:26px;height:26px;font-size:var(--fs-xs);display:inline-flex;vertical-align:middle;margin-right:8px;">${initials(s.name)}</span>${escapeHtml(s.name)}</div></td>
       <td><div class="stack-val">${fmtMoney(s.netWorth)}</div></td>
-      <td><div class="stack-val">${s.savingsRate === null ? "—" : s.savingsRate + "%"}</div></td>
+      <td><div class="stack-val">${reportSavingsRate(s.savingsRate)}</div></td>
       <td><div class="stack-val">${s.topExpenseCategory ? `${escapeHtml(s.topExpenseCategory.category)} (${fmtMoney(s.topExpenseCategory.amount)})` : "—"}</div></td>
-      <td class="no-print stack-actions"><button class="btn small secondary" onclick="openStudentReport('${escapeJsAttr(s.username)}')">View</button></td>
+      <td class="no-print stack-actions"><button class="btn small secondary" data-report-user="${escapeHtml(s.username)}" onclick="openStudentReport(this.dataset.reportUser)">View</button></td>
     </tr>
   `).join("");
 }
@@ -172,6 +180,8 @@ let MODAL_STUDENT = null;   // whichever student's detail modal is open, for the
 function openStudentReport(username) {
   const s = (VIEWED_REPORT.students || []).find(x => x.username === username);
   if (!s) return;
+  const dialog = document.getElementById("reportModal");
+  const opening = dialog.classList.contains("hidden");
   if (MODAL_STUDENT?.username !== username || VIEWED_REPORT !== CURRENT_REPORT) manageResets = false;
   MODAL_STUDENT = s;
   const manage = document.getElementById("rptManage");
@@ -187,7 +197,8 @@ function openStudentReport(username) {
   document.getElementById("reportModalBody").innerHTML =
     `<div class="print-only rpt-print-head"><h2>${escapeHtml(s.name)}</h2><p>${escapeHtml(document.getElementById("reportModalSubtitle").textContent)}</p></div>` +
     studentReportHTML(s, { manage: manageResets });
-  document.getElementById("reportModal").classList.remove("hidden");
+  dialog.classList.remove("hidden");
+  if (opening) document.getElementById("reportModalClose").focus({ preventScroll: true });
 }
 
 function toggleTeacherResets() {
@@ -197,8 +208,24 @@ function toggleTeacherResets() {
 }
 
 function closeStudentReport() {
+  const username = MODAL_STUDENT?.username;
   document.getElementById("reportModal").classList.add("hidden");
   MODAL_STUDENT = null;
+  const rowButton = [...document.querySelectorAll("#classReportRows [data-report-user]")]
+    .find(button => button.dataset.reportUser === username);
+  (rowButton || document.querySelector("#teacherPanel button:not(.hidden)"))?.focus({ preventScroll: true });
+}
+
+function reportModalKeydown(event, close) {
+  if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); close(); return; }
+  if (event.key !== "Tab") return;
+  const controls = [...event.currentTarget.querySelectorAll("button, a[href], input, select, textarea, [tabindex]")]
+    .filter(el => el.tabIndex >= 0 && !el.matches(":disabled") && el.getClientRects().length);
+  const first = controls[0], last = controls.at(-1);
+  if (event.shiftKey ? document.activeElement === first : document.activeElement === last) {
+    event.preventDefault();
+    (event.shiftKey ? last : first)?.focus();
+  }
 }
 
 /* ---------------- Student view ---------------- */
@@ -466,7 +493,7 @@ function renderLoanHistory(loans) {
       <td>${l.kind === "student" ? "Income-based" : escapeHtml(l.termWeeks) + " wk"}</td><td>${escapeHtml(l.dueDate || "—")}</td>
       <td>${l.status === "active"
         ? `Active: ${fmtMoney(l.owed)} owed`
-        : (l.onTime === null ? "Paid off" : l.onTime ? "Paid off on time" : "Paid off late")}</td>
+        : (typeof l.onTime !== "boolean" ? "Paid off" : l.onTime ? "Paid off on time" : "Paid off late")}</td>
     </tr>`).join("")}
   </tbody></table></div>`;
 }
@@ -483,7 +510,7 @@ function studentReportHTML(s, opts) {
     ${mine ? rptRequestsBox() : opts?.manage ? '<p class="no-print">Choose a category or a whole section to reset. Monthly and all-time figures can be reset separately.</p>' : ""}
     <div class="profile-summary">
       <div class="profile-chip"><div class="label">Net worth</div><div class="value">${fmtMoney(s.netWorth)}</div></div>
-      <div class="profile-chip"><div class="label">Savings rate</div><div class="value">${s.savingsRate === null ? "—" : s.savingsRate + "%"}</div></div>
+      <div class="profile-chip"><div class="label">Savings rate</div><div class="value">${reportSavingsRate(s.savingsRate)}</div></div>
       <div class="profile-chip"><div class="label">Income this month</div><div class="value">${fmtMoney(s.incomeTotal)}</div></div>
       <div class="profile-chip"><div class="label">Biggest expense</div><div class="value">${s.topExpenseCategory ? escapeHtml(s.topExpenseCategory.category) : "—"}</div>${s.topExpenseCategory ? `<div class="muted-small">${fmtMoney(s.topExpenseCategory.amount)}</div>` : ""}</div>
     </div>
@@ -541,14 +568,42 @@ function studentReportHTML(s, opts) {
    A read-only link to one student's report card for their family — see
    "Parent view" in data-money.js. A student can share their own; a teacher
    can make one for any student in the class, or for everyone at once. */
-function openFamilyModal(title, bodyHtml) {
+let familyModalRead = 0, familyPreviewRead = 0;
+const familyDialogOpeners = new WeakMap();
+
+function syncReportDialogLayers() {
+  const dialogs = ["reportModal", "familyModal", "familyPreviewModal"].map(id => document.getElementById(id));
+  const top = dialogs.filter(el => !el.classList.contains("hidden")).at(-1);
+  dialogs.forEach(el => { el.inert = !!top && el !== top && !el.classList.contains("hidden"); });
+  return top;
+}
+
+function showFamilyDialog(dialog, opener) {
+  if (dialog.classList.contains("hidden")) familyDialogOpeners.set(dialog, opener || document.activeElement);
+  dialog.classList.remove("hidden");
+  syncReportDialogLayers();
+  dialog.querySelector("[data-close-report-dialog]").focus({ preventScroll: true });
+}
+
+function hideFamilyDialog(dialog) {
+  if (dialog.classList.contains("hidden")) return;
+  dialog.classList.add("hidden");
+  const top = syncReportDialogLayers();
+  const opener = familyDialogOpeners.get(dialog);
+  familyDialogOpeners.delete(dialog);
+  (opener?.getClientRects().length ? opener : top?.querySelector("[data-close-report-dialog]"))?.focus({ preventScroll: true });
+}
+
+function openFamilyModal(title, bodyHtml, opener) {
   document.getElementById("familyModalTitle").innerHTML = icon("users", 20) + " " + escapeHtml(title);
   document.getElementById("familyModalBody").innerHTML = bodyHtml;
-  document.getElementById("familyModal").classList.remove("hidden");
+  showFamilyDialog(document.getElementById("familyModal"), opener);
+  return ++familyModalRead;
 }
 
 function closeFamilyModal() {
-  document.getElementById("familyModal").classList.add("hidden");
+  familyModalRead++;
+  hideFamilyDialog(document.getElementById("familyModal"));
 }
 
 const FAMILY_LINK_EXPLAINER = `<p class="muted-small">Anyone with the link can view a read-only report summary without signing in. Classmates can read the link identifier through the current access rules. See the <a href="privacy.html#sharing" target="_blank" rel="noopener">Privacy Policy</a> for details.</p>`;
@@ -581,9 +636,10 @@ async function copyFamilyLink(btn, text) {
   t29Toast(copied ? "Link copied. Paste it into a message or email." : "Couldn't copy automatically. Select the link and copy it.", { type: copied ? "success" : "info" });
 }
 
-async function showFamilyLinkFor(username, name) {
-  openFamilyModal(`Family link: ${name}`, `<p class="muted-small"><span class="t29-spinner"></span> Making the link…</p>`);
+async function showFamilyLinkFor(username, name, opener) {
+  const read = openFamilyModal(`Family link: ${name}`, `<p class="muted-small"><span class="t29-spinner"></span> Making the link…</p>`, opener);
   const res = await createParentLink(username);
+  if (read !== familyModalRead) return;
   if (!res.ok) {
     document.getElementById("familyModalBody").innerHTML = `<div class="error-msg">${escapeHtml(res.error)}</div>`;
     return;
@@ -594,18 +650,19 @@ async function showFamilyLinkFor(username, name) {
 // Teacher: show exactly what a family would see for this student, built from the same
 // summary and the same page code as a real family link (see parent.js) — but
 // without making or saving anything, so it can be checked BEFORE sharing.
-async function previewFamilyViewFor(username) {
+async function previewFamilyViewFor(username, opener) {
+  const read = ++familyPreviewRead;
   const modal = document.getElementById("familyPreviewModal");
   const body = document.getElementById("familyPreviewBody");
   document.getElementById("familyPreviewTitle").innerHTML = icon("users", 20) + " Family view preview";
   document.getElementById("familyPreviewActions").innerHTML = "";
   body.innerHTML = `<p class="muted-small"><span class="t29-spinner"></span> Building the preview…</p>`;
-  modal.classList.remove("hidden");
+  showFamilyDialog(modal, opener);
   try {
-    const [cls, students] = await Promise.all([getClass(CLASS_CODE), getClassStudents(CLASS_CODE)]);
-    const student = students.find(s => s.username === username);
-    if (!cls || !student) throw new Error("not found");
+    const [cls, student] = await Promise.all([getClass(CLASS_CODE), getUser(username)]);
+    if (!cls || !student || student.role !== "student" || student.classCode !== CLASS_CODE || !cls.students.includes(username)) throw new Error("Student unavailable");
     const teacher = await getClassTeacherDisplay(cls).catch(() => null);
+    if (read !== familyPreviewRead) return;
     const doc = { view: _buildParentView(student, cls, teacher ? teacher.name : ""), updatedAt: Date.now() };
     document.getElementById("familyPreviewTitle").innerHTML = icon("users", 20) + " Family view preview: " + escapeHtml(student.name || student.username);
     body.innerHTML = pvBuildReportHtml(doc, { preview: true });
@@ -614,32 +671,37 @@ async function previewFamilyViewFor(username) {
     modal.scrollTop = 0;
   } catch (e) {
     console.error(e);
+    if (read !== familyPreviewRead) return;
     body.innerHTML = `<div class="error-msg">Couldn't build the preview. Please try again.</div>`;
   }
 }
 
 function closeFamilyPreview() {
-  document.getElementById("familyPreviewModal").classList.add("hidden");
+  familyPreviewRead++;
+  hideFamilyDialog(document.getElementById("familyPreviewModal"));
   document.getElementById("familyPreviewBody").innerHTML = "";
 }
 
-function previewModalStudentFamilyView() {
+function previewModalStudentFamilyView(opener) {
   if (!MODAL_STUDENT) return;
-  previewFamilyViewFor(MODAL_STUDENT.username);
+  previewFamilyViewFor(MODAL_STUDENT.username, opener);
 }
 
-function showMyFamilyLink() {
-  showFamilyLinkFor(CURRENT.username, "my report card");
+function showMyFamilyLink(opener) {
+  showFamilyLinkFor(CURRENT.username, "my report card", opener);
 }
 
-function showModalStudentFamilyLink() {
+function showModalStudentFamilyLink(opener) {
   if (!MODAL_STUDENT) return;
-  showFamilyLinkFor(MODAL_STUDENT.username, MODAL_STUDENT.name);
+  showFamilyLinkFor(MODAL_STUDENT.username, MODAL_STUDENT.name, opener);
 }
 
 async function turnOffFamilyLinkClick(username) {
+  const read = familyModalRead;
   if (!await t29Confirm("Turn this link off? Anyone who has it won't be able to open it any more. You can make a new link later.")) return;
+  if (read !== familyModalRead) return;
   const res = await turnOffParentLink(username);
+  if (read !== familyModalRead) return;
   if (!res.ok) {
     const msg = document.getElementById("familyLinkMsg");
     if (msg) msg.innerHTML = `<div class="error-msg">${escapeHtml(res.error)}</div>`;
@@ -652,9 +714,24 @@ async function turnOffFamilyLinkClick(username) {
 
 // Teacher: every student's link in one place — handy before parent
 // interviews or a newsletter.
-async function openClassFamilyLinks() {
-  openFamilyModal("Family links", `<p class="muted-small"><span class="t29-spinner"></span> Loading…</p>`);
-  const students = (await getClassStudents(CLASS_CODE)).slice().sort((a, b) => (a.name || "").localeCompare(b.name || ""));
+async function getFamilyClassStudents() {
+  const cls = await getClass(CLASS_CODE);
+  if (!t29CanTeachClass(cls, CURRENT.username) || cls.cvDeletionPending) throw new Error("Class unavailable");
+  const roster = new Set(cls.students || []);
+  const rows = (await getClassStudents(CLASS_CODE, cls)).filter(s => s.role === "student" && s.classCode === CLASS_CODE && roster.has(s.username));
+  return [...new Map(rows.map(s => [s.username, s])).values()];
+}
+
+async function openClassFamilyLinks(opener) {
+  const read = openFamilyModal("Family links", `<p class="muted-small"><span class="t29-spinner"></span> Loading…</p>`, opener);
+  let students;
+  try {
+    students = (await getFamilyClassStudents()).sort((a, b) => (a.name || "").localeCompare(b.name || ""));
+  } catch (e) {
+    if (read === familyModalRead) document.getElementById("familyModalBody").innerHTML = `<div class="error-msg">Couldn't load the class. Check your connection and try again.</div>`;
+    return;
+  }
+  if (read !== familyModalRead) return;
   if (!students.length) {
     document.getElementById("familyModalBody").innerHTML = `<p class="muted-small">No students in this class yet.</p>`;
     return;
@@ -671,7 +748,7 @@ async function openClassFamilyLinks() {
         <div class="auto-row">
           <div class="auto-details"><strong>${escapeHtml(s.name)}</strong>
             <div class="muted-small">${s.parentViewToken ? "Link is on" : "No link yet"}</div></div>
-          <button class="btn small secondary" onclick="previewFamilyViewFor('${escapeJsAttr(s.username)}')">Preview</button>
+          <button class="btn small secondary" onclick="previewFamilyViewFor('${escapeJsAttr(s.username)}', this)">Preview</button>
           ${s.parentViewToken
             ? `<button class="btn small secondary" onclick="copyFamilyLink(this, '${escapeJsAttr(parentViewUrl(s.parentViewToken))}')">Copy</button>
                <button class="btn small coral" onclick="turnOffFamilyLinkClick('${escapeJsAttr(s.username)}')">Turn off</button>`
@@ -682,29 +759,49 @@ async function openClassFamilyLinks() {
 }
 
 async function makeOneFamilyLink(btn, username) {
+  const read = familyModalRead;
   btn.disabled = true;
   const res = await createParentLink(username);
+  if (read !== familyModalRead) return;
   if (!res.ok) { btn.disabled = false; alert(res.error); return; }
   await openClassFamilyLinks();
 }
 
 async function makeAllFamilyLinks(btn) {
+  const read = familyModalRead;
   btn.disabled = true;
   btn.innerHTML = `<span class="t29-spinner"></span> Making links…`;
-  const students = await getClassStudents(CLASS_CODE);
   let failed = 0;
-  for (const s of students) {
-    if (s.parentViewToken) continue;
-    const res = await createParentLink(s.username);
-    if (!res.ok) failed++;
+  try {
+    const students = await getFamilyClassStudents();
+    for (const s of students) {
+      if (read !== familyModalRead) return;
+      if (s.parentViewToken) continue;
+      const res = await createParentLink(s.username);
+      if (!res.ok) failed++;
+    }
+  } catch (e) {
+    if (read !== familyModalRead) return;
+    btn.disabled = false;
+    btn.textContent = "Make links for everyone";
+    t29Toast("Couldn't load the class. Check your connection and try again.");
+    return;
   }
+  if (read !== familyModalRead) return;
   await openClassFamilyLinks();
   if (failed) alert(`${failed} link${failed === 1 ? "" : "s"} couldn't be made. Please try again.`);
 }
 
 async function copyAllFamilyLinks() {
-  const students = (await getClassStudents(CLASS_CODE)).filter(s => s.parentViewToken)
-    .sort((a, b) => (a.name || "").localeCompare(b.name || ""));
+  let students;
+  try {
+    students = (await getFamilyClassStudents()).filter(s => s.parentViewToken)
+      .sort((a, b) => (a.name || "").localeCompare(b.name || ""));
+  } catch (e) {
+    t29Toast("Couldn't load the class links. Check your connection and try again.");
+    return;
+  }
+  if (!students.length) { t29Toast("There are no family links to copy."); return; }
   const text = students.map(s => `${s.name}: ${parentViewUrl(s.parentViewToken)}`).join("\n");
   try {
     await navigator.clipboard.writeText(text);
@@ -715,16 +812,15 @@ async function copyAllFamilyLinks() {
 }
 
 /* ---------------- Export / print ---------------- */
-// When the per-student modal is open, only its content should print —
-// not the class-wide table sitting behind it in the DOM. A body class
-// (toggled around the print call) is simpler and more broadly supported
-// than a CSS :has() selector for this.
-function printReport() {
-  const modalOpen = !document.getElementById("reportModal").classList.contains("hidden");
-  if (modalOpen) document.body.classList.add("printing-modal-only");
-  window.print();
-  setTimeout(() => document.body.classList.remove("printing-modal-only"), 500);
+// Print just the open report card, including when the browser starts printing
+// from its menu or keyboard shortcut. Keep the selection for the whole print dialog.
+function prepareReportPrint() {
+  const modal = document.getElementById("reportModal");
+  document.body.classList.toggle("printing-modal-only", !!modal && !modal.classList.contains("hidden"));
 }
+window.addEventListener("beforeprint", prepareReportPrint);
+window.addEventListener("afterprint", () => document.body.classList.remove("printing-modal-only"));
+function printReport() { window.print(); }
 
 // Downloads the same report as an actual .pdf file rather than going
 // through the browser's print dialog. Which report depends on what's on
@@ -735,6 +831,7 @@ let downloadingReportPDF = false;
 async function downloadReportPDF(button) {
   if (!VIEWED_REPORT || downloadingReportPDF) return;
   const report = VIEWED_REPORT;
+  const className = report.className || CURRENT_REPORT?.className || "Class report";
   const modalOpen = !document.getElementById("reportModal").classList.contains("hidden");
   const student = modalOpen && MODAL_STUDENT
     ? MODAL_STUDENT
@@ -747,12 +844,9 @@ async function downloadReportPDF(button) {
     button.textContent = "Preparing PDF…";
   }
   try {
-    const [, cls] = await Promise.all([
-      t29LoadScript("pdf-report.js?v=c833098a"),
-      student ? null : getClassCached(CLASS_CODE)
-    ]);
+    await t29LoadScript("pdf-report.js?v=383a661d");
     if (student) downloadStudentReportPDF(student, report);
-    else downloadClassReportPDF(report, (cls && cls.name) || "Class report");
+    else downloadClassReportPDF(report, className);
   } catch (e) {
     t29Toast("Couldn’t download the PDF. Please try again.");
   } finally {
@@ -767,16 +861,18 @@ async function downloadReportPDF(button) {
 function reportToRows(report) {
   const rows = [["Name", "Username", "Net worth", "Cash", "Savings", "Term deposits", "KiwiSaver", "Gambling account", "Invested", "Property", "Vehicles", "Store items",
     "Owed", "Income (this month)", "Saved/invested (see accounting version; net in v2)", "Spent (this month)", "Borrowed (this month)", "Savings rate %", "Top expense category", "Top expense amount",
-    "Income (all-time)", "Saved/invested (all-time; net in v2)", "Spent (all-time)", "Borrowed (all-time)", "Returned money/sale proceeds (this month)", "Accounting version", "Earlier history complete", "Returned money/sale proceeds (all-time)", "Period start (NZ)", "Period end (NZ)", "Classroom crises this month"]];
+    "Income (all-time)", "Saved/invested (all-time; net in v2)", "Spent (all-time)", "Borrowed (all-time)", "Returned money/sale proceeds (this month)", "Accounting version", "Earlier history complete", "Returned money/sale proceeds (all-time)", "Period start (NZ)", "Period end (NZ)", "Coverage", "Classroom crises this month"]];
+  const coverage = reportCoverageNote(report);
   (report.students || []).forEach(s => rows.push([
     s.name, s.username, s.netWorth, s.balance, s.savings, s.termDeposits, s.kiwiSaver || 0, s.gamblingBalance || 0, s.invested, s.propertyValue, s.vehicleValue, s.storeValue,
-    s.owed, s.incomeTotal, s.savedTotal, s.spentTotal, s.borrowedTotal, s.savingsRate === null ? "" : s.savingsRate,
+    s.owed, s.incomeTotal, s.savedTotal, s.spentTotal, s.borrowedTotal, Number.isFinite(s.savingsRate) ? s.savingsRate : "",
     s.topExpenseCategory ? s.topExpenseCategory.category : "", s.topExpenseCategory ? s.topExpenseCategory.amount : "",
     s.lifetimeIncomeTotal, s.lifetimeSavedTotal, s.lifetimeSpentTotal, s.lifetimeBorrowedTotal,
     s.returnedTotal ?? "", s.accountingVersion || 1, s.historyComplete === false ? "No" : s.accountingVersion === 2 ? "Yes" : "Unknown",
     s.lifetimeReturnedTotal ?? "", report.periodStart ? nzDateKey(new Date(report.periodStart)) : "", report.periodEnd ? nzDateKey(new Date(report.periodEnd)) : "",
-    (s.crisisEvents || []).map(e => `${e.day} ${e.name} (${e.summary})`).join(" | ")
+    coverage, (s.crisisEvents || []).map(e => `${e.day} ${e.name} (${e.summary})`).join(" | ")
   ]));
+  if (coverage && rows.length === 1) rows.push([...Array(rows[0].length - 2).fill(""), coverage, ""]);
   return rows;
 }
 

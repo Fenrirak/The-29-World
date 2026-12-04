@@ -345,7 +345,7 @@ function pdfStudentReport(doc, s, report) {
   else doc.trend(trendPts);
   doc.chips([
     { label: "Net worth", value: fmtMoney(s.netWorth), color: "navy" },
-    { label: "Savings rate", value: s.savingsRate === null ? "-" : s.savingsRate + "%", color: "mint" },
+    { label: "Savings rate", value: Number.isFinite(s.savingsRate) ? s.savingsRate + "%" : "-", color: "mint" },
     { label: "Income this month", value: fmtMoney(s.incomeTotal), color: "gold" },
     { label: "Biggest expense", value: s.topExpenseCategory ? s.topExpenseCategory.category : "-",
       sub: s.topExpenseCategory ? fmtMoney(s.topExpenseCategory.amount) : "", color: "coral" }
@@ -397,7 +397,7 @@ function pdfStudentReport(doc, s, report) {
         : `${l.rate}%/wk   ${l.termWeeks} wk   due ${l.dueDate || "-"}`);
       const status = l.status === "active"
         ? `Active - ${fmtMoney(l.owed)} owed`
-        : (l.onTime === null ? "Paid off" : l.onTime ? "Paid off on time" : "Paid off late");
+        : (typeof l.onTime !== "boolean" ? "Paid off" : l.onTime ? "Paid off on time" : "Paid off late");
       doc.row(left, status, { rule: true });
     });
   }
@@ -423,15 +423,17 @@ function downloadClassReportPDF(report, className) {
   );
 
   const students = (report.students || []).slice().sort((a, b) => b.netWorth - a.netWorth);
+  const coverage = reportCoverageNote(report);
+  if (coverage) doc.para(coverage);
   if (!students.length) {
     doc.heading("Students");
-    doc.para("No students in this class yet.");
+    doc.para(coverage ? "No student records are available to show." : "No students in this class yet.");
     pdfSave(doc, `class-report-${pdfSafeName(className)}.pdf`);
     return;
   }
 
   const totalNet = students.reduce((t, s) => t + s.netWorth, 0);
-  const rated = students.filter(s => s.savingsRate !== null);
+  const rated = students.filter(s => Number.isFinite(s.savingsRate));
   doc.chips([
     { label: "Students", value: String(students.length), color: "navy" },
     { label: "Total net worth", value: fmtMoney(totalNet), color: "gold" },
@@ -444,7 +446,7 @@ function downloadClassReportPDF(report, className) {
   doc.heading("Class summary");
   doc.row("Student", "Net worth", { bold: true, rule: true, color: PDF_COLORS.muted });
   students.forEach(s => {
-    const detail = `${s.name}   (savings rate ${s.savingsRate === null ? "-" : s.savingsRate + "%"}` +
+    const detail = `${s.name}   (savings rate ${Number.isFinite(s.savingsRate) ? s.savingsRate + "%" : "-"}` +
       `${s.topExpenseCategory ? ", top spend " + s.topExpenseCategory.category : ""})`;
     doc.row(detail, fmtMoney(s.netWorth), { rule: true });
   });

@@ -13,6 +13,8 @@
 let QG_QUIZ = null;      // the quiz currently open in the popup
 let QG_CONTEXT = null;   // { moduleKey, href, alsoLifestyleLocked }
 let QG_SUBMITTING = false;
+let QG_OPENING = false;
+let QG_RETURN_FOCUS = null;
 
 function qgEsc(s) {
   return String(s === undefined || s === null ? "" : s)
@@ -27,17 +29,22 @@ function qgModuleLabel(key) {
 
 // The quiz standing between this student and `moduleKey`: the first active
 // one attached to that module they haven't passed yet.
-function qgFindQuiz(cls, user, moduleKey) {
+function qgFindQuiz(cls, user, moduleKey, quizId) {
   return (cls.quizzes || []).find(q => {
-    if (!q.active || q.moduleKey !== moduleKey) return false;
+    if (!q.active || q.moduleKey !== moduleKey || (quizId && q.id !== quizId)) return false;
     const r = quizResultFor(user, q.id);
     return !r || !r.passed;
   }) || null;
 }
 
 function qgCloseGate() {
+  if (QG_SUBMITTING) return;
   const el = document.getElementById("t29QuizGate");
   if (el) el.remove();
+  const practice = QG_CONTEXT?.quizId && !QG_CONTEXT.moduleKey && qgPracticeButton(QG_CONTEXT.quizId);
+  const focus = practice || (QG_RETURN_FOCUS?.isConnected ? QG_RETURN_FOCUS : null);
+  if (focus) focus.focus();
+  QG_RETURN_FOCUS = null;
   QG_QUIZ = null;
   QG_CONTEXT = null;
   QG_SUBMITTING = false;
@@ -47,24 +54,37 @@ function qgOverlayHtml(inner) {
   return `<div class="anw-modal-card qg-card">${inner}</div>`;
 }
 
-async function t29OpenQuizGate(moduleKey, opts) {
-  opts = opts || {};
-  if (document.getElementById("t29QuizGate")) return; // already open
-  const session = await getSessionUser();
-  if (!session || session.role !== "student" || session._studentView) return; // student view is never gated (quizzes can't be submitted there)
-  const cls = withNewModuleDefaults(await getClassCached(session.classCode));
-  const me = Object.assign({ username: session.username }, await getUserCached(session.username));
-  const quiz = qgFindQuiz(cls, me, moduleKey);
+async function t29OpenQuizGate(moduleKey, opts = {}) {
+  await qgOpen({ ...opts, moduleKey });
+}
 
-  if (!quiz) {
-    // Gate is on for this module but there's no quiz they can sit (the
-    // teacher paused or deleted it) — don't leave them staring at nothing.
-    alert(MODULE_LOCK_MESSAGE.quiz);
-    return;
-  }
+async function qgOpen(context) {
+  if (QG_OPENING || document.getElementById("t29QuizGate")) return;
+  QG_OPENING = true;
+  const returnFocus = document.activeElement;
+  try {
+    const session = await getSessionUser();
+    if (!session || session.role !== "student" || session._studentView) return;
+    const [raw, me] = await Promise.all([getClass(session.classCode), getUser(session.username)]);
+    if (!raw || !me) return;
+    const cls = withNewModuleDefaults(raw);
+    const quiz = context.moduleKey ? qgFindQuiz(cls, me, context.moduleKey, context.quizId)
+      : cls.quizzes.find(q => q.id === context.quizId && q.active && !quizModuleKey(q));
+    if (!quiz) {
+      await t29Alert("This quiz is no longer available. Reload the page to refresh your quizzes.");
+      return;
+    }
+    QG_RETURN_FOCUS = returnFocus;
+    qgShowQuiz(quiz, { ...context, session });
+  } catch {
+    await t29Alert("Couldn’t open this quiz. Check your connection and try again.");
+  } finally { QG_OPENING = false; }
+}
 
+function qgShowQuiz(quiz, context) {
+  const moduleKey = context.moduleKey;
   QG_QUIZ = quiz;
-  QG_CONTEXT = { moduleKey, href: opts.href || "", alsoLifestyleLocked: !!opts.alsoLifestyleLocked };
+  QG_CONTEXT = context;
 
   const overlay = document.createElement("div");
   overlay.id = "t29QuizGate";
@@ -72,29 +92,75 @@ async function t29OpenQuizGate(moduleKey, opts) {
   overlay.innerHTML = qgOverlayHtml(`
     <div class="qg-head">
       <div>
-        <p class="qg-kicker">${icon("lock", 12)} ${qgEsc(qgModuleLabel(moduleKey))} is locked</p>
-        <h3 class="qg-title">${qgEsc(quiz.title)}</h3>
+        <p class="qg-kicker">${moduleKey ? `${icon("lock", 12)} ${qgEsc(qgModuleLabel(moduleKey))} is locked` : "Practice quiz"}</p>
+        <h3 class="qg-title" id="qgTitle" tabindex="-1">${qgEsc(quiz.title)}</h3>
         ${quiz.description ? `<p class="qg-desc">${qgEsc(quiz.description)}</p>` : ""}
       </div>
       <button class="btn small secondary" type="button" onclick="qgCloseGate()">Close</button>
     </div>
-    <p class="qg-meta">${quiz.questions.length} ${quiz.questions.length === 1 ? "question" : "questions"} · you need ${quiz.passMark}% to unlock ${qgEsc(qgModuleLabel(moduleKey))}${quiz.deadline ? ` · due ${qgEsc(quizDeadlineLabel(quiz.deadline))}${quizDeadlineState(quiz) === "overdue" ? " (overdue)" : ""}` : ""}${quiz.reward > 0 ? ` · ${fmtMoney(quiz.reward)} bonus the first time you pass` : ""}</p>
-    <div id="qgResult"></div>
+    <p class="qg-meta">${quiz.questions.length} ${quiz.questions.length === 1 ? "question" : "questions"} · you need ${quiz.passMark}% to pass${quiz.deadline ? ` · due ${qgEsc(quizDeadlineLabel(quiz.deadline))}${quizDeadlineState(quiz) === "overdue" ? " (overdue)" : ""}` : ""}${quiz.reward > 0 ? ` · ${fmtMoney(quiz.reward)} bonus the first time you pass` : ""}</p>
+    <div id="qgResult" tabindex="-1"></div>
     <div id="qgBody">${qgQuestionsHtml(quiz)}</div>
-    <div id="qgMsg"></div>
+    <div id="qgMsg" role="status"></div>
     <div class="qg-actions">
       <button class="btn gold" type="button" id="qgSubmit" onclick="qgSubmit()">Submit answers</button>
       <button class="btn secondary" type="button" id="qgRetry" style="display:none;" onclick="qgRetry()">Try again</button>
       <button class="btn mint" type="button" id="qgContinue" style="display:none;" onclick="qgContinue()">Continue</button>
     </div>
   `);
+  const dialog = overlay.firstElementChild;
+  dialog.setAttribute("role", "dialog");
+  dialog.setAttribute("aria-modal", "true");
+  dialog.setAttribute("aria-labelledby", "qgTitle");
+  dialog.addEventListener("keydown", event => {
+    if (event.key === "Escape") { event.stopPropagation(); qgCloseGate(); }
+    if (event.key !== "Tab") return;
+    const controls = [...dialog.querySelectorAll("button:not(:disabled), input:not(:disabled)")].filter(el => el.offsetWidth);
+    if (!controls.length) return;
+    const first = controls[0], last = controls.at(-1);
+    if (event.shiftKey && (!controls.includes(document.activeElement) || document.activeElement === first)) {
+      event.preventDefault(); last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault(); first.focus();
+    }
+  });
   overlay.addEventListener("click", e => { if (e.target === overlay) qgCloseGate(); });
   document.body.appendChild(overlay);
+  dialog.querySelector("#qgTitle").focus();
+}
+
+function renderPracticeQuizzes(me, cls) {
+  const section = document.getElementById("practiceQuizzes");
+  const list = document.getElementById("practiceQuizList");
+  const quizzes = me.role === "student" && !t29SvActive() ? (cls.quizzes || []).filter(q => q.active && !quizModuleKey(q)) : [];
+  section.classList.toggle("hidden", !quizzes.length);
+  const state = JSON.stringify(quizzes.map(q => [q.id, q.title, !!quizResultFor(me, q.id)?.passed]));
+  if (list.dataset.quizState === state) return;
+  list.dataset.quizState = state;
+  const activeQuiz = document.activeElement?.dataset.practiceQuiz;
+  list.replaceChildren(...quizzes.map(q => {
+    const item = document.createElement("li");
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "btn small secondary";
+    button.dataset.practiceQuiz = q.id;
+    button.textContent = q.title;
+    button.addEventListener("click", () => qgOpen({ quizId: q.id }));
+    const status = document.createElement("span");
+    if (quizResultFor(me, q.id)?.passed) status.textContent = " Passed";
+    item.append(button, status);
+    return item;
+  }));
+  if (activeQuiz) [...list.querySelectorAll("button")].find(b => b.dataset.practiceQuiz === activeQuiz)?.focus();
+}
+
+function qgPracticeButton(quizId) {
+  return [...document.querySelectorAll("#practiceQuizList button")].find(button => button.dataset.practiceQuiz === quizId);
 }
 
 // Opens the quiz for a module from anywhere (e.g. a notification), and
 // goes to that module's page once it's passed.
-async function t29OpenQuizForModule(moduleKey) {
+async function t29OpenQuizForModule(moduleKey, quizId) {
   const session = await getSessionUser();
   if (!session || session.role !== "student" || session._studentView) return;
   const link = document.querySelector(`nav a[data-module="${moduleKey}"]`);
@@ -104,7 +170,7 @@ async function t29OpenQuizForModule(moduleKey) {
     if (link) window.location.href = link.getAttribute("href");
     return;
   }
-  t29OpenQuizGate(moduleKey, { href: link ? link.getAttribute("href") : "", alsoLifestyleLocked: reasons[moduleKey] === "both" });
+  await t29OpenQuizGate(moduleKey, { href: link ? link.getAttribute("href") : "", quizId, alsoLifestyleLocked: reasons[moduleKey] === "both" });
 }
 
 function qgQuestionsHtml(quiz) {
@@ -147,6 +213,7 @@ function qgContinue() {
   const ctx = QG_CONTEXT;
   qgCloseGate();
   if (!ctx) return;
+  if (!ctx.moduleKey) return;
   if (ctx.alsoLifestyleLocked) {
     alert("Quiz passed. This module is still locked by your lifestyle rating, though. Ask your teacher what's needed to raise it.");
     if (document.getElementById("t29PageLock")) window.location.reload(); // refresh the cover so it says the right thing
@@ -158,9 +225,7 @@ function qgContinue() {
 
 async function qgSubmit() {
   if (!QG_QUIZ || QG_SUBMITTING) return;
-  const session = await getSessionUser();
-  if (!session) return;
-
+  const { session } = QG_CONTEXT;
   const answers = Object.create(null);
   let unanswered = 0;
   QG_QUIZ.questions.forEach(q => {
@@ -168,14 +233,13 @@ async function qgSubmit() {
     if (checked) answers[q.id] = Number(checked.value);
     else unanswered++;
   });
-  if (unanswered > 0 && !await t29Confirm(`${unanswered} ${unanswered === 1 ? "question is" : "questions are"} still blank. They'll be marked wrong. Submit anyway?`)) return;
-
   QG_SUBMITTING = true;
   const btn = document.getElementById("qgSubmit");
   btn.disabled = true;
   let res;
   try {
-    res = await submitQuizAttempt(session.username, session.classCode, QG_QUIZ.id, answers);
+    if (unanswered > 0 && !await t29Confirm(`${unanswered} ${unanswered === 1 ? "question is" : "questions are"} still blank. They'll be marked wrong. Submit anyway?`)) return;
+    res = await submitQuizAttempt(session.username, session.classCode, QG_QUIZ.id, answers, QG_QUIZ);
   } catch {
     res = { ok: false, error: "Couldn’t confirm your result. Check your connection and try again." };
   } finally {
@@ -184,15 +248,17 @@ async function qgSubmit() {
   }
   if (!res.ok) {
     document.getElementById("qgMsg").innerHTML = `<div class="error-msg">${qgEsc(res.error)}</div>`;
+    if (res.changed) btn.disabled = true;
     return;
   }
 
-  const moduleName = qgModuleLabel(QG_CONTEXT.moduleKey);
-  document.getElementById("qgResult").innerHTML = `
+  const moduleName = QG_CONTEXT.moduleKey ? qgEsc(qgModuleLabel(QG_CONTEXT.moduleKey)) : "";
+  const result = document.getElementById("qgResult");
+  result.innerHTML = `
     <div class="quiz-score ${res.passed ? "pass" : "fail"}">
       <span class="big">${res.pct}%</span>
       <span class="txt">
-        ${res.correct} out of ${res.total} correct: ${res.passed ? `${qgEsc(moduleName)} is unlocked!` : `you need ${res.passMark}% to unlock ${qgEsc(moduleName)}.`}<br>
+        ${res.correct} out of ${res.total} correct. ${res.passed ? `Quiz passed.${res.remaining ? ` You have another quiz to pass for ${moduleName}.` : ""}` : `You need ${res.passMark}% to pass.`}<br>
         ${res.passed
           ? (res.reward > 0 ? `${fmtMoney(res.reward)} bonus paid into your account.` : "Have a look at the explanations below if you like, then carry on.")
           : "Read the explanations below, then have another go, as many times as you need."}
@@ -224,7 +290,12 @@ async function qgSubmit() {
   document.getElementById("qgSubmit").style.display = "none";
   document.getElementById("qgRetry").style.display = res.passed ? "none" : "";
   document.getElementById("qgContinue").style.display = res.passed ? "" : "none";
-  document.getElementById("qgResult").scrollIntoView({ behavior: "smooth", block: "center" });
+  result.focus({ preventScroll: true });
+  result.scrollIntoView({ behavior: "smooth", block: "center" });
+  if (QG_CONTEXT.quizId && !QG_CONTEXT.moduleKey && res.passed) {
+    const status = qgPracticeButton(QG_CONTEXT.quizId)?.nextElementSibling;
+    if (status) status.textContent = " Passed";
+  }
 }
 
 /* ---------------- Locked module pages ----------------

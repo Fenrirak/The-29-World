@@ -106,7 +106,8 @@
       }
     } else {
       for (const [id, sheet] of Object.entries(options.legacy?.sheets || {})) {
-        if (safeId(id)) state.pending[id] = { ...payload({ kind: "sheet", sheet }, id), mutationId: makeId(), baseRevision: 0, migration: true };
+        const draft = safeId(id) && payload({ kind: "sheet", sheet }, id);
+        if (draft) state.pending[id] = { ...draft, mutationId: makeId(), baseRevision: 0, migration: true };
       }
       for (const id of options.legacy?.hidden || []) {
         if (safeId(id)) state.pending[id] = { kind: "hidden", sheet: null, mutationId: makeId(), baseRevision: 0, migration: true };
@@ -144,7 +145,7 @@
       return db.runTransaction(async tx => {
         const ref = col.doc(id), snap = await tx.get(ref);
         const remote = snap.exists ? record(snap.data(), id) : null;
-        if (snap.exists && !remote) throw new Error("Unsupported worksheet record");
+        if (snap.exists && !remote) throw Object.assign(new Error("Unsupported worksheet record"), { code: "invalid-argument" });
         if (remote?.mutationId === op.mutationId || same(payload(remote, id), payload(op, id))) {
           return { id, saved: remote };
         }
@@ -152,7 +153,9 @@
           if (op.kind !== "sheet") return { id, saved: remote, conflict: !op.migration, stale: true };
           const forkRef = col.doc(forkId), forkSnap = await tx.get(forkRef);
           const existing = forkSnap.exists ? record(forkSnap.data(), forkId) : null;
-          if (forkSnap.exists && existing?.mutationId !== op.mutationId) throw new Error("Worksheet copy id collision");
+          if (forkSnap.exists && existing?.mutationId !== op.mutationId) {
+            throw Object.assign(new Error("Worksheet copy id collision"), { code: "invalid-argument" });
+          }
           const sheet = clone(op.sheet);
           sheet.id = forkId;
           sheet.title = (sheet.title || "Untitled worksheet") + (op.migration ? " (recovered from this device)" : " (conflict copy)");
@@ -167,12 +170,23 @@
     }
     async function drain() {
       let failure = null;
+      const rejected = new Set();
       try {
         while (!stopped && online()) {
-          const id = Object.keys(state.pending)[0];
+          const id = Object.keys(state.pending).find(key => !rejected.has(state.pending[key].mutationId));
           if (!id) break;
           const sent = clone(state.pending[id]); sending = sent.mutationId;
-          const result = await commit(id, sent);
+          let result;
+          try { result = await commit(id, sent); }
+          catch (err) {
+            if (err.code !== "invalid-argument") throw err;
+            // A single rejected worksheet stays in the outbox for editing
+            // or export without preventing other worksheets from syncing.
+            rejected.add(sent.mutationId);
+            failure = error = err;
+            sending = null;
+            continue;
+          }
           const later = state.pending[id]?.mutationId !== sent.mutationId ? state.pending[id] : null;
           if (result.saved) state.heads[id] = result.saved;
           else delete state.heads[id];
@@ -192,8 +206,10 @@
           // Preserve a newer held edit, but update its acknowledged base.
           if (holds.has(id) && !result.conflict) holds.set(id, { revision: result.saved?.revision || 0,
             value: later || result.saved || { kind: "default", sheet: null } });
-          ready = true; error = null; retryDelay = 2000;
-          persist(); removeJournal(sent); sending = null;
+          ready = true; error = failure; retryDelay = 2000;
+          // The acknowledged journal no longer protects any pending work.
+          // Reclaim that space before storing a newer edit's revision.
+          removeJournal(sent); persist(); sending = null;
           emit({ conflict: result.conflict, redirect: result.forkId ? { from: id, to: result.forkId } : null });
         }
       } catch (err) { failure = err; error = err; }

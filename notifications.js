@@ -59,23 +59,26 @@ const NOTIF_MAX = 60;
 const NOTIF_POLL_MS = 120000;
 const NOTIF_CLASS_REFRESH_MS = 4 * 60000;
 const NOTIF_LIVE_DEBOUNCE_MS = 500;
+const NOTIF_HOUR_MS = 3600000;
 
 /* ---------------- Read-state (per device, per student) ---------------- */
 function notifReadKey(username) { return "t29-notif-read-" + username; }
 
 // Latest watermark known to be on the user doc (users/{username}.notifLastRead).
 let NOTIF_REMOTE_READ = 0;
-let NOTIF_REMOTE_WRITE_OK = true; // flips off after a refused/failed write so we don't retry every poll
+let NOTIF_REMOTE_WRITE_OK = true;
+let NOTIF_REMOTE_PENDING = false;
+let NOTIF_PAGE_READ = 0;
 
 // A watermark in the future can only come from a wrong clock. Because the
 // watermark never moves backwards and is shared via Firestore, one such value
 // would mark every new notification as already read on every device until
 // that future time arrives. So anything ahead of the trusted clock is ignored.
 function notifSaneTs(ts) {
-  ts = Number(ts) || 0;
+  ts = Number(ts);
   let now;
   try { now = trustedNow().getTime(); } catch (e) { now = Date.now(); }
-  return ts > now + 60000 ? 0 : ts;
+  return Number.isFinite(ts) && ts > 0 && ts <= now + 60000 ? ts : 0;
 }
 // What "mark read" stamps: when the list on screen was built, NOT "now", so
 // anything that arrived since the last refresh isn't silently marked read.
@@ -87,30 +90,47 @@ function notifReadStamp() {
 }
 
 function notifGetLocalRead(username) {
+  const page = username === NOTIF_USER ? NOTIF_PAGE_READ : 0;
   try {
     const raw = localStorage.getItem(notifReadKey(username));
-    return raw ? notifSaneTs(raw) : 0;
-  } catch (e) {
-    return 0;
-  }
+    return Math.max(page, notifSaneTs(raw));
+  } catch { return page; }
 }
 // Effective watermark = newest of this device's copy and the shared one.
 function notifGetLastRead(username) {
-  return Math.max(notifGetLocalRead(username), NOTIF_REMOTE_READ);
+  return Math.max(notifGetLocalRead(username), username === NOTIF_USER ? NOTIF_REMOTE_READ : 0);
 }
 function notifPushRemoteRead(username, ts) {
-  if (!NOTIF_REMOTE_WRITE_OK || typeof usersCol !== "function" || ts <= NOTIF_REMOTE_READ) return;
-  NOTIF_REMOTE_READ = ts;
-  Promise.resolve()
-    .then(() => usersCol().doc(username).update({ notifLastRead: ts }))
-    .catch(() => { NOTIF_REMOTE_WRITE_OK = false; }); // local copy still holds; best-effort
+  if (!NOTIF_REMOTE_WRITE_OK || NOTIF_REMOTE_PENDING || typeof fdb === "undefined" || ts <= NOTIF_REMOTE_READ) return;
+  NOTIF_REMOTE_PENDING = true;
+  return Promise.resolve().then(() => {
+    const ref = usersCol().doc(username);
+    return fdb.runTransaction(async tx => {
+      const user = await tx.get(ref);
+      if (!user.exists) return null;
+      const current = notifSaneTs(user.data().notifLastRead);
+      if (current >= ts) return current;
+      tx.update(ref, { notifLastRead: ts });
+      return ts;
+    });
+  }).then(committed => {
+    NOTIF_REMOTE_PENDING = false;
+    if (committed === null || username !== NOTIF_USER) return;
+    NOTIF_REMOTE_READ = Math.max(NOTIF_REMOTE_READ, committed);
+    const latest = notifGetLocalRead(username);
+    if (latest > NOTIF_REMOTE_READ) notifPushRemoteRead(username, latest);
+  }).catch(err => {
+    NOTIF_REMOTE_PENDING = false;
+    // Transient failures can retry on the next refresh or reconnect.
+    if (err?.code === "permission-denied") NOTIF_REMOTE_WRITE_OK = false;
+  });
 }
 function notifSetLastRead(username, ts) {
   const prev = notifGetLastRead(username);
-  if (ts <= prev) return; // watermark only ever moves forward
+  if (ts <= prev || !NOTIF_ITEMS.some(n => n.ts > prev && n.ts <= ts)) return;
+  if (username === NOTIF_USER) NOTIF_PAGE_READ = ts;
   try { localStorage.setItem(notifReadKey(username), String(ts)); } catch (e) { /* private mode — fine */ }
-  // Only touch Firestore if something was genuinely unread.
-  if (NOTIF_ITEMS.some(n => (n.ts || 0) > prev)) notifPushRemoteRead(username, ts);
+  notifPushRemoteRead(username, ts);
 }
 
 /* ---------------- Time helpers ----------------
@@ -119,18 +139,16 @@ function notifSetLastRead(username, ts) {
    with the start of the current NZ day means each one counts as unread
    once per day and then goes quiet, instead of either nagging forever or
    never showing up at all. */
-function notifTodayStartMs() {
-  // BUGFIX: this used to read hour/minute from the trusted, server-
-  // corrected clock (nzHourMinute() defaults to trustedNow()) but then
-  // anchor the actual subtraction to a fresh, UNCORRECTED `new Date()` —
-  // so on exactly the drifting-device-clock case the data layer's own
-  // trustedNow() exists to fix (see the BUGFIX comment above it), this
-  // silently produced a "day start" as wrong as that device's clock was,
-  // which then fed into every notification's timestamp. Deriving
-  // hour/minute/seconds from the SAME trusted instant fixes that.
-  const now = trustedNow();
-  const { hour, minute } = nzHourMinute(now);
-  return now.getTime() - ((hour * 3600 + minute * 60 + now.getSeconds()) * 1000);
+let NOTIF_DAY_START = { key: "", ms: 0 };
+function notifTodayStartMs(today = nzDateKey()) {
+  if (NOTIF_DAY_START.key !== today) NOTIF_DAY_START = { key: today, ms: nzTimeToMs(today, 0) };
+  return NOTIF_DAY_START.ms;
+}
+
+function notifDaysUntil(today, due) {
+  if (typeof due !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(due)) return NaN;
+  const date = new Date(dateKeyToUTC(due));
+  return date.toISOString().slice(0, 10) === due ? daysBetweenKeys(today, due) : NaN;
 }
 
 function notifRelativeTime(ts) {
@@ -157,8 +175,8 @@ function notifLoanItems(me) {
   const out = [];
   (me.loans || []).filter(l => l.status === "active").forEach(l => {
     if (!l.dueDate) return;
-    const days = daysBetweenKeys(today, l.dueDate);
-    if (days > 3) return; // only start nagging inside the last few days
+    const days = notifDaysUntil(today, l.dueDate);
+    if (!Number.isFinite(days) || days > 3) return;
     let title, tone;
     if (days < 0) { tone = "coral"; title = `Loan overdue by ${Math.abs(days)} ${Math.abs(days) === 1 ? "day" : "days"}`; }
     else if (days === 0) { tone = "coral"; title = "Loan due today"; }
@@ -187,9 +205,10 @@ function notifCardItems(me, cls) {
 function notifCardItem(me, cls, card, idSuffix, cardName) {
   if (!card || !card.stmt) return null;
   const s = card.stmt, owe = cardStmtRemaining(card);
-  if (owe <= 0) return null;
+  if (!(owe > 0)) return null;
   const today = nzDateKey();
-  const days = daysBetweenKeys(today, s.dueKey);
+  const days = notifDaysUntil(today, s.dueKey);
+  if (!Number.isFinite(days)) return null;
   const pen = cls && cls.lifestyleConfig && cls.lifestyleConfig.creditCard;
   const penNote = pen && pen.enabled && pen.perAmount > 0 && pen.points > 0 ? " Until it's paid it costs you lifestyle points." : "";
   let title, tone, body, id, ts;
@@ -206,28 +225,38 @@ function notifCardItem(me, cls, card, idSuffix, cardName) {
 }
 
 function notifMortgageItems(me, cls) {
-  const dayStart = notifTodayStartMs();
+  const now = trustedNow();
+  const today = nzDateKey(now);
+  const week = isoWeekKey(now);
+  const dayStart = notifTodayStartMs(today);
+  const onDueDay = (cls.mortgageDay || "Fri") === nzDayName(now);
+  const payable = isMortgagePayableNow(cls) || cls.mortgageForceDueWeek === week;
   const out = [];
   (cls.properties || []).forEach(p => {
     if (p.owner !== me.username || !p.mortgage || p.mortgage.weeksLeft <= 0) return;
-    if (!isMortgagePaymentOverdue(p, cls)) return;
-    // It can only be paid on the mortgage day (or a week the teacher made
-    // it due) — after that it's a missed payment to know about, not
-    // something they can still do.
-    const payable = (cls.mortgageDay || "Fri") === nzDayName() || cls.mortgageForceDueWeek === isoWeekKey();
+    if (p.mortgage.purchaseWeekKey === week || p.mortgage.lastWeekPaid === week) return;
+    if (!payable && !isMortgagePaymentOverdue(p, cls)) return;
     out.push(payable ? {
-      id: "mortgage-" + p.id + "-" + nzDateKey(), ts: dayStart, icon: "house", tone: "coral",
-      title: "Mortgage payment due today: " + p.name,
-      body: `${fmtMoney(mortgageWeekAmount(p.mortgage).total)} this week, ${p.mortgage.weeksLeft} ${p.mortgage.weeksLeft === 1 ? "week" : "weeks"} left to run.`,
+      id: "mortgage-" + p.id + "-" + today, ts: dayStart, icon: "house", tone: "coral",
+      title: `${onDueDay ? "Mortgage payment due today" : "Mortgage payment due this week"}: ${p.name}`,
+      body: `${fmtMoney(mortgageWeekAmount(p.mortgage).total)}. You can pay until the end of Sunday, New Zealand time.`,
       href: "property.html", action: true
     } : {
-      id: "mortgage-missed-" + p.id + "-" + nzDateKey(), ts: dayStart, icon: "house", tone: "coral",
+      id: "mortgage-missed-" + p.id + "-" + today, ts: dayStart, icon: "house", tone: "coral",
       title: "Missed mortgage payment: " + p.name,
-      body: `It could only be paid on ${DAY_FULL[cls.mortgageDay || "Fri"]}. Your teacher can see it was missed.`,
+      body: "Last week's payment window has closed. Your teacher can see the missed payment.",
       href: "property.html"
     });
   });
   return out;
+}
+
+function notifRentTiming(lease, rentDay, overdue) {
+  const now = trustedNow();
+  const week = isoWeekKey(now);
+  if (propertyLeaseStartWeek(lease) === week || lease.rentLastWeekPaid === week) return null;
+  if ((rentDay || "Fri") === nzDayName(now)) return "due";
+  return overdue() ? "missed" : null;
 }
 
 // Covers both sides of a classmate rental: a tenant with rent due/overdue,
@@ -239,10 +268,9 @@ function notifPropertyRentalItems(me, cls) {
   const out = [];
   (cls.properties || []).forEach(p => {
     if (p.sublet && p.sublet.tenant === me.username) {
-      if (isSubletRentOverdue(p, cls)) {
-        // Rent can only be paid on its day (see payTenantRent).
-        const payable = (p.rentDay || "Fri") === nzDayName();
-        out.push(payable ? {
+      const timing = notifRentTiming(p.sublet, p.rentDay, () => isSubletRentOverdue(p, cls));
+      if (timing) {
+        out.push(timing === "due" ? {
           id: "rent-" + p.id + "-" + nzDateKey(), ts: dayStart, icon: "house", tone: "coral",
           title: "Rent due today: " + p.name,
           body: `${fmtMoney(p.sublet.price)} this week, renting from a classmate.`,
@@ -288,10 +316,9 @@ function notifNpcRentalItems(me, cls) {
   const out = [];
   (cls.npcProperties || []).forEach(p => {
     if (p.tenant !== me.username) return;
-    if (!isNpcRentOverdue(p)) return;
-    // Rent can only be paid on its day (see payNpcRent).
-    const payable = (p.rentDay || "Fri") === nzDayName();
-    out.push(payable ? {
+    const timing = notifRentTiming(p, p.rentDay, () => isNpcRentOverdue(p));
+    if (!timing) return;
+    out.push(timing === "due" ? {
       id: "npc-rent-" + p.id + "-" + nzDateKey(), ts: dayStart, icon: "building", tone: "coral",
       title: "Rent due today: " + p.name,
       body: `${fmtMoney(p.rentPerWeek)} this week, renting from the school.`,
@@ -306,31 +333,41 @@ function notifNpcRentalItems(me, cls) {
   return out;
 }
 
-function notifTermDepositItems(me) {
+function notifTermDepositItems(me, cls) {
   const today = nzDateKey();
   const dayStart = notifTodayStartMs();
   return (me.termDeposits || []).map(d => {
-    const days = daysBetweenKeys(today, d.matureDate);
-    if (days < 0 || days > 2) return null;
+    const days = notifDaysUntil(today, d.matureDate);
+    if (!Number.isFinite(days) || days < 0 || days > 2) return null;
+    const terms = termDepositPlanFor(d, cls);
     return {
       id: "td-" + d.id + "-" + today, ts: dayStart, icon: "sprout", tone: "lilac",
       title: days === 0 ? "Term deposit matures today" : `Term deposit matures in ${days} ${days === 1 ? "day" : "days"}`,
-      body: `${d.plan.name}: ${fmtMoney(d.amount)} locked in at ${d.plan.rate}%.`,
+      body: `${terms?.name || "Term deposit"}: ${fmtMoney(d.amount)}.${Number.isFinite(terms?.rate) ? ` Interest rate is ${terms.rate}%.` : ""}`,
       href: "termdeposit.html"
     };
   }).filter(Boolean);
 }
 
 function notifMarketItems(me, cls) {
-  const dayStart = notifTodayStartMs();
+  const today = nzDateKey();
+  const stamps = new Map([[today, notifTodayStartMs(today)]]);
   const out = [];
   const moves = (cls.companies || []).map(co => {
     const h = co.history || [];
-    if (h.length < 2) return null;
+    const date = co.realSymbol ? co.quoteDate : Array.isArray(co.historyDates) && co.historyDates.at(-1);
+    if (!Array.isArray(h) || h.length < 2) return null;
+    if (co.realSymbol) {
+      // An overseas close can arrive on the following NZ day. Keep one row per
+      // actual closing date, including over the weekend, and label it with that date.
+      const age = -notifDaysUntil(today, date);
+      if (!(age >= 0 && age <= 3)) return null;
+    } else if (date !== today) return null;
     const prev = h[h.length - 2], now = h[h.length - 1];
-    if (!prev) return null;
+    if (!(prev > 0) || !Number.isFinite(now)) return null;
     const pct = ((now - prev) / prev) * 100;
-    return { co, pct, shares: (co.holders || {})[me.username] || 0 };
+    if (!stamps.has(date)) stamps.set(date, notifTodayStartMs(date));
+    return { co, date, ts: stamps.get(date), pct, shares: (co.holders || {})[me.username] || 0 };
   }).filter(Boolean);
 
   const mine = moves.filter(m => m.shares > 0 && Math.abs(m.pct) >= 1);
@@ -342,9 +379,9 @@ function notifMarketItems(me, cls) {
   mine.forEach(m => {
     const up = m.pct > 0;
     out.push({
-      id: "mkt-" + m.co.id + "-" + nzDateKey(), ts: dayStart, quiet: true, icon: "chart", tone: up ? "mint" : "coral",
+      id: "mkt-" + m.co.id + "-" + m.date, ts: m.ts, quiet: true, icon: "chart", tone: up ? "mint" : "coral",
       title: `${m.co.name} share price ${up ? "rose" : "fell"} ${Math.abs(m.pct).toFixed(1)}%`,
-      body: `Now ${fmtMoney(m.co.price)} a share. You hold ${m.shares} ${m.shares === 1 ? "share" : "shares"}: ${fmtMoney(m.shares * m.co.price)}.`,
+      body: `${m.co.realSymbol ? `${cardDateLabel(m.date)} close` : "Now"} ${fmtMoney(m.co.price)} a share. You hold ${m.shares} ${m.shares === 1 ? "share" : "shares"}: ${fmtMoney(m.shares * m.co.price)}.`,
       href: "market.html"
     });
   });
@@ -356,9 +393,10 @@ function notifMarketItems(me, cls) {
     if (Math.abs(top.pct) >= 2) {
       const up = top.pct > 0;
       out.push({
-        id: "mkt-top-" + top.co.id + "-" + nzDateKey(), ts: dayStart, quiet: true, icon: "chart", tone: up ? "mint" : "coral",
-        title: `${top.co.name} ${up ? "rose" : "fell"} ${Math.abs(top.pct).toFixed(1)}% today`,
-        body: `Today's biggest mover on the class market. Now ${fmtMoney(top.co.price)} a share.`,
+        id: "mkt-top-" + top.co.id + "-" + top.date, ts: top.ts, quiet: true, icon: "chart", tone: up ? "mint" : "coral",
+        title: `${top.co.name} ${up ? "rose" : "fell"} ${Math.abs(top.pct).toFixed(1)}%${top.co.realSymbol ? "" : " today"}`,
+        body: top.co.realSymbol ? `${cardDateLabel(top.date)} close: ${fmtMoney(top.co.price)} a share.`
+          : `Today's biggest mover on the class market. Now ${fmtMoney(top.co.price)} a share.`,
         href: "market.html"
       });
     }
@@ -370,12 +408,14 @@ function notifMarketItems(me, cls) {
 // day (see payTransportExpenses), so on that day, until it's paid, it's a
 // job for today.
 function notifTransportItems(me, cls) {
-  if ((cls.transportDay || "Fri") !== nzDayName()) return [];
-  if ((me.transportLastWeekPaid || null) === isoWeekKey()) return [];
+  const now = trustedNow();
+  if (transportDueDay(cls) !== nzDayName(now)) return [];
+  if ((me.transportLastWeekPaid || null) === isoWeekKey(now)) return [];
   const amount = transportWeeklyAmount(cls, me).total;
-  if (!(amount > 0)) return [];
+  if (!(amount > 0) || !Number.isSafeInteger(Math.round(amount * 100))) return [];
+  const today = nzDateKey(now);
   return [{
-    id: "transport-" + nzDateKey(), ts: notifTodayStartMs(), icon: "car", tone: "coral",
+    id: "transport-" + today, ts: notifTodayStartMs(today), icon: "car", tone: "coral",
     title: "Transport payment due today",
     body: `${fmtMoney(amount)} for this week. It can only be paid today.`,
     href: "transport.html", action: true
@@ -424,19 +464,21 @@ function notifSideHustleItems(me, cls) {
   if (!sh || !sh.hustleId) return [];
   const hustle = (cls.sideHustles || []).find(h => h.id === sh.hustleId);
   if (!hustle) return [];
-  const today = nzDateKey();
+  const now = trustedNow();
+  const today = nzDateKey(now);
   if (sh.lastCheckin === today) return [];
-  const { hour, minute } = nzHourMinute();
+  const { hour, minute } = nzHourMinute(now);
   if (hour !== sh.checkinHour || minute > 15) return [];
-  const payDay = sideHustleLiveStreak(sh, today) + 1; // the streak day this check-in would be
-  const payNow = sideHustlePay(hustle, sh.checkinHour, payDay);
-  const bonusNow = sideHustleStreakBonus(hustle, payDay);
+  if (cls.lifestyleLock?.modules?.includes("sidehustle") && isModuleLockedForStudentFromData(cls, me, me.username, "sidehustle")) return [];
+  const quote = sideHustleCheckinQuote(hustle, hour, sideHustleStreakAfterCheckin(sh, today), me);
+  if (!quote) return [];
   return [{
-    id: "sh-" + today, ts: notifTodayStartMs(), icon: "briefcase", tone: "mint",
+    id: "sh-" + today, ts: Math.floor(now.getTime() / NOTIF_HOUR_MS) * NOTIF_HOUR_MS,
+    icon: "briefcase", tone: "mint", directDeviceAlert: true,
     title: "Side hustle check-in is open right now",
     // e.g. "until 4:15pm" (hourLabel gives "4pm", so the minutes go in the middle)
-    body: `${hustle.name}. You have until ${(sh.checkinHour % 12) || 12}:15${sh.checkinHour < 12 ? "am" : "pm"} to check in and get paid ${fmtMoney(payNow)}${bonusNow > 0 ? `, including a ${fmtMoney(bonusNow)} streak bonus` : ""}.`,
-    href: "student.html", action: true
+    body: `${hustle.name}. You have until ${(hour % 12) || 12}:15${hour < 12 ? "am" : "pm"} to check in and get paid ${fmtMoney(quote.amount)}${quote.bonus > 0 ? `, including a ${fmtMoney(quote.bonus)} streak bonus` : ""}.`,
+    href: "student.html#sideHustleCard", action: true
   }];
 }
 
@@ -479,23 +521,24 @@ function notifSideHustleRequestItems(me, cls) {
 function notifQuizItems(me, cls) {
   const dayStart = notifTodayStartMs();
   const today = nzDateKey();
-  const labelOf = key => (LIFESTYLE_LOCKABLE_MODULES.find(m => m.key === key) || {}).label || key;
+  const rank = { overdue: 0, today: 1, upcoming: 2 };
   return (cls.quizzes || []).filter(q => {
-    if (!q.active || !quizModuleKey(q)) return false;
+    if (!q.active || (!quizModuleKey(q) && !q.deadline)) return false;
     const r = quizResultFor(me, q.id);
     return !r || !r.passed;
-  }).sort((a, b) => (quizDeadlineState(b, today) === "overdue") - (quizDeadlineState(a, today) === "overdue")).slice(0, 5).map(q => {
+  }).sort((a, b) => (rank[quizDeadlineState(a, today)] ?? 3) - (rank[quizDeadlineState(b, today)] ?? 3)
+    || (a.deadline || "").localeCompare(b.deadline || "")).slice(0, 5).map(q => {
     const st = quizDeadlineState(q, today);
+    const module = LIFESTYLE_LOCKABLE_MODULES.find(m => m.key === quizModuleKey(q));
     const due = st === "overdue" ? ` It was due ${quizDeadlineLabel(q.deadline)}.`
       : st === "today" ? " It's due today."
       : st === "upcoming" ? ` Due ${quizDeadlineLabel(q.deadline)}.` : "";
     return {
-    id: "quiz-" + q.id + "-" + nzDateKey(), ts: dayStart, icon: "quiz", tone: st === "overdue" || st === "today" ? "coral" : "gold",
+    id: "quiz-" + q.id + "-" + today, ts: dayStart, icon: "quiz", tone: st === "overdue" || st === "today" ? "coral" : "gold",
     title: st === "overdue" ? `Overdue quiz: ${q.title}` : `Quiz to pass: ${q.title}`,
-    body: `Passing this unlocks ${labelOf(q.moduleKey)}. You need ${q.passMark}% or better.${due}`,
-    // Students can't open the Quizzes page (it sends them home), so this
-    // opens the quiz popup right here instead (see quiz-gate.js).
-    onClick: `t29OpenQuizForModule('${q.moduleKey}')`, action: true
+    body: `${module ? `Required for ${module.label}. ` : ""}You need ${q.passMark}% or better.${due}`,
+    ...(module ? { onClick: `t29OpenQuizForModule(${JSON.stringify(module.key)}, ${JSON.stringify(q.id)})` }
+      : { href: "student.html#practiceQuizzes" }), action: true
     };
   });
 }
@@ -503,28 +546,36 @@ function notifQuizItems(me, cls) {
 // Teachers: students who haven't passed a quiz whose deadline has gone by. Derived from the class
 // and its students (nothing is written), and re-read at most every 10 minutes because it needs the
 // whole class's results. The count is part of the id, so one more late student shows as new.
-let NOTIF_TQ = { at: 0, items: [] };
+let NOTIF_TQ = { key: "", expires: 0, items: [], pending: null };
 async function notifTeacherQuizItems(classCode) {
+  const today = nzDateKey();
+  const key = classCode + ":" + today;
   const now = Date.now();
-  if (now - NOTIF_TQ.at < 10 * 60 * 1000) return NOTIF_TQ.items;
-  NOTIF_TQ.at = now;
-  NOTIF_TQ.items = [];
-  try {
-    const cls = withNewModuleDefaults(await getClassCached(classCode));
-    const today = nzDateKey();
-    if (!cls || !(cls.quizzes || []).some(q => q.active && q.deadline && q.deadline < today)) return NOTIF_TQ.items;
-    const rows = quizOverdueRows(cls, await getClassStudents(classCode, cls), today);
-    NOTIF_TQ.items = rows.map(r => {
-      const n = r.students.length, names = r.students.slice(0, 4).map(s => s.name).join(", ");
-      return {
-        id: "tq-" + r.quiz.id + "-" + today + "-" + n, ts: notifTodayStartMs(), icon: "quiz", tone: "coral",
-        title: `${n} ${n === 1 ? "student hasn't" : "students haven't"} passed "${r.quiz.title}"`,
-        body: `Due ${quizDeadlineLabel(r.quiz.deadline)}. ${names}${n > 4 ? ` and ${n - 4} more` : ""}.`,
-        href: "quizzes.html#overdueWrap"
-      };
-    });
-  } catch (e) { NOTIF_TQ.items = []; }
-  return NOTIF_TQ.items;
+  if (NOTIF_TQ.key === key && NOTIF_TQ.pending) return NOTIF_TQ.pending;
+  if (NOTIF_TQ.key === key && now < NOTIF_TQ.expires) return NOTIF_TQ.items;
+  const cache = { key, expires: 0, items: NOTIF_TQ.key === key ? NOTIF_TQ.items : [], pending: null };
+  NOTIF_TQ = cache;
+  cache.pending = notifLoadTeacherQuizItems(classCode, today).then(items => {
+    cache.items = items;
+    cache.expires = now + 10 * 60 * 1000;
+    return items;
+  }).catch(() => cache.items).finally(() => { cache.pending = null; });
+  return cache.pending;
+}
+
+async function notifLoadTeacherQuizItems(classCode, today) {
+  const cls = withNewModuleDefaults(await getClassCached(classCode));
+  if (!cls || !(cls.quizzes || []).some(q => q.active && q.deadline && q.deadline < today)) return [];
+  const rows = quizOverdueRows(cls, await getClassStudents(classCode, cls), today);
+  return rows.map(r => {
+    const n = r.students.length, names = r.students.slice(0, 4).map(s => s.name).join(", ");
+    return {
+      id: "tq-" + r.quiz.id + "-" + today + "-" + n, ts: notifTodayStartMs(today), icon: "quiz", tone: "coral",
+      title: `${n} ${n === 1 ? "student hasn't" : "students haven't"} passed "${r.quiz.title}"`,
+      body: `Due ${quizDeadlineLabel(r.quiz.deadline)}. ${names}${n > 4 ? ` and ${n - 4} more` : ""}.`,
+      href: "quizzes.html#overdueWrap"
+    };
+  });
 }
 
 function notifMarketplaceItems(me, cls) {
@@ -657,7 +708,10 @@ function notifSafeTone(t) { return /^[a-z]{2,12}$/.test(String(t || "")) ? t : "
 function notifSafeIcon(i) { return /^[a-z0-9_-]{1,30}$/i.test(String(i || "")) ? i : "bell"; }
 function notifSafeHref(h) {
   h = String(h || "");
-  return /^(?![a-z][a-z0-9+.-]*:|\/\/)[\w\-./]*(\?[\w\-=&%.]*)?(#[\w\-]*)?$/i.test(h) ? h : "";
+  if (!h || !/^(?![a-z][a-z0-9+.-]*:|\/\/)[\w\-./]*(\?[\w\-=&%.]*)?(#[\w\-]*)?$/i.test(h)) return "";
+  const base = new URL(".", location.href);
+  const target = new URL(h, location.href);
+  return target.origin === base.origin && target.pathname.startsWith(base.pathname) ? h : "";
 }
 function notifRecentCrises(me, cls, cutoff) {
   return (cls?.crisisLog || []).filter(e => e.ts >= cutoff && e.ts >= (me.joinedAt || 0));
@@ -849,20 +903,27 @@ function notifWatchCrises(student) {
    unresolved (a loan, rent, transport) comes back tomorrow; one-off items stay gone.
    "Show dismissed" on the dashboard brings them all back. */
 function notifTodoKey(u) { return "t29-todo-dismissed-" + u; }
+const NOTIF_TODO_PAGE = new Map();
 function notifTodoMap(u) {
-  try { const m = JSON.parse(localStorage.getItem(notifTodoKey(u)) || "{}"); return m && typeof m === "object" ? m : {}; } catch (e) { return {}; }
+  let saved;
+  try { saved = JSON.parse(localStorage.getItem(notifTodoKey(u)) || "{}"); } catch { /* Storage is optional. */ }
+  return { ...(saved && !Array.isArray(saved) && typeof saved === "object" ? saved : {}), ...NOTIF_TODO_PAGE.get(u) };
 }
-function notifTodoIsDismissed(u, id) { return !!id && !!u && !!notifTodoMap(u)[id]; }
 function notifTodoDismiss(u, id) {
   if (!u || !id) return;
-  const m = notifTodoMap(u), cutoff = Date.now() - 14 * 86400000;
-  m[id] = Date.now();
-  const keep = {};
+  const m = { ...notifTodoMap(u), [id]: Date.now() }, cutoff = Date.now() - 14 * 86400000;
+  const keep = Object.create(null);
   Object.keys(m).filter(k => m[k] > cutoff).sort((a, b) => m[b] - m[a]).slice(0, 200).forEach(k => { keep[k] = m[k]; });
-  try { localStorage.setItem(notifTodoKey(u), JSON.stringify(keep)); } catch (e) { /* private mode: lasts until reload */ }
+  try {
+    localStorage.setItem(notifTodoKey(u), JSON.stringify(keep));
+    NOTIF_TODO_PAGE.delete(u);
+  } catch { NOTIF_TODO_PAGE.set(u, keep); }
   notifDropItem(id);
 }
-function notifTodoRestoreAll(u) { try { localStorage.removeItem(notifTodoKey(u)); } catch (e) {} }
+function notifTodoRestoreAll(u) {
+  NOTIF_TODO_PAGE.delete(u);
+  try { localStorage.removeItem(notifTodoKey(u)); } catch { /* Cleared for this visit. */ }
+}
 function notifDropItem(id) {
   NOTIF_ITEMS = NOTIF_ITEMS.filter(n => n.id !== id);
   if (typeof notifPaint === "function") notifPaint();
@@ -952,7 +1013,7 @@ function buildNotifications(me, cls, opts) {
     notifPropertyRentalItems(me, cls),
     notifNpcRentalItems(me, cls),
     notifTransportItems(me, cls),
-    notifTermDepositItems(me),
+    notifTermDepositItems(me, cls),
     notifMarketItems(me, cls),
     notifEventItems(me, cls),
     notifPromotionItems(me),
@@ -963,13 +1024,16 @@ function buildNotifications(me, cls, opts) {
     notifMarketplaceNewListingItems(me, cls),
     notifTeacherChangeItems(me, cls)
   );
-  if (!(opts && opts.keepDismissed)) items = items.filter(n => !notifTodoIsDismissed(me.username, n.id));
+  if (!(opts && opts.keepDismissed)) {
+    const dismissed = notifTodoMap(me.username);
+    items = items.filter(n => !Object.hasOwn(dismissed, n.id));
+  }
   // Order: needs-action first, then unread-over-read, then newest first.
   // The unread tiebreaker matters because several builders (term deposits,
   // marketplace listings) carry timestamps that don't reset day to day —
   // without this, an already-read informational item can keep outranking
   // something the student genuinely hasn't seen yet.
-  const lastRead = notifGetLastRead(NOTIF_USER);
+  const lastRead = notifGetLastRead(me.username);
   items.sort((a, b) => {
     if (!!b.action !== !!a.action) return a.action ? -1 : 1;
     const aUnread = (a.ts || 0) > lastRead, bUnread = (b.ts || 0) > lastRead;
@@ -1091,8 +1155,9 @@ async function notifLockBootTeacher(u) {
 
    Which items alert: unread (newer than the shared read watermark, so
    anything read on another device stays quiet), not alerted on this device
-   before, not `quiet` (share moves and "waiting for approval" statuses), and
-   only while the page isn't in front of the student (the bell covers that). */
+   before, and not `quiet` (share moves and "waiting for approval" statuses).
+   The bell covers most items when the page is in front of the student.
+   Side hustle check-ins have a short window and always get a direct alert. */
 function notifPrefKey(u) { return "t29-notif-device-" + u; }
 function notifAlertedKey(u) { return "t29-notif-alerted-" + u; }
 function notifGetDevicePref(u) { try { return localStorage.getItem(notifPrefKey(u)) === "1"; } catch (e) { return false; } }
@@ -1133,7 +1198,7 @@ function notifSaveAlerted(set) {
 async function notifGetSwReg() {
   if (!("serviceWorker" in navigator)) return null;
   try {
-    const reg = await navigator.serviceWorker.register("notif-sw.js?v=3e2c0eae");
+    const reg = await navigator.serviceWorker.register("notif-sw.js?v=e8f45140");
     if (!reg.active) await Promise.race([navigator.serviceWorker.ready, new Promise(r => setTimeout(r, 4000))]);
     return reg;
   } catch (e) { return null; }
@@ -1152,41 +1217,54 @@ async function notifShowDeviceAlert(a) {
   } catch (e) { return false; }
 }
 
+const NOTIF_ALERTING = new Set();
 function notifDeviceAlertNew() {
   if (!notifDeviceAlertsOn()) return;
   const lastRead = notifGetLastRead(NOTIF_USER);
   const seen = notifAlertedSet();
-  const fresh = NOTIF_ITEMS.filter(n => !n.quiet && (n.ts || 0) > lastRead && !seen.has(n.id));
+  let fresh = NOTIF_ITEMS.filter(n => !n.quiet && (n.ts || 0) > lastRead && !seen.has(n.id) && !NOTIF_ALERTING.has(n.id));
   if (!fresh.length) return;
-  fresh.forEach(n => seen.add(n.id));
-  notifSaveAlerted(seen);
-  // Looking at the site right now: the bell badge already says it.
-  if (document.visibilityState === "visible" && document.hasFocus()) return;
+  if (document.visibilityState === "visible" && document.hasFocus()) {
+    fresh.filter(n => !n.directDeviceAlert).forEach(n => seen.add(n.id));
+    notifSaveAlerted(seen);
+    fresh = fresh.filter(n => n.directDeviceAlert);
+  }
+  function deliver(items, alert) {
+    items.forEach(n => NOTIF_ALERTING.add(n.id));
+    notifShowDeviceAlert(alert).then(shown => {
+      if (!shown) return;
+      const saved = notifAlertedSet();
+      items.forEach(n => saved.add(n.id));
+      notifSaveAlerted(saved);
+    }).catch(() => {}).finally(() => items.forEach(n => NOTIF_ALERTING.delete(n.id)));
+  }
   const clip = t => (t || "").length > 140 ? t.slice(0, 137) + "…" : (t || "");
+  const deliverOne = n => deliver([n], {
+    title: n.title, body: clip(n.body), tag: "t29-" + n.id,
+    url: n.href ? new URL(n.href, location.href).href : ""
+  });
+  fresh.filter(n => n.directDeviceAlert).forEach(deliverOne);
+  fresh = fresh.filter(n => !n.directDeviceAlert);
   if (fresh.length > 3) {
-    notifShowDeviceAlert({
+    deliver(fresh, {
       title: `${fresh.length} new notifications`,
       body: clip(fresh.slice(0, 2).map(n => n.title).join(" · ") + ` and ${fresh.length - 2} more`),
       tag: "t29-notif-summary"
     });
   } else {
-    fresh.forEach(n => notifShowDeviceAlert({
-      title: n.title, body: clip(n.body), tag: "t29-" + n.id,
-      url: n.href ? new URL(n.href, location.href).href : ""
-    }));
+    fresh.forEach(deliverOne);
   }
 }
 
 // Tab title "(3) …" and the installed-app icon badge, only while alerts are on.
-let NOTIF_BADGE_SET = false;
 function notifSyncTabBadge(n) {
   const on = notifDeviceAlertsOn();
   const base = document.title.replace(/^\(\d+\)\s*/, "");
   const want = on && n > 0 ? `(${n}) ${base}` : base;
   if (document.title !== want) document.title = want;
   try {
-    if (on && n > 0 && navigator.setAppBadge) { navigator.setAppBadge(n); NOTIF_BADGE_SET = true; }
-    else if (navigator.clearAppBadge && (NOTIF_BADGE_SET || n === 0 || !on)) { navigator.clearAppBadge(); NOTIF_BADGE_SET = false; }
+    if (on && n > 0 && navigator.setAppBadge) navigator.setAppBadge(n)?.catch(() => {});
+    else if (navigator.clearAppBadge) navigator.clearAppBadge()?.catch(() => {});
   } catch (e) { /* badge API is optional */ }
 }
 
@@ -1202,7 +1280,9 @@ async function notifDeviceEnable() {
   if (!notifPushSupported()) return false;
   let perm = Notification.permission;
   if (perm === "default") {
-    perm = await new Promise(res => { const p = Notification.requestPermission(res); if (p && p.then) p.then(res); });
+    try {
+      perm = await new Promise((resolve, reject) => Notification.requestPermission(resolve)?.then(resolve, reject));
+    } catch { return false; }
   }
   if (perm !== "granted") { notifDeviceRepaintAll(); return false; }
   notifSetDevicePref(NOTIF_USER, true);
@@ -1332,7 +1412,8 @@ function notifBuildBell() {
   btn.type = "button";
   btn.id = "notifBell";
   btn.className = "btn-icon-topbar notif-bell";
-  btn.setAttribute("aria-haspopup", "true");
+  btn.setAttribute("aria-haspopup", "dialog");
+  btn.setAttribute("aria-controls", "notifPanel");
   btn.setAttribute("aria-expanded", "false");
   btn.setAttribute("aria-label", "Notifications");
   btn.title = "Notifications";
@@ -1343,7 +1424,7 @@ function notifBuildBell() {
   btn.addEventListener("click", e => {
     e.stopPropagation();
     const panel = document.getElementById("notifPanel");
-    if (panel && !panel.classList.contains("hidden")) notifClose();
+    if (panel && !panel.classList.contains("hidden")) notifClose(true);
     else notifOpen();
   });
 
@@ -1372,7 +1453,10 @@ function notifBuildPanel() {
   `;
   document.body.appendChild(panel);
   notifDeviceControl(panel.querySelector("#notifDevice"));
-  panel.addEventListener("click", e => e.stopPropagation());
+  panel.addEventListener("click", e => { e.stopPropagation(); notifHandleDeepLink(e); });
+  panel.addEventListener("keydown", e => {
+    if (e.key === "Escape") { e.stopPropagation(); notifClose(true); }
+  });
   panel.querySelector("#notifMarkRead").addEventListener("click", () => {
     notifSetLastRead(NOTIF_USER, notifReadStamp());
     notifPaint();
@@ -1396,13 +1480,12 @@ function notifBuildPanel() {
 function notifPositionPanel(panel, btn) {
   const rect = btn.getBoundingClientRect();
   const margin = 10;
-  panel.style.visibility = "hidden";
   panel.classList.remove("hidden");
+  panel.style.maxHeight = "";
   const pr = panel.getBoundingClientRect();
 
   const sidebar = document.documentElement.classList.contains("sidebar-nav");
   const wideRail = sidebar && window.matchMedia("(min-width: 901px)").matches;
-  panel.style.maxHeight = ""; // cleared so a resize out of drawer mode isn't stuck with its cap
 
   let left, top;
   if (wideRail) {
@@ -1426,15 +1509,15 @@ function notifPositionPanel(panel, btn) {
   }
 
   left = Math.max(margin, Math.min(left, window.innerWidth - pr.width - margin));
-  top = Math.max(margin, Math.min(top, window.innerHeight - pr.height - margin));
+  top = Math.max(margin, Math.min(top, window.innerHeight - panel.getBoundingClientRect().height - margin));
   panel.style.left = left + "px";
   panel.style.top = top + "px";
-  panel.style.visibility = "";
 }
 
 function notifOpen() {
   const btn = document.getElementById("notifBell");
   if (!btn) return;
+  if (typeof smClosePopover === "function") smClosePopover();
   const panel = notifBuildPanel();
   NOTIF_EXPANDED = false;
   notifRenderList();
@@ -1450,15 +1533,21 @@ function notifOpen() {
   // so stamping "read" from a different, uncorrected clock could leave a
   // slow device's last-read watermark behind the items it was just shown,
   // and they'd reappear as unread the moment the badge repainted.
-  notifSetLastRead(NOTIF_USER, notifReadStamp());
+  const lastRead = notifGetLastRead(NOTIF_USER);
+  if (!NOTIF_ITEMS.slice(NOTIF_INITIAL_SHOW).some(n => n.ts > lastRead)) notifSetLastRead(NOTIF_USER, notifReadStamp());
   notifUpdateBadge();
+  panel.querySelector("#notifMarkRead").focus({ preventScroll: true });
 }
 
-function notifClose() {
+function notifClose(restoreFocus = false) {
   const panel = document.getElementById("notifPanel");
   const btn = document.getElementById("notifBell");
   if (panel) panel.classList.add("hidden");
-  if (btn) { btn.setAttribute("aria-expanded", "false"); btn.classList.remove("active"); }
+  if (btn) {
+    btn.setAttribute("aria-expanded", "false");
+    btn.classList.remove("active");
+    if (restoreFocus && btn.getClientRects().length) btn.focus({ preventScroll: true });
+  }
 }
 
 function notifUnreadCount() {
@@ -1487,34 +1576,41 @@ function notifRenderList() {
   if (!list._t29Swipe) { list._t29Swipe = true; notifInitSwipe(list); }
   const lastRead = notifGetLastRead(NOTIF_USER);
   if (!NOTIF_ITEMS.length) {
+    const movedFocus = list.contains(document.activeElement);
     if (NOTIF_IS_TEACHER) {
       list.innerHTML = `<div class="notif-empty"><p>No requests from students.</p><p class="muted-small">When a student asks for something (more time, a job, a side hustle change, a card or bank account, a Trade Centre listing or a rental) it will show up here.</p></div>`;
-      return;
+    } else {
+      list.innerHTML = `<div class="notif-empty"><p>You're all caught up.</p><p class="muted-small">Anything due, any decision waiting on you, and how your shares moved will show up here.</p></div>`;
     }
-    list.innerHTML = `<div class="notif-empty"><p>You're all caught up.</p><p class="muted-small">Anything due, any decision waiting on you, and how your shares moved will show up here.</p></div>`;
+    if (movedFocus) document.getElementById("notifMarkRead")?.focus({ preventScroll: true });
     return;
   }
   const showCount = NOTIF_EXPANDED ? NOTIF_ITEMS.length : Math.min(NOTIF_INITIAL_SHOW, NOTIF_ITEMS.length);
   const visible = NOTIF_ITEMS.slice(0, showCount);
   const remaining = NOTIF_ITEMS.length - visible.length;
 
+  const focused = list.contains(document.activeElement) ? document.activeElement : null;
+  const focusedId = focused?.closest(".notif-row[data-nid]")?.dataset.nid;
+  const focusedDismiss = focused?.matches(".notif-dismiss");
   const rows = visible.map(n => {
     const unread = (n.ts || 0) > lastRead;
     // A row is a link when it goes somewhere, and a button when it opens
     // something in place (a quiz popup) — never a dead <div> that looks
     // tappable but isn't.
-    const clickable = !!(n.href || n.onClick);
-    const tag = clickable ? "a" : "div";
-    const href = n.href ? ` href="${escapeHtml(n.href)}"` : (n.onClick ? ` href="#" onclick="notifClose();${n.onClick};return false;"` : "");
-    const rowHtml = `<${tag}${href} class="notif-row${unread ? " unread" : ""}${n.action ? " action" : ""}${n.urgent ? " urgent" : ""}">
+    const tag = n.href ? "a" : n.onClick ? "button" : "div";
+    const attrs = n.href ? ` href="${escapeHtml(n.href)}"`
+      : n.onClick ? ` type="button" onclick="${escapeHtml(`notifClose(true);${n.onClick}`)}"` : "";
+    const rowHtml = `<div data-nid="${escapeHtml(n.id)}" class="notif-row${unread ? " unread" : ""}${n.action ? " action" : ""}${n.urgent ? " urgent" : ""}">
+      <${tag}${attrs} class="notif-row-action">
       <span class="notif-ic ${escapeHtml(n.tone)}">${notifIconFor(n.icon, 15)}</span>
       <span class="notif-body">
         <span class="notif-title">${escapeHtml(n.title)}</span>
         ${n.body ? `<span class="notif-sub">${escapeHtml(n.body)}</span>` : ""}
         <span class="notif-time">${n.urgent ? "URGENT · " : n.action ? "Needs your attention · " : ""}${notifRelativeTime(n.ts)}</span>
       </span>
-      ${!NOTIF_IS_TEACHER && !/^lock-/.test(n.id) ? `<button type="button" class="notif-dismiss" data-nid="${escapeHtml(n.id)}" aria-label="Dismiss: ${escapeHtml(n.title)}" title="Dismiss" onclick="notifDismissFromBell(event,this)">&times;</button>` : ""}
-    </${tag}>`;
+      </${tag}>
+      ${!/^lock-/.test(n.id) ? `<button type="button" class="notif-dismiss" data-nid="${escapeHtml(n.id)}" aria-label="Dismiss: ${escapeHtml(n.title)}" title="Dismiss" onclick="notifDismissFromBell(event,this)">&times;</button>` : ""}
+    </div>`;
     // Everything except the password-lock notice can be swiped away (touch screens; see notifInitSwipe).
     return /^lock-/.test(n.id) ? rowHtml : `<div class="notif-swipe" data-nid="${escapeHtml(n.id)}"><span class="notif-swipe-bg" aria-hidden="true">${notifIconFor("trash", 16)}<span>Delete</span></span>${rowHtml}</div>`;
   }).join("");
@@ -1531,7 +1627,14 @@ function notifRenderList() {
       e.stopPropagation();
       NOTIF_EXPANDED = true;
       notifRenderList();
+      notifSetLastRead(NOTIF_USER, notifReadStamp());
+      notifUpdateBadge();
+      list.querySelectorAll(".notif-row[data-nid]")[NOTIF_INITIAL_SHOW]?.querySelector("a, button")?.focus();
     });
+  }
+  if (focusedId) {
+    const row = [...list.querySelectorAll(".notif-row[data-nid]")].find(el => el.dataset.nid === focusedId);
+    (row?.querySelector(focusedDismiss ? ".notif-dismiss" : ".notif-row-action") || document.getElementById("notifMarkRead"))?.focus({ preventScroll: true });
   }
 }
 
@@ -1541,54 +1644,55 @@ function notifPaint() {
   if (panel && !panel.classList.contains("hidden")) notifRenderList();
 }
 
-// Teachers: the feed is just the class's request inbox (t29NotifyTeacher in data-core.js).
-// The live listener below fills NOTIF_INBOX, so this never re-reads the inbox itself: it only
-// picks up the shared "read up to" stamp and rebuilds the list.
+let NOTIF_REFRESH_SEQ = 0;
 async function notifRefreshTeacher(username, classCode) {
+  const seq = ++NOTIF_REFRESH_SEQ;
   try { if (typeof syncServerClock === "function") await syncServerClock(classCode); } catch (e) {}
-  const me = await getUserCached(username);
-  if (!me) return;
+  const [me, quizzes] = await Promise.all([getUserCached(username), notifTeacherQuizItems(classCode)]);
+  if (!me || seq !== NOTIF_REFRESH_SEQ) return;
   const remoteRead = notifSaneTs(me.notifLastRead);
   if (remoteRead > NOTIF_REMOTE_READ) NOTIF_REMOTE_READ = remoteRead;
   const localRead = notifGetLocalRead(username);
   if (localRead > NOTIF_REMOTE_READ) notifPushRemoteRead(username, localRead);
-  if (NOTIF_INBOX === null) return; // the listener's first snapshot hasn't arrived yet
-  NOTIF_ITEMS = (await notifTeacherQuizItems(classCode)).concat(notifTeacherInboxItems(NOTIF_INBOX))
-    .filter(n => !notifTodoIsDismissed(username, n.id));
+  const dismissed = notifTodoMap(username);
+  NOTIF_ITEMS = quizzes.concat(notifTeacherInboxItems(NOTIF_INBOX)).filter(n => !Object.hasOwn(dismissed, n.id));
   NOTIF_BUILT_AT = trustedNow().getTime();
   notifPaint();
   notifDeviceAlertNew();
 }
 
-// Live listener on the class's request inbox: one read to start, then one per new request.
-function notifStartTeacherWatch(username, classCode) {
-  if (typeof t29WatchTeacherInbox !== "function") return;
-  NOTIF_UNWATCH = t29WatchTeacherInbox(classCode, (inbox, info) => {
-    if (info && info.error) {
-      notifStopPoll();
-      // Refused (rules not published yet): stay quiet. Anything else: fall back to a slow re-read.
-      if (!(info.error && info.error.code === "permission-denied")) {
-        NOTIF_POLL_TIMER = setInterval(async () => {
-          const items = await t29LoadTeacherInbox(classCode);
-          if (items) { NOTIF_INBOX = items; notifRefreshTeacher(username, classCode).catch(() => {}); }
-        }, NOTIF_POLL_MS);
-      }
-      return;
+function notifStartTeacherWatch(username, classCode, generation) {
+  let pollInbox = typeof t29WatchTeacherInbox !== "function";
+  const active = () => generation === NOTIF_POLL_GENERATION;
+  async function refresh() {
+    if (pollInbox && typeof t29LoadTeacherInbox === "function") {
+      const items = await t29LoadTeacherInbox(classCode);
+      if (active() && items) NOTIF_INBOX = items;
     }
-    NOTIF_INBOX = inbox;
-    notifRefreshTeacher(username, classCode).catch(() => {});
-  });
+    if (active()) await notifRefreshTeacher(username, classCode);
+  }
+  if (!pollInbox) {
+    NOTIF_UNWATCH = t29WatchTeacherInbox(classCode, (inbox, info) => {
+      if (!active()) return;
+      if (info?.error) pollInbox = info.error.code !== "permission-denied";
+      else NOTIF_INBOX = inbox;
+      refresh().catch(() => {});
+    });
+  } else refresh().catch(() => {});
+  // Quiz deadlines and completed attempts can change without an inbox write.
+  NOTIF_POLL_TIMER = setInterval(() => refresh().catch(() => {}), NOTIF_CLASS_REFRESH_MS);
 }
 
 async function notifRefresh(username, classCode) {
   if (NOTIF_IS_TEACHER) return notifRefreshTeacher(username, classCode);
+  const seq = ++NOTIF_REFRESH_SEQ;
   // A new week's variable mortgage rate must be in place before any payment amount is quoted.
   // Every timestamp here comes from trustedNow(); until the server clock is synced it is just the
   // device clock, which on a wrong-clocked device stamps a future "read" time that then sticks.
   try { if (typeof syncServerClock === "function") await syncServerClock(classCode); } catch (e) {}
   try { if (window.T29_RATES_READY) await window.T29_RATES_READY; } catch (e) {}
   const [me, cls] = await Promise.all([getUserCached(username), getClassCached(classCode)]);
-  if (!me || !cls) return;
+  if (!me || !cls || seq !== NOTIF_REFRESH_SEQ) return;
   withNewModuleDefaults(cls);
   // Pick up a "mark read" done on another device/tab, and (one-off) push up
   // a watermark that so far only exists in this device's localStorage.
@@ -1596,15 +1700,17 @@ async function notifRefresh(username, classCode) {
   if (remoteRead > NOTIF_REMOTE_READ) NOTIF_REMOTE_READ = remoteRead;
   const localRead = notifGetLocalRead(username);
   if (localRead > NOTIF_REMOTE_READ) notifPushRemoteRead(username, localRead);
-  NOTIF_ITEMS = buildNotifications(Object.assign({ username }, me), cls);
-  NOTIF_BUILT_AT = trustedNow().getTime();
-  try {
-    const lock = await notifLockNotice(username);
-    if (lock) {
-      NOTIF_ITEMS.unshift(notifLockItem(username, lock));
-      notifShowLockBanner(username, lock);
-    }
-  } catch (e) { /* the lock notice is optional */ }
+  notifScheduleSideHustleOpening(username, classCode, me);
+  const items = buildNotifications(Object.assign({ username }, me), cls);
+  const built = trustedNow().getTime();
+  const lock = await notifLockNotice(username).catch(() => null);
+  if (seq !== NOTIF_REFRESH_SEQ) return;
+  if (lock) {
+    items.unshift(notifLockItem(username, lock));
+    notifShowLockBanner(username, lock);
+  }
+  NOTIF_ITEMS = items;
+  NOTIF_BUILT_AT = built;
   notifPaint();
   notifDeviceAlertNew();
 
@@ -1624,6 +1730,24 @@ async function notifRefresh(username, classCode) {
 
 let NOTIF_UNWATCH = null;
 let NOTIF_LIVE_DEBOUNCE = null;
+let NOTIF_SIDE_HUSTLE_TIMER = null;
+let NOTIF_POLL_GENERATION = 0;
+let NOTIF_POLL_STARTING = false;
+
+function notifScheduleSideHustleOpening(username, classCode, me) {
+  clearTimeout(NOTIF_SIDE_HUSTLE_TIMER);
+  NOTIF_SIDE_HUSTLE_TIMER = null;
+  if (!me.sideHustle?.hustleId || t29EffRole(me) !== "student") return;
+  // Regular refreshes handle later hours. Check the next real hour boundary
+  // in NZ time so a repeated or skipped daylight-saving hour works naturally.
+  const now = trustedNow().getTime();
+  const nextHour = (Math.floor(now / NOTIF_HOUR_MS) + 1) * NOTIF_HOUR_MS;
+  if (nzHourMinute(new Date(nextHour)).hour !== me.sideHustle.checkinHour) return;
+  NOTIF_SIDE_HUSTLE_TIMER = setTimeout(() => {
+    NOTIF_SIDE_HUSTLE_TIMER = null;
+    if (!document.hidden || notifDeviceAlertsOn()) notifRefresh(username, classCode).catch(() => {});
+  }, nextHour - now);
+}
 
 function notifStartTimer(username, classCode, ms) {
   NOTIF_POLL_TIMER = setInterval(() => {
@@ -1634,23 +1758,40 @@ function notifStartTimer(username, classCode, ms) {
 function notifLiveOk(doc) { return !(doc && doc.dailyLimitMinutes > 0); }
 
 function notifStartPoll(username, classCode) {
-  if (NOTIF_POLL_TIMER || NOTIF_UNWATCH) return;
-  if (NOTIF_IS_TEACHER) { notifStartTeacherWatch(username, classCode); return; }
+  if (NOTIF_POLL_TIMER || NOTIF_UNWATCH || NOTIF_POLL_STARTING || (document.hidden && !notifDeviceAlertsOn())) return;
+  const generation = ++NOTIF_POLL_GENERATION;
+  if (NOTIF_IS_TEACHER) { notifStartTeacherWatch(username, classCode, generation); return; }
+  NOTIF_POLL_STARTING = true;
   getUserCached(username).then(me => {
-    if (NOTIF_POLL_TIMER || NOTIF_UNWATCH) return;
+    if (generation !== NOTIF_POLL_GENERATION) return;
+    NOTIF_POLL_STARTING = false;
     if (typeof t29WatchDoc !== "function" || !notifLiveOk(me)) { notifStartTimer(username, classCode, NOTIF_POLL_MS); return; }
     let first = true; // the opening snapshot is what notifInit/visibility just refreshed from
-    NOTIF_UNWATCH = t29WatchDoc("users", username, (doc, info) => {
-      if (info && info.error) { notifStopPoll(); notifStartTimer(username, classCode, NOTIF_POLL_MS); return; }
-      if (!notifLiveOk(doc)) { notifStopPoll(); notifStartTimer(username, classCode, NOTIF_POLL_MS); return; }
+    const stop = t29WatchDoc("users", username, (doc, info) => {
+      if (generation !== NOTIF_POLL_GENERATION) return;
+      if (info?.error || !notifLiveOk(doc)) {
+        notifStopPoll();
+        if (!document.hidden || notifDeviceAlertsOn()) notifStartTimer(username, classCode, NOTIF_POLL_MS);
+        return;
+      }
       if (first) { first = false; return; }
       clearTimeout(NOTIF_LIVE_DEBOUNCE);
       NOTIF_LIVE_DEBOUNCE = setTimeout(() => notifRefresh(username, classCode).catch(() => {}), NOTIF_LIVE_DEBOUNCE_MS);
     });
-    notifStartTimer(username, classCode, NOTIF_CLASS_REFRESH_MS);
-  }).catch(() => notifStartTimer(username, classCode, NOTIF_POLL_MS));
+    if (generation !== NOTIF_POLL_GENERATION) stop?.();
+    else {
+      NOTIF_UNWATCH = stop;
+      notifStartTimer(username, classCode, NOTIF_CLASS_REFRESH_MS);
+    }
+  }).catch(() => {
+    if (generation !== NOTIF_POLL_GENERATION) return;
+    NOTIF_POLL_STARTING = false;
+    notifStartTimer(username, classCode, NOTIF_POLL_MS);
+  });
 }
 function notifStopPoll() {
+  NOTIF_POLL_GENERATION++;
+  NOTIF_POLL_STARTING = false;
   if (NOTIF_UNWATCH) { try { NOTIF_UNWATCH(); } catch (e) { /* already stopped */ } NOTIF_UNWATCH = null; }
   clearTimeout(NOTIF_LIVE_DEBOUNCE);
   if (!NOTIF_POLL_TIMER) return;
@@ -1690,6 +1831,9 @@ async function notifInit() {
     if (document.hidden) notifSyncPolling(); // keeps polling only if this device has alerts on
     else { notifRefresh(u.username, u.classCode).catch(() => {}); notifStartPoll(u.username, u.classCode); }
   });
+  window.addEventListener("online", () => {
+    if (!document.hidden || notifDeviceAlertsOn()) notifRefresh(u.username, u.classCode).catch(() => {});
+  });
 
   await notifRefresh(u.username, u.classCode).catch(() => {});
   if (!document.hidden || notifDeviceAlertsOn()) notifStartPoll(u.username, u.classCode);
@@ -1713,9 +1857,10 @@ document.addEventListener("DOMContentLoaded", notifBoot);
    to appear, scroll it into view and flash it so it's obvious where to act. Only the ids
    below are handled, so no other page's hashes are touched. */
 const NOTIF_DEEP_IDS = ["timeExemptionBanner", "applicationsCard", "logTrackerCard",
-  "cardTeacherCard", "acctTeacherCard", "approvalCard", "pane-classmates", "overdueWrap"];
+  "cardCard", "cardTeacherCard", "acctTeacherCard", "approvalCard", "pane-classmates", "overdueWrap",
+  "practiceQuizzes", "sideHustleCard", "resetRequestsCard"];
 let NOTIF_DEEP_RUN = 0;
-function notifDeepScroll(hash) {
+function notifDeepScroll(hash, moveFocus = false) {
   const id = String(hash || "").replace(/^#/, "");
   if (!NOTIF_DEEP_IDS.includes(id)) return;
   const run = ++NOTIF_DEEP_RUN; // a newer click cancels an older wait
@@ -1732,9 +1877,19 @@ function notifDeepScroll(hash) {
         document.head.appendChild(st);
       }
       el.style.scrollMarginTop = "84px";
-      el.scrollIntoView({ behavior: "smooth", block: "start" });
-      el.classList.remove("notif-deep-flash"); void el.offsetWidth; el.classList.add("notif-deep-flash");
-      setTimeout(() => el.classList.remove("notif-deep-flash"), 2600);
+      const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
+      if (moveFocus) {
+        if (!el.hasAttribute("tabindex")) {
+          el.tabIndex = -1;
+          el.addEventListener("blur", () => el.removeAttribute("tabindex"), { once: true });
+        }
+        el.focus({ preventScroll: true });
+      }
+      el.scrollIntoView({ behavior: reducedMotion ? "instant" : "smooth", block: "start" });
+      if (!reducedMotion) {
+        el.classList.remove("notif-deep-flash"); void el.offsetWidth; el.classList.add("notif-deep-flash");
+        setTimeout(() => el.classList.remove("notif-deep-flash"), 2600);
+      }
       return;
     }
     if (Date.now() - t0 < 12000) setTimeout(look, 250); // data still loading
@@ -1743,17 +1898,18 @@ function notifDeepScroll(hash) {
 document.addEventListener("DOMContentLoaded", () => { if (location.hash) notifDeepScroll(location.hash); });
 window.addEventListener("hashchange", () => notifDeepScroll(location.hash));
 // Already on the right page: the browser won't navigate, so scroll to the section ourselves.
-document.addEventListener("click", e => {
-  const a = e.target.closest && e.target.closest("#notifList a.notif-row[href]");
+function notifHandleDeepLink(e) {
+  if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+  const a = e.target.closest && e.target.closest("#notifList a.notif-row-action[href]");
   if (!a) return;
   const url = new URL(a.getAttribute("href"), location.href);
-  if (url.pathname !== location.pathname || !url.hash || !NOTIF_DEEP_IDS.includes(url.hash.slice(1))) return;
+  if (url.pathname !== location.pathname || url.search !== location.search || !url.hash || !NOTIF_DEEP_IDS.includes(url.hash.slice(1))) return;
   e.preventDefault();
   notifClose();
   if (location.hash !== url.hash) history.replaceState(null, "", url.hash);
   // The request may have arrived after this page last loaded, so check for anything new first.
-  notifRefreshPageData().then(() => notifDeepScroll(url.hash));
-});
+  notifRefreshPageData().then(() => notifDeepScroll(url.hash, true));
+}
 
 /* Clicking a notification for the page you're already on: nothing reloads, so what's on screen can be
    older than the request the notification is about. Drop the cached class (and its students') so the

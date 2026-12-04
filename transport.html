@@ -39,7 +39,7 @@
 <link rel="manifest" href="manifest.json">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <meta name="theme-color" content="#1f2b44">
-<link rel="stylesheet" href="style.css?v=0cd32fef">
+<link rel="stylesheet" href="style.css?v=a4186f55">
 <link rel="preconnect" href="https://www.gstatic.com" crossorigin>
 <link rel="dns-prefetch" href="https://www.gstatic.com">
 <link rel="preconnect" href="https://firestore.googleapis.com" crossorigin>
@@ -107,6 +107,7 @@ if(k.indexOf('role-teacher')>-1){var l=nav.querySelector('a[data-module="budget"
 <main>
   <h1 id="pageTitle">Transport</h1>
   <p id="pageIntro"></p>
+  <div id="transportMsg" role="status"></div>
 
   <div id="teacherPanel" class="card hidden">
     <h2 id="hAdd">Add a vehicle</h2>
@@ -159,7 +160,7 @@ if(k.indexOf('role-teacher')>-1){var l=nav.querySelector('a[data-module="budget"
       <button class="btn gold" type="submit" id="addBtn">Add vehicle</button>
       <button type="button" class="btn small secondary hidden" id="cancelEditBtn" onclick="cancelEditVeh()">Cancel edit</button>
     </form>
-    <div id="addMsg"></div>
+    <div id="addMsg" role="status"></div>
   </div>
 
   <div id="licenceSettingsPanel" class="card hidden">
@@ -174,12 +175,12 @@ if(k.indexOf('role-teacher')>-1){var l=nav.querySelector('a[data-module="budget"
     <label for="lcDesc" id="labLcDesc">Description (shown to students)</label>
     <input id="lcDesc" placeholder="e.g. Required to drive heavy vehicles">
     <button class="btn gold" type="button" id="lcSaveBtn" onclick="saveLicenceConfig()">Save licence settings</button>
-    <div id="lcMsg"></div>
+    <div id="lcMsg" role="status"></div>
   </div>
 
   <div id="sellBackPanel" class="card hidden">
     <h2 id="hSellBack">Sell-back rates</h2>
-    <p class="muted-small">How much of the price a student gets back when they sell their own vehicle, by category.</p>
+    <p class="muted-small">How much of today's vehicle price a student gets back when they sell it, by category.</p>
     <div class="grid grid-3">
       <div>
         <label for="sbCar" id="labSbCar">Car %</label>
@@ -195,7 +196,7 @@ if(k.indexOf('role-teacher')>-1){var l=nav.querySelector('a[data-module="budget"
       </div>
     </div>
     <button class="btn gold" type="button" id="sbSaveBtn" onclick="saveSellBackRates()">Save sell-back rates</button>
-    <div id="sbMsg"></div>
+    <div id="sbMsg" role="status"></div>
   </div>
 
   <div id="transportSettingsPanel" class="card hidden">
@@ -222,7 +223,7 @@ if(k.indexOf('role-teacher')>-1){var l=nav.querySelector('a[data-module="budget"
     <label for="ptfDesc" id="labPtfDesc">Description (shown to students)</label>
     <input id="ptfDesc" placeholder="e.g. Covers the bus pass everyone needs">
     <button class="btn gold" type="button" id="ptfSaveBtn" onclick="saveTransportSettings()">Save transport settings</button>
-    <div id="ptfMsg"></div>
+    <div id="ptfMsg" role="status"></div>
   </div>
 
   <div id="lifeFeeOverridesPanel" class="card hidden">
@@ -231,7 +232,7 @@ if(k.indexOf('role-teacher')>-1){var l=nav.querySelector('a[data-module="budget"
     <div id="lifeFeeOverridesBody"></div>
     <p class="muted-small hidden" id="noLifeItemsForFees">No life events have been created yet, add some in the Life module first.</p>
     <button class="btn gold" type="button" id="lifeFeeSaveBtn" onclick="saveLifeFeeOverrides()">Save life event fees</button>
-    <div id="lifeFeeMsg"></div>
+    <div id="lifeFeeMsg" role="status"></div>
   </div>
 
   <div id="transportExpensesPanel" class="card hidden">
@@ -251,6 +252,7 @@ if(k.indexOf('role-teacher')>-1){var l=nav.querySelector('a[data-module="budget"
     <h2 id="hLicenceBuy">Truck licence</h2>
     <p id="licenceDesc" class="muted-small"></p>
     <div id="licenceStatus"></div>
+    <div id="licenceMsg" role="status"></div>
   </div>
 
   <h2 id="hBrowse">Available vehicles</h2>
@@ -272,20 +274,20 @@ if(k.indexOf('role-teacher')>-1){var l=nav.querySelector('a[data-module="budget"
 </footer>
 
 <script type="module" src="firebase-init.js?v=d7bdcd49"></script>
-<script defer src="icons.js?v=434561ec"></script>
-<script defer src="settings-menu.js?v=84b7744f"></script>
-<script defer src="shortcuts.js?v=280acadf"></script>
-<script defer src="offline.js?v=22128dca"></script>
-<script defer src="data-core.js?v=bff2a7e0"></script>
-<script defer src="data-money.js?v=3dbcc41d"></script>
-<script defer src="data-life.js?v=b1c57345"></script>
-<script defer src="data-property.js?v=0c1a0c05"></script>
-<script defer src="data-markets.js?v=dd8b9459"></script>
-<script defer src="events-ui.js?v=d7f0e69b"></script>
-<script defer src="quiz-gate.js?v=c9b537d0"></script>
-<script defer src="notifications.js?v=23f78e00"></script>
-<script defer src="transport.js?v=d004708e"></script>
-<script defer src="policy-config.js?v=c8b41560"></script>
-<script defer src="policy-notice.js?v=f766cfb0"></script>
+<script defer src="icons.js?v=38daf39d"></script>
+<script defer src="settings-menu.js?v=fa0b65ac"></script>
+<script defer src="shortcuts.js?v=ba835309"></script>
+<script defer src="offline.js?v=5c36136d"></script>
+<script defer src="data-core.js?v=b7822cbf"></script>
+<script defer src="data-money.js?v=e241aa70"></script>
+<script defer src="data-life.js?v=3f28972a"></script>
+<script defer src="data-property.js?v=51432f77"></script>
+<script defer src="data-markets.js?v=13f13428"></script>
+<script defer src="events-ui.js?v=3e32c6d1"></script>
+<script defer src="quiz-gate.js?v=4bfc2f32"></script>
+<script defer src="notifications.js?v=e180e1cb"></script>
+<script defer src="transport.js?v=1ec041b6"></script>
+<script defer src="policy-config.js?v=14f39683"></script>
+<script defer src="policy-notice.js?v=5c2ec6c8"></script>
 </body>
 </html>

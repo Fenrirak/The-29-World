@@ -1,7 +1,7 @@
 let CURRENT, IS_TEACHER, EDITING_ID = null, EDITING_NPC_ID = null;
 let MORTGAGE_SETTINGS_CLS = null; // last-loaded class doc, used to preview the force-due toggle before saving
 function comfortStars(n) {
-  n = Number(n) || 0;
+  n = Math.max(0, Math.min(5, Math.floor(Number(n) || 0)));
   return `<span class="ticker-up">${'★'.repeat(n)}${'☆'.repeat(5 - n)}</span>`;
 }
 
@@ -481,12 +481,13 @@ function _sellBuildModal() {
   overlay.className = "anw-modal-overlay hidden";
   overlay.addEventListener("click", (e) => { if (e.target === overlay) closeSellModal(); });
   overlay.innerHTML = `
-    <div class="anw-modal-card">
+    <div class="anw-modal-card" role="dialog" aria-modal="true" aria-labelledby="sellModalTitle">
       <div class="flex-between">
         <h2 style="margin:0 0 2px;" id="sellModalTitle">Sell property</h2>
         <button class="btn small secondary" type="button" id="sellModalCloseBtn">Close</button>
       </div>
       <div id="sellModalBody" style="margin-top:12px;"></div>
+      <p id="sellModalStatus" role="status"></p>
       <div class="row-flex" style="gap:8px;margin-top:16px;">
         <button class="btn gold" type="button" id="sellModalConfirmBtn">Confirm sale</button>
         <button class="btn secondary" type="button" id="sellModalCancelBtn">Cancel</button>
@@ -495,14 +496,27 @@ function _sellBuildModal() {
   document.body.appendChild(overlay);
   overlay.querySelector("#sellModalCloseBtn").addEventListener("click", closeSellModal);
   overlay.querySelector("#sellModalCancelBtn").addEventListener("click", closeSellModal);
-  document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && !overlay.classList.contains("hidden")) closeSellModal();
+  overlay.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      closeSellModal();
+    } else if (e.key === "Tab") {
+      const buttons = [...overlay.querySelectorAll("button:not(:disabled)")];
+      if (e.shiftKey && document.activeElement === buttons[0]) {
+        e.preventDefault(); buttons.at(-1)?.focus();
+      } else if (!e.shiftKey && document.activeElement === buttons.at(-1)) {
+        e.preventDefault(); buttons[0]?.focus();
+      }
+    }
   });
   return overlay;
 }
 function closeSellModal() {
   const overlay = document.getElementById("sellConfirmModal");
-  if (overlay) overlay.classList.add("hidden");
+  if (!overlay || overlay.querySelector("#sellModalConfirmBtn").disabled) return;
+  overlay.classList.add("hidden");
+  if (overlay.returnFocus?.isConnected) overlay.returnFocus.focus({ preventScroll: true });
 }
 // Looks the property up fresh, works out exactly what selling it right now
 // would pay out — current market price, minus any mortgage payoff and
@@ -510,19 +524,22 @@ function closeSellModal() {
 // number shown here is never different from what the student/owner
 // actually gets) — shows that in the popup above, and only calls
 // sellProperty if the user actually confirms.
-async function openSellModal(id, isTeacherSelling) {
-  const cls = await getClassCached(CURRENT.classCode);
-  const prop = (cls.properties || []).find(p => p.id === id);
-  if (!prop) return;
-  const marketPrice = prop.price;
-  let mortgagePayoff = 0, breakFee = 0;
-  if (prop.mortgage) {
-    mortgagePayoff = mortgageWeekAmount(prop.mortgage).balanceBefore;
-    breakFee = isVariableMortgage(prop.mortgage) ? 0 : Math.max(0, Number(cls.propertyBreakFee) || 0);
+async function openSellModal(id, isTeacherSelling, trigger, expectedOwner, reviewMessage = "") {
+  const classCode = CURRENT.classCode;
+  const opener = trigger || document.activeElement;
+  let cls;
+  try { cls = await getClass(classCode); }
+  catch { alert("The property could not be checked. Check your connection and try again."); return; }
+  const prop = (cls?.properties || []).find(p => p.id === id);
+  if (!prop?.owner || (expectedOwner && prop.owner !== expectedOwner) || (!isTeacherSelling && prop.owner !== CURRENT.username)) {
+    closeSellModal();
+    alert("The owner of this property has changed. Review the latest listing before trying again.");
+    return;
   }
-  const breakFeeWaived = !!prop.mortgage && isVariableMortgage(prop.mortgage) && (Number(cls.propertyBreakFee) || 0) > 0;
-  const payout = Math.round((marketPrice - mortgagePayoff - breakFee) * 100) / 100;
+  const quote = propertySaleQuote(cls, prop);
+  const { marketPrice, mortgagePayoff, breakFee, payout, breakFeeWaived, rentCredit, tenant } = quote;
   const overlay = _sellBuildModal();
+  if (overlay.classList.contains("hidden")) overlay.returnFocus = opener;
   document.getElementById("sellModalTitle").innerHTML = icon("house", 18) + ` Sell ${escapeHtml(prop.name)}`;
   let body = `<p>Current market price: <strong>${fmtMoney(marketPrice)}</strong></p>`;
   if (prop.mortgage) {
@@ -531,22 +548,39 @@ async function openSellModal(id, isTeacherSelling) {
     if (breakFeeWaived) body += `<p class="muted-small">No break fee. It's a variable-rate mortgage, which can be cleared at any time.</p>`;
   }
   const who = isTeacherSelling ? "The owner" : "You";
-  body += `<p class="muted-small">${who} will receive <strong>${fmtMoney(payout)}</strong>${payout < 0 ? ". This will come out of their balance instead, since what's owed is more than the sale is worth" : ""}.</p>`;
+  body += payout < 0 ? `<p class="muted-small"><strong>${fmtMoney(-payout)}</strong> will come out of ${isTeacherSelling ? "the owner's" : "your"} balance because the amount owed is more than the sale price.</p>`
+    : `<p class="muted-small">${who} will receive <strong>${fmtMoney(payout)}</strong> from the sale.</p>`;
+  if (rentCredit > 0) body += `<p>${who} will also receive <strong>${fmtMoney(rentCredit)}</strong> in unpaid rent.</p>`;
+  if (tenant) body += `<p>The current classmate tenancy will end as soon as the property is sold.</p>`;
   document.getElementById("sellModalBody").innerHTML = body;
+  const status = document.getElementById("sellModalStatus");
+  status.textContent = reviewMessage;
   const confirmBtn = document.getElementById("sellModalConfirmBtn");
   confirmBtn.onclick = async () => {
+    if (confirmBtn.disabled) return;
+    confirmBtn.disabled = true;
+    status.textContent = "Saving the sale…";
+    let res;
+    try {
+      res = await sellProperty(classCode, id, prop.owner, quote);
+    } catch {
+      res = { ok: false, error: "The property sale could not be saved. Review the listing and try again." };
+    } finally {
+      confirmBtn.disabled = false;
+    }
+    if (res.stale) { await openSellModal(id, isTeacherSelling, opener, prop.owner, res.error); return; }
+    if (!res.ok) { status.textContent = res.error; return; }
     closeSellModal();
-    const res = await sellProperty(CURRENT.classCode, id);
-    if (res && !res.ok && res.error) { alert(res.error); return; }
-    await render();
+    await render().catch(() => {}); // the sale has already committed
   };
   overlay.classList.remove("hidden");
+  overlay.querySelector("#sellModalCloseBtn").focus({ preventScroll: true });
 }
-async function forceSell(id) {
-  await openSellModal(id, true);
+async function forceSell(id, trigger, owner) {
+  await openSellModal(id, true, trigger, owner);
 }
-async function sellMine(id) {
-  await openSellModal(id, false);
+async function sellMine(id, trigger) {
+  await openSellModal(id, false, trigger);
 }
 // gid is a listing's groupId — picks whichever unit in that listing is
 // still unowned (fresh read, to keep the race window with another buyer
@@ -571,6 +605,8 @@ async function buyOutright(gid) {
   if (btn && btn.disabled) return;
   if (btn) btn.disabled = true;
   if (btn2) btn2.disabled = true;
+  const expectedQuote = btn?.dataset.taxedPrice ? { taxedPrice: Number(btn.dataset.taxedPrice) } : undefined;
+  const useKiwiSaver = ksTicked(gid);
   try {
     const id = await pickAvailableUnitId(gid);
     if (!id) { document.getElementById("msg-" + gid).innerHTML = `<div class="error-msg">Sorry, none are available right now.</div>`; return; }
@@ -578,8 +614,12 @@ async function buyOutright(gid) {
     const lProp = ((lCls && lCls.properties) || []).find(p => p.id === id);
     let lifeVid = "";
     if (lProp) { const lv = await lifeAskVoucher(lMe, "property", lProp.price, lProp.name); if (lv === null) return; lifeVid = lv; }
-    const res = await buyProperty(CURRENT.username, CURRENT.classCode, id, false, undefined, { useKiwiSaver: ksTicked(gid), lifeVoucherId: lifeVid });
-    if (!res.ok) { document.getElementById("msg-" + gid).innerHTML = `<div class="error-msg">${res.error}</div>`; return; }
+    const res = await buyProperty(CURRENT.username, CURRENT.classCode, id, false, undefined, { useKiwiSaver, lifeVoucherId: lifeVid, expectedQuote });
+    if (!res.ok) {
+      if (res.stale) await render().catch(() => {});
+      setMsg("msg-" + gid, `<div class="error-msg">${escapeHtml(res.error)}</div>`);
+      return;
+    }
     await render();
     // render() rebuilds this listing's card (and its message box), so the
     // success message goes in afterwards — same pattern as transport.js.
@@ -634,7 +674,7 @@ async function buyFinanced(gid) {
 }
 // The actual financed purchase, once the student's deposit and mortgage type
 // are settled. Same double-tap guard as buyOutright/buyFinanced.
-async function completeFinancedPurchase(gid, depositAmt, useKs, mortgageType) {
+async function completeFinancedPurchase(gid, depositAmt, useKs, mortgageType, expectedQuote) {
   const btn = document.getElementById("buyFinancedBtn-" + gid);
   const btn2 = document.getElementById("buyOutrightBtn-" + gid);
   if (btn && btn.disabled) return;
@@ -647,8 +687,15 @@ async function completeFinancedPurchase(gid, depositAmt, useKs, mortgageType) {
     const lProp = ((lCls && lCls.properties) || []).find(p => p.id === id);
     let lifeVid = "";
     if (lProp) { const lv = await lifeAskVoucher(lMe, "property", lProp.price, lProp.name); if (lv === null) return; lifeVid = lv; }
-    const res = await buyProperty(CURRENT.username, CURRENT.classCode, id, true, depositAmt, { useKiwiSaver: useKs, lifeVoucherId: lifeVid, mortgageType });
-    if (!res.ok) { document.getElementById("msg-" + gid).innerHTML = `<div class="error-msg">${res.error}</div>`; return; }
+    const res = await buyProperty(CURRENT.username, CURRENT.classCode, id, true, depositAmt, { useKiwiSaver: useKs, lifeVoucherId: lifeVid, mortgageType, expectedQuote });
+    if (!res.ok) {
+      if (res.stale) {
+        await autoVariableRatesIfDue(CURRENT.classCode).catch(() => {});
+        await render().catch(() => {});
+      }
+      setMsg("msg-" + gid, `<div class="error-msg">${escapeHtml(res.error)}</div>`);
+      return;
+    }
     await render();
     // Mortgage payments are never taken automatically — the student pays
     // each one themselves on the class's mortgage day (see payMortgage).
@@ -692,12 +739,17 @@ function closeMortgageChoiceModal() {
 // The payment figures are estimates from the listed price plus tax — the
 // real first payment is shown on the property afterwards.
 async function openMortgageChoiceModal(gid, depositAmt, useKs) {
-  const cls = await getClassCached(CURRENT.classCode);
-  const p = ((cls && cls.properties) || []).find(x => (x.groupId || x.id) === gid);
-  if (!p) return;
+  const cls = await getClass(CURRENT.classCode);
+  const p = (cls?.properties || []).find(x => (x.groupId || x.id) === gid && !x.owner);
+  if (!p || !(p.mortgageWeeks > 0)) {
+    setMsg("msg-" + gid, '<div class="error-msg">A mortgage is no longer available for this listing.</div>');
+    return;
+  }
   const overlay = _mcBuildModal();
-  const taxed = applyTaxToExpense(cls, "property", p.price).total;
-  const deposit = Math.min(taxed, Math.max(0, Number(depositAmt) || 0));
+  const terms = propertyPurchaseQuote(cls, p);
+  const taxed = terms.taxedPrice;
+  const minDeposit = Math.round(taxed * 10) / 100;
+  const deposit = Math.min(taxed, Math.max(minDeposit, Number(depositAmt) || 0));
   const loan = Math.max(0, Math.round((taxed - deposit) * 100) / 100);
   const weeks = p.mortgageWeeks;
   const principal = loan / weeks;
@@ -753,7 +805,7 @@ async function openMortgageChoiceModal(gid, depositAmt, useKs) {
     <p class="muted-small mc-note">Payment figures are estimates. Either way, nothing comes out automatically. You pay each week yourself on ${day}s, and the week you buy is free.</p>`;
   const pick = (type) => {
     closeMortgageChoiceModal();
-    completeFinancedPurchase(gid, deposit, useKs, type);
+    completeFinancedPurchase(gid, deposit, useKs, type, terms);
   };
   document.getElementById("mcCloseBtn").onclick = closeMortgageChoiceModal;
   document.getElementById("mcPickFixed").onclick = () => pick("fixed");
@@ -1075,10 +1127,11 @@ function buyCard(units, cls, me, ksHome) {
     </article>`;
 }
 function buyControls(p, gid, minDeposit, ksHome, cls) {
+  const taxedPrice = propertyPurchaseQuote(cls, p).taxedPrice;
   return `
     ${ksHome.eligible ? `<label class="ks-use" for="useKs-${gid}"><input type="checkbox" id="useKs-${gid}"> Use my KiwiSaver (up to ${fmtMoney(ksHome.available)})</label>` : ""}
     <div class="buy-row">
-      <button class="btn small gold" id="buyOutrightBtn-${gid}" onclick="buyOutright('${gid}')">${icon("coin", 13)} Buy cash</button>
+      <button class="btn small gold" id="buyOutrightBtn-${gid}" data-taxed-price="${taxedPrice}" onclick="buyOutright('${gid}')">${icon("coin", 13)} Buy cash</button>
       ${p.mortgageWeeks > 0 ? `
         <div class="deposit-group">
           <div class="deposit-field"><span class="deposit-prefix">$</span>
@@ -1112,7 +1165,7 @@ function mortgageStatus(p, cls) {
   if (purchaseWeek) {
     status = `Your first payment isn't due yet. The week you bought is free. It'll be ${fmtMoney(amt.total)} (${breakdown}).`;
   } else if (alreadyPaid) {
-    status = `This week's payment of ${fmtMoney(amt.total)} is already sorted.`;
+    status = "This week's payment has already been made.";
   } else if (!isDueToday) {
     status = `Due every ${mortgageDayName}. This week's would be ${fmtMoney(amt.total)} (${breakdown}). Come back then to pay it yourself.`;
   } else {
@@ -1270,7 +1323,7 @@ function ownedHomeCard(p, cls, nameOf) {
       </div>
       ${p.mortgage ? mortgageSection(p, cls) : ""}
       ${studentOccupancySection(p, cls, nameOf)}
-      <div class="pcard-foot pcard-foot-end">${beLock.note}<button class="btn small secondary" onclick="sellMine('${p.id}')"${beLock.attr}>Sell back</button></div>
+      <div class="pcard-foot pcard-foot-end">${beLock.note}<button class="btn small secondary" onclick="sellMine(${escapeHtml(JSON.stringify(p.id))}, this)"${beLock.attr}>Sell back</button></div>
     </article>`;
 }
 
@@ -1325,7 +1378,7 @@ function renderStudentHomes(cls, props, me, nameOf) {
   const npcUnit = rentedProp ? null : (cls.npcProperties || []).find(u => u.tenant === me.username);
   if (rentedProp) {
     const s = rentedProp.sublet;
-    const t = tenantRentStatusLine(s.leaseStartWeekKey, s.rentLastWeekPaid, rentedProp.rentDay, s.price, isSubletRentOverdue(rentedProp, cls));
+    const t = tenantRentStatusLine(propertyLeaseStartWeek(s), s.rentLastWeekPaid, rentedProp.rentDay, s.price, isSubletRentOverdue(rentedProp, cls));
     items.push({ price: Number(s.price) || 0, name: rentedProp.name || "", due: t.canPay, html: rentedHomeCard({
       icon: "house", name: rentedProp.name, desc: `Renting from ${nameOf(rentedProp.owner)}`,
       badge: `<span class="badge navy">Classmate rental</span>`,
@@ -1334,7 +1387,7 @@ function renderStudentHomes(cls, props, me, nameOf) {
       canMoveOut: leaseMinWeeksElapsed(s), minWeeks: s.minWeeks, moveFn: `tenantMoveOutClick('${rentedProp.id}')`
     }) });
   } else if (npcUnit) {
-    const t = tenantRentStatusLine(npcUnit.leaseStartWeekKey, npcUnit.rentLastWeekPaid, npcUnit.rentDay, npcUnit.rentPerWeek, isNpcRentOverdue(npcUnit));
+    const t = tenantRentStatusLine(propertyLeaseStartWeek(npcUnit), npcUnit.rentLastWeekPaid, npcUnit.rentDay, npcUnit.rentPerWeek, isNpcRentOverdue(npcUnit));
     items.push({ price: Number(npcUnit.rentPerWeek) || 0, name: npcUnit.name || "", due: t.canPay, html: rentedHomeCard({
       icon: "building", name: npcUnit.name, desc: npcUnit.description || "",
       badge: `<span class="badge lilac">School rental</span>`,
@@ -1552,7 +1605,7 @@ function ownerRowTeacher(u, cls, nameOf) {
         ${bits.length ? `<div class="prow-sub">${bits.join(" &middot; ")}</div>` : ""}
         ${note ? `<div class="prow-sub">${note}</div>` : ""}
       </div>
-      <div class="prow-actions">${action}<button class="btn small secondary" onclick="forceSell('${u.id}')">Sell back</button></div>
+      <div class="prow-actions">${action}<button class="btn small secondary" onclick="forceSell(${escapeHtml(JSON.stringify(u.id))}, this, ${escapeHtml(JSON.stringify(u.owner))})">Sell back</button></div>
     </div>`;
 }
 

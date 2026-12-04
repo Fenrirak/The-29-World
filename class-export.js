@@ -10,7 +10,7 @@
    are CALCULATED rather than stored (net worth, ratings, share holdings, up/down odds).
 
    Left out on purpose (login/security data, not class data): authUid, sessionVersion,
-   password, and anything with "token" in its name (parent-view link + template share
+   password, legacy co-teacher codes, and anything with "token" in its name (parent-view link + template share
    link — exporting those would hand out access). Inline data: images are noted, not
    dumped. The file says so in its footer.
 
@@ -18,7 +18,7 @@
    Both outputs are built from ONE list of lines, so the PDF and MD always match.
 =============================================================================================== */
 
-const T29X_SKIP = /token|authuid|sessionversion|password|secret/i;
+const T29X_SKIP = /token|authuid|sessionversion|password|secret|coteachercode|recoveryemail|signinemail/i;
 const T29X_NOT_MONEY = /(minutes|seconds|sec$|days|weeks|count|qty|quantity|stock|sold|weight|stars|comfort|points|level|index|order|version|shares|number|listings|lease|hour|time)/i;
 const T29X_MONEY = /(price|balance|amount|wage|cost|fee|rent|payment|savings|owed|principal|deposit|bet|worth|value|premium|income|spent|saved|borrowed|payout|refund|fine|offer|total|bonus|winnings|profit|loss|gain|chips|upto|allowance|salary|earned|stake|winlimit|buyin|history|^net$|^cap$)/i;
 const T29X_PCT = /(pct|percent|rate$)/i;
@@ -56,8 +56,8 @@ function t29xTs(v) {
 function t29xCtx(ids) {
   const label = k => ids.has(k) ? ids.get(k) : String(k).replace(/([A-Z])/g, " $1").replace(/[_-]+/g, " ").replace(/^./, c => c.toUpperCase()).trim();
   function num(v, key, path) {
-    if (v > 1e11 && v < 4e12) return t29xTs(v);
     const k = String(key), p = String(path);
+    if (/(?:^ts$|(?:At|Timestamp|Since|Until)$)/i.test(k) && v > 1e11 && v < 4e12) return t29xTs(v);
     if (/sellBackRates/i.test(p)) return Math.round(v * 10000) / 100 + "%";
     const plain = Number.isInteger(v) ? String(v) : String(Math.round(v * 10000) / 10000);
     if (k === "severity" && /crisis/i.test(p)) return plain + "%";
@@ -94,9 +94,9 @@ function t29xCtx(ids) {
       if (!val.length) { out.push({ i: ind, t: `${lab}: (none)` }); return; }
       if (val.every(isPrim)) { out.push({ i: ind, t: `${lab}: ${val.map(x => prim(x, fk, path)).join(", ")}` }); return; }
       out.push({ i: ind, t: `${lab} (${val.length}):` });
-      val.forEach(it => {
+      val.forEach((it, index) => {
         if (isPrim(it)) { out.push({ i: ind + 1, t: "- " + prim(it, fk, path) }); return; }
-        if (Array.isArray(it)) { out.push({ i: ind + 1, t: "- " + it.map(x => isPrim(x) ? prim(x, fk, path) : JSON.stringify(x)).join(", ") }); return; }
+        if (Array.isArray(it)) { walk(it, `Item ${index + 1}`, path + "." + key, ind + 1, out, key); return; }
         if (flat(it)) { const tt = title(it); out.push({ i: ind + 1, t: "- " + (tt ? tt + " - " : "") + inline(it, path + "." + key) }); return; }
         out.push({ i: ind + 1, t: "- " + (title(it) || "Item") });
         Object.keys(it).forEach(k => walk(it[k], k, path + "." + key, ind + 2, out, key));
@@ -118,7 +118,12 @@ async function t29xBuild(classCode) {
   if (CURRENT.classCode !== classCode) throw new Error("This export is only for the class you currently have open.");
   const cls = await getClass(classCode);
   if (!cls) throw new Error("Class not found.");
-  const students = await getClassStudents(classCode, cls);
+  if (!t29CanTeachClass(cls, CURRENT.username) || cls.cvDeletionPending) throw new Error("This class is no longer available to export.");
+  const roster = new Set(cls.students || []);
+  const records = await getClassStudents(classCode, cls);
+  const students = [...new Map(records
+    .filter(student => student.role === "student" && student.classCode === classCode && roster.has(student.username))
+    .map(student => [student.username, student])).values()];
   const ids = t29xIdIndex(cls, students);
   const X = t29xCtx(ids);
   const L = [];   // { h: 1|2|3, t } or { i, t }
@@ -134,16 +139,21 @@ async function t29xBuild(classCode) {
   P(`Created: ${cls.createdAt ? t29xTs(cls.createdAt) : "unknown"}`);
   P(`Archived: ${cls.archived ? "Yes" : "No"}`);
   P(`Students: ${students.length}`);
+  const exported = new Set(students.map(student => student.username));
+  const missing = [...roster].filter(username => !exported.has(username));
+  if (missing.length) P(`Roster records unavailable at export: ${missing.join(", ")}`);
   P(`Exported: ${t29xTs(Date.now())}`);
 
   /* net worth + rating (calculated, not stored) */
-  const board = await classLeaderboard(classCode, null, students);
+  const board = await classLeaderboard(classCode, null, students, cls);
   H(1, "Net worth ranking and lifestyle ratings");
   const rated = {};
   for (const s of students) {
     let br = null, band = null, err = null;
-    try { br = await lifestyleRatingBreakdown(s.username, classCode); } catch (e) { err = e.message || String(e); }
-    try { band = await lifestyleBandForStudent(s.username, classCode, board); } catch (e) { err = (err ? err + "; " : "") + (e.message || String(e)); }
+    try { br = await lifestyleRatingBreakdown(s.username, classCode, { cls, student: s }); } catch (e) { err = e.message || String(e); }
+    try {
+      band = await lifestyleBandForStudent(s.username, classCode, board, { cls, score: lifestyleRatingFromData(cls, s, s.username) });
+    } catch (e) { err = (err ? err + "; " : "") + (e.message || String(e)); }
     rated[s.username] = { br, band, err };
   }
   board.forEach((r, n) => {
@@ -151,8 +161,7 @@ async function t29xBuild(classCode) {
     H(3, `#${n + 1}  ${r.name} (${r.username})  -  net worth ${money(r.net)}`);
     P(`Cash: ${money(r.balance)} | Savings: ${money(r.savings)} | Term deposits: ${money(r.termDeposits)} | KiwiSaver: ${money(r.kiwiSaver)}`, 1);
     P(`Shares: ${money(r.invested)} | Store items: ${money(r.storeValue)} | Property: ${money(r.propertyValue)} | Vehicles: ${money(r.vehicleValue)} | Owed (loans, mortgages, card): ${money(r.owed)}`, 1);
-    const stu = students.find(s => s.username === r.username);
-    try { P(`Gambling account: ${money(gamblingAccountToday(stu).balance)}`, 1); } catch (e) { P("Gambling account: could not be calculated (" + e.message + ")", 1); }
+    P(`Gambling account: ${money(r.gamblingBalance)}`, 1);
     if (g.br) {
       P(`Lifestyle rating: ${g.br.total}${g.br.overridden ? " (teacher override)" : ""}`, 1);
       (g.br.items || []).forEach(it => P(`- ${it.label}${it.detail ? " (" + it.detail + ")" : ""}: ${it.points > 0 ? "+" : ""}${it.points}`, 2));
@@ -177,11 +186,12 @@ async function t29xBuild(classCode) {
     const hist = co.history || [], dates = co.historyDates || [];
     const prev = hist.length > 1 ? hist[hist.length - 2] : null;
     const chg = prev ? ((co.price - prev) / prev * 100) : null;
-    const r = co.priceRange || cls.priceRange || {};
+    const r = co.priceRange || cls.priceRange || { min: 1, max: 5 };
     H(3, `${co.name} - ${money(co.price)}`);
     if (co.realSymbol) P(`Real-world stock ${co.realSymbol} | Closing price dated ${co.quoteDate} | Reported shares dated ${co.sharesDate} | Daily updates ${cls.realStocksEnabled ? "on" : "paused"}`, 1);
     else P(`Last move: ${chg === null ? "no previous price" : (chg >= 0 ? "+" : "") + chg.toFixed(2) + "%"} | Daily move range: ${r.min}% to ${r.max}% (${co.priceRange ? "this company's own" : "class default"}) | Chance up ${t29xChance(cls.marketUpChance).up}% / down ${t29xChance(cls.marketUpChance).down}%`, 1);
-    (co.splits || []).forEach(sp => P(`Share split ${sp.to}-for-${sp.from} on ${sp.dateKey || "an unknown date"}: price ${money(sp.priceBefore)} to ${money(sp.priceAfter)} (older prices below are already adjusted for it)`, 1));
+    const splits = Array.isArray(co.splits) ? co.splits : [];
+    splits.forEach(sp => P(`Share split ${sp.to}-for-${sp.from} on ${sp.dateKey || "an unknown date"}: price ${money(sp.priceBefore)} to ${money(sp.priceAfter)} (older prices below are already adjusted for it)`, 1));
     P("Price history, oldest to newest: " + (hist.length ? hist.map((p, n) => `${dates[n] ? dates[n] + " " : ""}${money(p)}`).join(", ") : "none"), 1);
     const holders = Object.entries(co.holders || {}).filter(([, n]) => n > 0);
     P("Shareholders: " + (holders.length ? holders.map(([u, n]) => `${ids.get(u) || u} x${n} = ${money(n * co.price)}`).join(", ") : "none"), 1);
@@ -189,7 +199,7 @@ async function t29xBuild(classCode) {
   H(2, "Properties");
   (cls.properties || []).forEach(p => {
     const hist = p.priceHistory || [], dates = p.priceHistoryDates || [];
-    const r = p.priceRange || cls.propertyPriceRange || {};
+    const r = p.priceRange || cls.propertyPriceRange || { min: 0.5, max: 2 };
     H(3, `${p.name} - ${money(p.price)}`);
     P(`Owner: ${p.owner ? (ids.get(p.owner) || p.owner) : "nobody (for sale)"} | Comfort rating: ${p.comfort || 0} stars | Weekly rent: ${money(p.rentPerWeek || 0)} | Daily move range ${r.min}% to ${r.max}% (${p.priceRange ? "own" : "class default"}) | Chance up ${t29xChance(cls.propertyUpChance).up}% / down ${t29xChance(cls.propertyUpChance).down}%`, 1);
     P("Price history, oldest to newest: " + (hist.length ? hist.map((x, n) => `${dates[n] ? dates[n] + " " : ""}${money(x)}`).join(", ") : "none"), 1);
@@ -214,29 +224,30 @@ async function t29xBuild(classCode) {
 
   /* class settings + content: everything stored on the class doc */
   H(1, "Class data and settings (every stored field)");
-  Object.keys(cls).filter(k => k !== "txns").forEach(k => { H(2, X.label(k)); W(cls[k], k, 0, k); });
+  Object.keys(cls).filter(k => k !== "txns" && !T29X_SKIP.test(k)).forEach(k => { H(2, X.label(k)); W(cls[k], k, 0, k); });
 
   H(1, "Transaction log (newest first)");
-  P(`${(cls.txns || []).length} transactions recorded.`);
+  P(`${(cls.txns || []).length} transactions retained in the class log.`);
   W(cls.txns || [], "Transactions", 0, "txns");
 
   H(1, "About this export");
-  P("Left out on purpose (login and sharing security data): authUid, sessionVersion, password, and every field with \"token\" in its name (parent-view and template-share links). Embedded image/file data is noted but not written out. Units (%, $) are inferred from field names; where a field's meaning is unclear the raw number is shown.");
+  P("The export omits authentication fields, recovery and sign-in emails, private sharing codes and tokens. Embedded image and file contents are represented by their size. Units such as % and $ are inferred from field names when possible.");
   return { cls, L };
 }
 
 /* ---------- renderers ---------- */
 function t29xMarkdown(cls, L) {
-  const out = [`# ${cls.name} - full class export`, ""];
+  const text = value => String(value).replace(/\s*[\r\n]+\s*/g, " / ").replace(/[\\`*_{}\[\]<>#|&]/g, "\\$&");
+  const out = [`# ${text(cls.name)} - full class export`, ""];
   L.forEach(l => {
-    if (l.h) { out.push("", "#".repeat(l.h + 1) + " " + l.t, ""); return; }
-    out.push("  ".repeat(l.i || 0) + (l.t.startsWith("- ") ? l.t : "- " + l.t));
+    if (l.h) { out.push("", "#".repeat(l.h + 1) + " " + text(l.t), ""); return; }
+    out.push("  ".repeat(l.i || 0) + "- " + text(l.t.replace(/^- /, "")));
   });
   return out.join("\n").replace(/\n{3,}/g, "\n\n") + "\n";
 }
 
 function t29xPdfClean(s) {
-  return String(s).normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+  return String(s).normalize("NFC")
     .replace(/[\u{1F000}-\u{1FFFF}\u{2600}-\u{27BF}\uFE0F\u200D]/gu, "");
 }
 
@@ -247,33 +258,26 @@ function t29xPdf(cls, L) {
   L.forEach(l => {
     if (l.h) {
       const txt = t29xPdfClean(l.t);
+      const size = l.h === 1 ? 15 : l.h === 2 ? 12 : 10;
+      const lines = pdfWrapText(txt, size, PDF_CONTENT_W, true);
       if (l.h === 1) {
         if (!firstH1) doc.need(150);
         firstH1 = false;
-        doc.need(40); doc.y -= 22;
-        doc.text(txt, PDF_MARGIN, doc.y, 15, { bold: true, color: PDF_COLORS.navy });
-        doc.y -= 6; doc.rect(PDF_MARGIN, doc.y, PDF_CONTENT_W, 1, PDF_COLORS.gold); doc.y -= 4;
-      } else {
-        if (l.pb) doc._startPage();
-        doc.need(l.h === 2 ? 34 : 26); doc.y -= (l.h === 2 ? 20 : 14);
-        doc.text(txt, PDF_MARGIN, doc.y, l.h === 2 ? 12 : 10, { bold: true, color: l.h === 2 ? PDF_COLORS.navy : PDF_COLORS.ink });
-        doc.y -= 3;
+      } else if (l.pb) doc._startPage();
+      doc.need((size + 3) * lines.length + 20);
+      doc.y -= l.h === 1 ? 4 : 2;
+      for (const line of lines) {
+        doc.need(size + 3);
+        doc.y -= size + 3;
+        doc.text(line, PDF_MARGIN, doc.y, size, { bold: true, color: l.h < 3 ? PDF_COLORS.navy : PDF_COLORS.ink });
       }
+      doc.y -= 3;
+      if (l.h === 1) { doc.y -= 3; doc.rect(PDF_MARGIN, doc.y, PDF_CONTENT_W, 1, PDF_COLORS.gold); doc.y -= 4; }
       return;
     }
-    const size = 8.5, x = PDF_MARGIN + (l.i || 0) * 12, maxW = PDF_CONTENT_W - (l.i || 0) * 12 - 10;
-    const lines = [];
-    let cur = "";
-    t29xPdfClean(l.t).split(/\s+/).forEach(w => {
-      while (pdfTextWidth(w, size) > maxW) {            // very long unbroken word (ids, urls)
-        const cut = Math.max(8, Math.floor(w.length * maxW / pdfTextWidth(w, size)) - 1);
-        if (cur) { lines.push(cur); cur = ""; }
-        lines.push(w.slice(0, cut)); w = w.slice(cut);
-      }
-      const next = cur ? cur + " " + w : w;
-      if (cur && pdfTextWidth(next, size) > maxW) { lines.push(cur); cur = w; } else cur = next;
-    });
-    if (cur) lines.push(cur);
+    const size = 8.5, indent = Math.min(PDF_CONTENT_W / 2, (l.i || 0) * 12);
+    const x = PDF_MARGIN + indent, maxW = PDF_CONTENT_W - indent - 10;
+    const lines = pdfWrapText(t29xPdfClean(l.t), size, maxW);
     lines.forEach((ln, n) => {
       doc.need(size + 4); doc.y -= size + 2;
       doc.text(ln, x + (n ? 10 : 0), doc.y, size, { color: PDF_COLORS.ink });

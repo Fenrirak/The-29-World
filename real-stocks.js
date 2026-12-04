@@ -102,7 +102,7 @@ function seedRealHistory(q, day) {
 }
 
 function applyRealQuote(co, q, day) {
-  if (!validRealQuote(q) || q.symbol !== co.realSymbol || q.date < co.quoteDate) return false;
+  if (!validRealQuote(q) || q.symbol !== co.realSymbol || q.date < co.quoteDate || q.sharesDate < co.sharesDate) return false;
   const held = Object.values(co.holders || {}).reduce((sum, n) => sum + n, 0);
   if (q.totalShares < held) throw new Error("Reported supply is below classroom holdings");
   const seed = realCloses(q).length && !Object.keys(co.splits || {}).length ? seedRealHistory(q, day) : null;
@@ -111,7 +111,8 @@ function applyRealQuote(co, q, day) {
   const dates = (co.historyDates || []).slice(-history.length);
   if (q.date === co.quoteDate && q.price === co.price &&
       q.totalShares === co.totalShares && q.sharesDate === co.sharesDate &&
-      (q.source || "") === (co.quoteSource || "") && q.reportedUnits === co.reportedUnits && co.history?.length && !backfill) return false;
+      co.availableShares === q.totalShares - held && (q.source || "") === (co.quoteSource || "") &&
+      q.reportedUnits === co.reportedUnits && co.history?.length && !backfill) return false;
   if (backfill) {
     co.history = seed.history;
     co.historyDates = seed.historyDates;
@@ -125,6 +126,7 @@ function applyRealQuote(co, q, day) {
   Object.assign(co, { price: q.price, quoteDate: q.date, sharesDate: q.sharesDate, quoteSource: q.source || "",
     totalShares: q.totalShares, availableShares: q.totalShares - held });
   if (q.reportedUnits !== undefined) co.reportedUnits = q.reportedUnits;
+  else delete co.reportedUnits;
   return true;
 }
 

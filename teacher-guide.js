@@ -339,15 +339,30 @@ export function mountTeacherGuide(key, label) {
   handle.setAttribute("aria-label", "Open " + label + " guide");
   guide.querySelector("#tgTitle").textContent = label + " guide";
 
-  const stylesheet = document.createElement("link");
-  stylesheet.rel = "stylesheet";
-  stylesheet.href = "teacher-guide.css?v=37cf5554";
-  stylesheet.onload = () => {
-    guide.hidden = false;
-    mountStartHere(key, topbar);
-  };
   document.body.append(guide);
-  document.head.append(stylesheet);
+  let stylesheet, retriedStyles = false;
+  function loadStyles() {
+    if (stylesheet) return;
+    stylesheet = document.createElement("link");
+    stylesheet.rel = "stylesheet";
+    stylesheet.href = "teacher-guide.css?v=37cf5554";
+    stylesheet.onload = () => {
+      window.removeEventListener("online", loadStyles);
+      guide.hidden = false;
+      mountStartHere(key, topbar);
+    };
+    stylesheet.onerror = () => {
+      stylesheet.remove();
+      stylesheet = null;
+      window.addEventListener("online", loadStyles);
+      if (!retriedStyles) {
+        retriedStyles = true;
+        setTimeout(loadStyles, 500);
+      }
+    };
+    document.head.append(stylesheet);
+  }
+  loadStyles();
 
   // A wrapped top bar may change height after its icons or notification bell load.
   function position() {

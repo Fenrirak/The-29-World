@@ -39,7 +39,7 @@
 <link rel="manifest" href="manifest.json">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <meta name="theme-color" content="#1f2b44">
-<link rel="stylesheet" href="style.css?v=0cd32fef">
+<link rel="stylesheet" href="style.css?v=a4186f55">
 <link rel="preconnect" href="https://www.gstatic.com" crossorigin>
 <link rel="dns-prefetch" href="https://www.gstatic.com">
 <link rel="preconnect" href="https://firestore.googleapis.com" crossorigin>
@@ -120,7 +120,7 @@ if(k.indexOf('role-teacher')>-1){var l=nav.querySelector('a[data-module="budget"
         <p class="muted-small" id="periodRange">–</p>
       </div>
       <div class="no-print" style="display:flex; gap:8px; flex-wrap:wrap;">
-        <button class="btn small secondary" data-live-report id="familyLinksBtn" onclick="openClassFamilyLinks()">Family links</button>
+        <button class="btn small secondary" data-live-report id="familyLinksBtn" onclick="openClassFamilyLinks(this)">Family links</button>
         <button class="btn small secondary" onclick="exportCurrentCSV()">Export CSV</button>
         <button class="btn small secondary" onclick="printReport()">Print</button>
         <button class="btn small secondary" onclick="downloadReportPDF(this)">Download PDF</button>
@@ -154,7 +154,7 @@ if(k.indexOf('role-teacher')>-1){var l=nav.querySelector('a[data-module="budget"
         <p class="muted-small" id="myPeriodRange">–</p>
       </div>
       <div class="no-print" style="display:flex; gap:8px; flex-wrap:wrap;">
-        <button class="btn small gold" data-live-report id="shareFamilyBtn" onclick="showMyFamilyLink()">Share with my family</button>
+        <button class="btn small gold" data-live-report id="shareFamilyBtn" onclick="showMyFamilyLink(this)">Share with my family</button>
         <button class="btn small secondary" onclick="printReport()">Print my report</button>
         <button class="btn small secondary" onclick="downloadReportPDF(this)">Download PDF</button>
       </div>
@@ -177,7 +177,7 @@ if(k.indexOf('role-teacher')>-1){var l=nav.querySelector('a[data-module="budget"
 </footer>
 
 <!-- Per-student detail modal (teacher only) -->
-<div id="reportModal" role="dialog" aria-labelledby="reportModalName" class="hidden t29-modal-backdrop" ondblclick="if(event.target===this)closeStudentReport()">
+<div id="reportModal" role="dialog" aria-modal="true" aria-labelledby="reportModalName" class="hidden t29-modal-backdrop" onkeydown="reportModalKeydown(event,closeStudentReport)" ondblclick="if(event.target===this)closeStudentReport()">
   <div class="card report-print-area" style="width:100%;max-width:720px;margin-top:0;">
     <div class="flex-between no-print">
       <div>
@@ -186,11 +186,11 @@ if(k.indexOf('role-teacher')>-1){var l=nav.querySelector('a[data-module="budget"
       </div>
       <div style="display:flex; gap:8px; flex-wrap:wrap;">
         <button class="btn small secondary" id="rptManage" aria-pressed="false" onclick="toggleTeacherResets()">Reset figures</button>
-        <button class="btn small secondary" data-live-report onclick="previewModalStudentFamilyView()">Preview family view</button>
-        <button class="btn small secondary" data-live-report onclick="showModalStudentFamilyLink()">Family link</button>
+        <button class="btn small secondary" data-live-report onclick="previewModalStudentFamilyView(this)">Preview family view</button>
+        <button class="btn small secondary" data-live-report onclick="showModalStudentFamilyLink(this)">Family link</button>
         <button class="btn small secondary" onclick="printReport()">Print</button>
         <button class="btn small secondary" onclick="downloadReportPDF(this)">Download PDF</button>
-        <button class="btn small secondary" onclick="closeStudentReport()">Close</button>
+        <button class="btn small secondary" id="reportModalClose" data-close-report-dialog onclick="closeStudentReport()">Close</button>
       </div>
     </div>
     <div id="reportModalBody"></div>
@@ -198,11 +198,11 @@ if(k.indexOf('role-teacher')>-1){var l=nav.querySelector('a[data-module="budget"
 </div>
 
 <!-- Family (parent) link modal — see the "Family links" section of reports.js -->
-<div id="familyModal" class="hidden no-print t29-modal-backdrop" onclick="if(event.target===this)closeFamilyModal()">
+<div id="familyModal" role="dialog" aria-modal="true" aria-labelledby="familyModalTitle" class="hidden no-print t29-modal-backdrop" onkeydown="reportModalKeydown(event,closeFamilyModal)" onclick="if(event.target===this)closeFamilyModal()">
   <div class="card" style="width:100%;max-width:640px;margin-top:0;">
     <div class="flex-between">
       <h2 id="familyModalTitle" style="margin-bottom:2px;">Family link</h2>
-      <button class="btn small secondary" onclick="closeFamilyModal()">Close</button>
+      <button class="btn small secondary" data-close-report-dialog onclick="closeFamilyModal()">Close</button>
     </div>
     <div id="familyModalBody"></div>
   </div>
@@ -210,11 +210,11 @@ if(k.indexOf('role-teacher')>-1){var l=nav.querySelector('a[data-module="budget"
 
 <!-- Teacher's preview of the family view: shows exactly what a family member would
      see, BEFORE any link exists. Nothing is saved or shared by opening it. -->
-<div id="familyPreviewModal" class="hidden no-print t29-modal-backdrop" onclick="if(event.target===this)closeFamilyPreview()">
+<div id="familyPreviewModal" role="dialog" aria-modal="true" aria-labelledby="familyPreviewTitle" class="hidden no-print t29-modal-backdrop" onkeydown="reportModalKeydown(event,closeFamilyPreview)" onclick="if(event.target===this)closeFamilyPreview()">
   <div class="card" style="width:100%;max-width:960px;max-height:92vh;overflow:auto;margin-top:0;">
     <div class="flex-between">
       <h2 id="familyPreviewTitle" style="margin-bottom:2px;">Family view preview</h2>
-      <button class="btn small secondary" onclick="closeFamilyPreview()">Close</button>
+      <button class="btn small secondary" data-close-report-dialog onclick="closeFamilyPreview()">Close</button>
     </div>
     <p class="muted-small" style="margin-top:4px;">This is exactly what a family member would see if you shared a link. Nothing has been shared yet. Opening this preview makes no link.</p>
     <div id="familyPreviewActions" style="display:flex;gap:8px;flex-wrap:wrap;margin:8px 0 14px;"></div>
@@ -223,22 +223,22 @@ if(k.indexOf('role-teacher')>-1){var l=nav.querySelector('a[data-module="budget"
 </div>
 
 <script type="module" src="firebase-init.js?v=d7bdcd49"></script>
-<script defer src="icons.js?v=434561ec"></script>
-<script defer src="settings-menu.js?v=84b7744f"></script>
-<script defer src="shortcuts.js?v=280acadf"></script>
-<script defer src="offline.js?v=22128dca"></script>
-<script defer src="data-core.js?v=bff2a7e0"></script>
-<script defer src="data-money.js?v=3dbcc41d"></script>
-<script defer src="data-life.js?v=b1c57345"></script>
-<script defer src="data-property.js?v=0c1a0c05"></script>
-<script defer src="data-markets.js?v=dd8b9459"></script>
-<script defer src="events-ui.js?v=d7f0e69b"></script>
-<script defer src="quiz-gate.js?v=c9b537d0"></script>
-<script defer src="notifications.js?v=23f78e00"></script>
+<script defer src="icons.js?v=38daf39d"></script>
+<script defer src="settings-menu.js?v=fa0b65ac"></script>
+<script defer src="shortcuts.js?v=ba835309"></script>
+<script defer src="offline.js?v=5c36136d"></script>
+<script defer src="data-core.js?v=b7822cbf"></script>
+<script defer src="data-money.js?v=e241aa70"></script>
+<script defer src="data-life.js?v=3f28972a"></script>
+<script defer src="data-property.js?v=51432f77"></script>
+<script defer src="data-markets.js?v=13f13428"></script>
+<script defer src="events-ui.js?v=3e32c6d1"></script>
+<script defer src="quiz-gate.js?v=4bfc2f32"></script>
+<script defer src="notifications.js?v=e180e1cb"></script>
 <script defer src="on-demand.js?v=8865de24"></script>
-<script defer src="parent.js?v=8d9fccce"></script>
-<script defer src="reports.js?v=f13a2433"></script>
-<script defer src="policy-config.js?v=c8b41560"></script>
-<script defer src="policy-notice.js?v=f766cfb0"></script>
+<script defer src="parent.js?v=6ec3c9ff"></script>
+<script defer src="reports.js?v=e0a6c563"></script>
+<script defer src="policy-config.js?v=14f39683"></script>
+<script defer src="policy-notice.js?v=5c2ec6c8"></script>
 </body>
 </html>

@@ -13,15 +13,21 @@
   if (!preview && /(\/|\/(login|privacy|terms|index|parent|status|offline|404|timeup|help)\.html)$/.test(location.pathname)) return;
 
   var user = null;
-  try {
-    var raw = window.sessionStorage?.getItem("anw_session") || localStorage.getItem("anw_session");
-    if (raw) { try { user = (JSON.parse(raw) || {}).username || null; } catch (e) { user = raw; } }
-  } catch (e) { /* ignore */ }
+  var raw = stored("sessionStorage", "anw_session") || stored("localStorage", "anw_session");
+  if (raw) { try { user = (JSON.parse(raw) || {}).username || null; } catch (e) { user = raw; } }
   if (!user && !preview) return;
   user = String(user || "preview").toLowerCase();
 
-  function get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
-  function set(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* ignore */ } }
+  function stored(store, k) { try { return window[store]?.getItem(k); } catch (e) { return null; } }
+  function get(k) { return stored("localStorage", k) ?? stored("sessionStorage", k); }
+  function set(k, v) {
+    try { localStorage.setItem(k, v); }
+    catch (e) { try { sessionStorage.setItem(k, v); } catch (ignored) { /* storage blocked */ } }
+  }
+  function nzToday() {
+    var parts = new Intl.DateTimeFormat("en-NZ", { timeZone: "Pacific/Auckland", year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts();
+    return ["year", "month", "day"].map(function (type) { return parts.find(function (part) { return part.type === type; }).value; }).join("-");
+  }
 
   var move = H.pendingMove;
   if (preview === "hosting" && !move) {
@@ -30,7 +36,7 @@
   var queue = [];
   var agreementVersion = P.agreementVersion || P.version;
   if (preview === "policy" || (!preview && get("t29-policy-ack:" + user) !== agreementVersion)) queue.push("policy");
-  if (preview === "hosting" || (!preview && move && get("t29-hosting-ack:" + user) !== move.id)) queue.push("hosting");
+  if (preview === "hosting" || (!preview && move && move.announced <= nzToday() && get("t29-hosting-ack:" + user) !== move.id)) queue.push("hosting");
   if (preview === "policy") queue = ["policy"];
   if (preview === "hosting") queue = ["hosting"];
   if (!queue.length) return;
@@ -58,8 +64,8 @@
     var a = el("a", null, text); a.href = href; a.target = "_blank"; a.rel = "noopener"; return a;
   }
   function niceDate(iso) {
-    var d = new Date(iso + "T00:00:00");
-    return isNaN(d) ? iso : d.toLocaleDateString("en-NZ", { day: "numeric", month: "long", year: "numeric" });
+    var d = new Date(iso + "T00:00:00Z");
+    return isNaN(d) ? iso : d.toLocaleDateString("en-NZ", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
   }
   function logOut() {
     var done = function () { location.href = "login.html"; };
@@ -83,7 +89,15 @@
     dlg.appendChild(title);
     var actions = el("div", "t29n-actions");
     var okBtn = el("button", "btn gold"); okBtn.type = "button";
-    var finish = function () { document.body.style.overflow = prevOverflow; overlay.remove(); if (prevFocus && prevFocus.focus) { try { prevFocus.focus(); } catch (e) { /* ignore */ } } next(); };
+    var focusNotice = function (e) { if (!overlay.contains(e.target)) title.focus(); };
+    var finish = function () {
+      document.removeEventListener("focusin", focusNotice);
+      document.body.style.overflow = prevOverflow;
+      overlay.remove();
+      background.forEach(function (n) { n.inert = false; });
+      if (prevFocus?.isConnected) prevFocus.focus();
+      next();
+    };
 
     if (kind === "policy") {
       title.textContent = "We've updated our Privacy Policy and Terms of Use";
@@ -100,7 +114,7 @@
       var out = el("button", "btn secondary", "Log out"); out.type = "button"; out.addEventListener("click", logOut);
       actions.appendChild(out);
     } else {
-      var future = Date.parse(move.effective) > Date.now();
+      var future = move.effective > nzToday();
       title.textContent = future ? "Your data is moving to " + move.to : "Update on the planned move to " + move.to;
       dlg.appendChild(el("p", "t29n-meta", "Notice given " + niceDate(move.announced)));
       dlg.appendChild(el("p", null, (future ? "On " + niceDate(move.effective) + " we plan to move " : "We announced " + niceDate(move.effective) + " as the planned date to move ") + move.what + " from " + move.from + " to " + move.to + "."));
@@ -117,7 +131,10 @@
 
     var prevOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
+    var background = Array.from(document.body.children).filter(function (n) { return !n.inert; });
+    background.forEach(function (n) { n.inert = true; });
     document.body.appendChild(overlay);
+    document.addEventListener("focusin", focusNotice);
     // Keep page shortcuts from firing while the notice is open, and keep Tab inside it. There is no Escape: it needs an answer.
     dlg.addEventListener("keydown", function (e) {
       if (e.key !== "Tab") { e.stopPropagation(); return; }

@@ -1,4 +1,5 @@
 let CURRENT, IS_TEACHER, EDITING_ID = null;
+let lifeEditRequest = 0;
 
 const LIFE_FORM_IDS = ["liName", "liDesc", "liCash", "liAllowance", "liIncome", "liDiscStore", "liDiscTransport", "liDiscProperty", "liDiscInsurance", "liLifestyle", "liTaxCut"];
 // liAllowanceFrequency is a <select> with its own default ("weekly"), so
@@ -92,6 +93,8 @@ async function render() {
     document.getElementById("noDefs").classList.toggle("hidden", items.length > 0);
     items.forEach(item => {
       const div = document.createElement("div");
+      const id = escapeHtml(item.id);
+      const arg = escapeJsAttr(item.id);
       div.className = "card company-card";
       div.innerHTML = `
         <div class="flex-between">
@@ -101,19 +104,19 @@ async function render() {
             <div style="margin-top:6px;">${lifeBenefitChips(item.benefits, item.frequency)}</div>
           </div>
           <div style="display:flex;gap:8px;">
-            <button class="btn small secondary" type="button" onclick="startEditLifeItem('${item.id}')">Edit</button>
-            <button class="btn small coral" type="button" onclick="deleteLifeItem('${item.id}')">Remove</button>
+            <button class="btn small secondary" type="button" onclick="startEditLifeItem('${arg}')">Edit</button>
+            <button class="btn small coral" type="button" onclick="deleteLifeItem('${arg}')">Remove</button>
           </div>
         </div>
         <div class="flex-row" style="align-items:center;gap:8px;margin-top:10px;flex-wrap:wrap;">
-          <select id="give-${item.id}" style="max-width:220px;"></select>
-          <button class="btn small gold" type="button" onclick="giveLifeItem('${item.id}')">Give to student</button>
+          <select id="give-${id}" aria-label="Student to receive ${escapeHtml(item.name)}" style="max-width:220px;" ${students.length ? "" : "disabled"}></select>
+          <button class="btn small gold" type="button" onclick="giveLifeItem('${arg}', this)" ${students.length ? "" : "disabled"}>Give to student</button>
         </div>
-        <div id="giveMsg-${item.id}"></div>
+        <div id="giveMsg-${id}" aria-live="polite"></div>
       `;
       list.appendChild(div);
-      const sel = div.querySelector(`#give-${item.id}`);
-      sel.innerHTML = students.map(s => `<option value="${escapeHtml(s.username)}">${escapeHtml(s.name)}</option>`).join("");
+      const sel = div.querySelector("select");
+      sel.innerHTML = students.map(s => `<option value="${escapeHtml(s.username)}">${escapeHtml(s.name)}</option>`).join("") || '<option>No students yet</option>';
     });
 
     const grantedBox = document.getElementById("grantedList");
@@ -126,7 +129,7 @@ async function render() {
       const chips = (s.lifeItems || []).map(it => `
         <span class="badge navy" style="margin-right:6px;margin-bottom:4px;display:inline-flex;align-items:center;gap:4px;">
           ${escapeHtml(it.name)}
-          <button type="button" onclick="revokeLifeItemFor('${escapeJsAttr(s.username)}','${it.id}')" title="Revoke" aria-label="Revoke" class="chip-x">&times;</button>
+          <button type="button" onclick="revokeLifeItemFor('${escapeJsAttr(s.username)}','${escapeJsAttr(it.id)}', this)" title="Revoke" aria-label="Revoke ${escapeHtml(it.name)} from ${escapeHtml(s.name)}" class="chip-x">&times;</button>
         </span>
       `).join("");
       row.innerHTML = `<div class="auto-details"><strong>${escapeHtml(s.name)}</strong><div style="margin-top:4px;">${chips}</div></div>`;
@@ -145,7 +148,7 @@ async function render() {
         <h4>${escapeHtml(it.name)}</h4>
         <p>${escapeHtml(it.description) || ""}</p>
         <div>${lifeBenefitChips(it.benefits, it.frequency)}</div>
-        <p class="muted-small" style="margin-top:8px;">Given ${it.grantedAt || ""}</p>
+        ${it.grantedAt ? `<p class="muted-small" style="margin-top:8px;">Given ${escapeHtml(it.grantedAt)}</p>` : ""}
       `;
       box.appendChild(div);
     });
@@ -168,6 +171,9 @@ function readLifeFormBenefits() {
 
 async function saveLifeItemForm(e) {
   e.preventDefault();
+  const button = document.getElementById("addBtn");
+  const box = document.getElementById("addMsg");
+  if (button.disabled) return false;
   const item = {
     name: document.getElementById("liName").value.trim(),
     description: document.getElementById("liDesc").value.trim(),
@@ -175,26 +181,38 @@ async function saveLifeItemForm(e) {
     frequency: document.getElementById("liAllowanceFrequency").value
   };
   if (!item.name) return false;
-  if (EDITING_ID) {
-    const res = await updateLifeItem(CURRENT.classCode, EDITING_ID, item);
-    const box = document.getElementById("addMsg");
-    if (!res.ok) {
-      box.innerHTML = `<div class="error-msg">That family event no longer exists.</div>`;
-    } else if (res.failed.length) {
-      box.innerHTML = `<div class="error-msg">Family event updated, but these students still have the old version: ${res.failed.map(escapeHtml).join(", ")}. Save it again to retry.</div>`;
+  button.disabled = true;
+  box.textContent = "Saving…";
+  try {
+    if (EDITING_ID) {
+      const res = await updateLifeItem(CURRENT.classCode, EDITING_ID, item);
+      if (!res.ok) {
+        box.innerHTML = `<div class="error-msg">That family event no longer exists.</div>`;
+        return false;
+      }
+      if (res.failed.length) {
+        box.innerHTML = `<div class="error-msg">Family event updated, but these students still have the old version: ${res.failed.map(escapeHtml).join(", ")}. Save it again to retry.</div>`;
+        await render().catch(() => { box.append(" Reload the page to refresh the list."); });
+        return false;
+      }
+      box.innerHTML = `<div class="success-msg">Family event updated.</div>`;
     } else {
-      box.innerHTML = `<div class="success-msg">Family event updated${res.updated ? `, and for the ${res.updated} student${res.updated === 1 ? " who has" : "s who have"} it` : ""}!</div>`;
+      await addLifeItem(CURRENT.classCode, item);
+      box.innerHTML = `<div class="success-msg">Family event added!</div>`;
     }
-  } else {
-    await addLifeItem(CURRENT.classCode, item);
-    document.getElementById("addMsg").innerHTML = `<div class="success-msg">Family event added!</div>`;
+    resetLifeForm();
+  } catch {
+    box.innerHTML = `<div class="error-msg">Couldn’t save the family event. Try again.</div>`;
+    return false;
+  } finally {
+    button.disabled = false;
   }
-  resetLifeForm();
-  await render();
+  await render().catch(() => { box.append(" Reload the page to refresh the list."); });
   return false;
 }
 
 function resetLifeForm() {
+  lifeEditRequest++;
   EDITING_ID = null;
   LIFE_FORM_IDS.forEach(id => document.getElementById(id).value = "");
   document.getElementById("liAllowanceFrequency").value = "weekly";
@@ -204,8 +222,12 @@ function resetLifeForm() {
 }
 
 function startEditLifeItem(id) {
+  const submit = document.getElementById("addBtn");
+  if (submit.disabled) return;
+  const request = ++lifeEditRequest;
   getClassCached(CURRENT.classCode).then(cls => {
-    const d = (cls.lifeItems || []).find(x => x.id === id);
+    if (request !== lifeEditRequest || submit.disabled) return;
+    const d = (cls?.lifeItems || []).find(x => x.id === id);
     if (!d) return;
     EDITING_ID = id;
     document.getElementById("liName").value = d.name || "";
@@ -229,11 +251,11 @@ function startEditLifeItem(id) {
       cancelBtn.className = "btn small secondary";
       cancelBtn.style.marginLeft = "8px";
       cancelBtn.textContent = "Cancel edit";
-      cancelBtn.onclick = resetLifeForm;
+      cancelBtn.onclick = () => { if (!submit.disabled) resetLifeForm(); };
       document.getElementById("addBtn").insertAdjacentElement("afterend", cancelBtn);
     }
     document.getElementById("addBtn").scrollIntoView({ behavior: "smooth", block: "center" });
-  });
+  }).catch(() => t29Alert("Couldn’t load the family event. Check your connection and try again."));
 }
 
 async function deleteLifeItem(id) {
@@ -244,22 +266,36 @@ async function deleteLifeItem(id) {
   }
 }
 
-async function giveLifeItem(templateId) {
+async function giveLifeItem(templateId, button) {
   const sel = document.getElementById(`give-${templateId}`);
   const box = document.getElementById(`giveMsg-${templateId}`);
-  if (!sel || !sel.value) return;
-  const res = await grantLifeItem(CURRENT.classCode, sel.value, templateId, CURRENT.username);
-  if (!res.ok) { if (box) box.innerHTML = `<div class="error-msg">${res.error}</div>`; return; }
-  await render();
-  // render() rebuilds this event's card (and its message box), so the
-  // message goes in afterwards.
-  flashMsg(document.getElementById(`giveMsg-${templateId}`), `<div class="success-msg">Given!</div>`);
+  if (!sel || !sel.value || button.disabled) return;
+  button.disabled = true;
+  sel.disabled = true;
+  try {
+    const res = await grantLifeItem(CURRENT.classCode, sel.value, templateId, CURRENT.username);
+    if (!res.ok) { box.innerHTML = `<div class="error-msg">${escapeHtml(res.error)}</div>`; return; }
+    box.innerHTML = '<div class="success-msg">Given!</div>';
+    try {
+      await render();
+      flashMsg(document.getElementById(`giveMsg-${templateId}`), '<div class="success-msg">Given!</div>');
+    } catch { box.append(" Reload the page to refresh the list."); }
+  } finally {
+    button.disabled = false;
+    sel.disabled = false;
+  }
 }
 
-async function revokeLifeItemFor(username, grantId) {
-  if (!await t29Confirm("Remove this family event from this student? Their benefits from it will stop immediately.")) return;
-  await revokeLifeItem(CURRENT.classCode, username, grantId);
-  await render();
+async function revokeLifeItemFor(username, grantId, button) {
+  if (button.disabled) return;
+  button.disabled = true;
+  try {
+    if (!await t29Confirm("Remove this family event from this student? Their benefits from it will stop immediately.")) return;
+    await revokeLifeItem(CURRENT.classCode, username, grantId);
+    await render();
+  } catch {
+    await t29Alert("Couldn’t refresh the student’s family events. Reload the page to check the change.");
+  } finally { button.disabled = false; }
 }
 
 document.addEventListener("DOMContentLoaded", init);

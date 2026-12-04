@@ -1,12 +1,12 @@
-let CURRENT, IS_TEACHER;
+let CURRENT;
 
 // No store or insurance tax: store prices and insurance premiums are what
 // the student pays, tax included — the same way prices are shown in NZ.
 const TAX_CATEGORIES = [
-  { key: "property", label: "Property purchases", kind: "expense" },
-  { key: "transport", label: "Transport purchases", kind: "expense" },
-  { key: "interest", label: "Savings interest (income tax)", kind: "income" },
-  { key: "gambling", label: "Gambling winnings (income tax)", kind: "income" }
+  { key: "property", label: "Property purchases" },
+  { key: "transport", label: "Transport purchases" },
+  { key: "interest", label: "Savings interest (income tax)" },
+  { key: "gambling", label: "Gambling winnings (income tax)" }
 ];
 
 // Wages use progressive brackets rather than one flat rate. Each row taxes
@@ -14,6 +14,8 @@ const TAX_CATEGORIES = [
 // "up to" amount; the last row (upTo left blank) covers everything above it.
 let wageBrackets = [];
 let dirty = false;
+let taxExpected = null;
+let taxRead = 0;
 
 function renderWageBracketRows() {
   const rows = document.getElementById("wageBracketRows");
@@ -21,10 +23,10 @@ function renderWageBracketRows() {
   rows.innerHTML = wageBrackets.map((b, i) => `
     <div class="bracket-row" style="display:flex; gap:8px; align-items:center; margin-bottom:6px; flex-wrap:wrap;">
       <span class="bracket-floor">${fmtBracketFloor(i)} up to and including</span>
-      <input type="number" min="0" step="1" placeholder="no limit" value="${b.upTo === null ? "" : b.upTo}"
+      <input type="number" min="0.01" step="0.01" placeholder="No limit" value="${b.upTo === null ? "" : b.upTo}"
         aria-label="Bracket ${i + 1} upper limit" style="width:110px" oninput="updateBracket(${i}, 'upTo', this.value)">
       <span>tax</span>
-      <input type="number" min="0" max="100" step="0.5" required value="${b.rate}"
+      <input type="number" min="0" max="100" step="any" required value="${b.rate}"
         aria-label="Bracket ${i + 1} tax rate" style="width:80px" oninput="updateBracket(${i}, 'rate', this.value)">
       <span>%</span>
       <button type="button" class="btn small" onclick="removeBracket(${i})">Remove</button>
@@ -71,12 +73,15 @@ function addBracket() {
   }
   wageBrackets.push({ upTo: null, rate: 0 });
   renderWageBracketRows();
+  document.querySelector(".bracket-row:last-of-type input")?.focus({ preventScroll: true });
 }
 
 function removeBracket(i) {
   dirty = true;
   wageBrackets.splice(i, 1);
   renderWageBracketRows();
+  const rows = document.querySelectorAll(".bracket-row");
+  (rows[Math.min(i, rows.length - 1)]?.querySelector("button") || document.getElementById("addTaxBracket"))?.focus({ preventScroll: true });
 }
 
 function paintChrome() {
@@ -91,44 +96,30 @@ async function init() {
   const u = await requireLogin();
   if (!u) return;
   CURRENT = u;
-  IS_TEACHER = u.role === "teacher";
   // Students no longer have a Tax page: each rate is shown where it applies
   // (wage tax on Jobs, property / transport tax on those pages, savings
   // interest tax on Bank, winnings tax on Gambling). This page is where the
   // teacher sets the rates.
-  if (!IS_TEACHER) { location.replace("student.html"); return; }
+  if (u.role !== "teacher") { location.replace("student.html"); return; }
   document.getElementById("taxGrid").addEventListener("input", () => { dirty = true; });
   document.getElementById("whoami").textContent = t29DisplayName(u);
-  document.getElementById("navHome").href = IS_TEACHER ? "teacher.html" : "student.html";
-  document.getElementById("navHomeLabel").textContent = "Dashboard";
-  document.getElementById("teacherPanel").classList.toggle("hidden", !IS_TEACHER);
+  document.getElementById("teacherPanel").classList.remove("hidden");
   paintChrome();
-  // These 8 jobs are all independent of each other (each is its own
-  // guarded, self-contained check-and-maybe-write), so running them one
-  // at a time — 8 separate sequential network round-trips — was a big
-  // chunk of load time, especially on a slow mobile connection. Running
-  // them together cuts that to roughly the time of the single slowest one.
+  const clockSync = syncServerClock(u.classCode);
+  await t29FirstPaint(render);
+  await clockSync;
+  // The background jobs use the trusted clock and leave the settings usable.
   const T29_STARTUP_JOBS = Promise.all([
-    IS_TEACHER
-      ? safeBgJob(payDayForClassIfDue(u.classCode), "payDayForClassIfDue")
-      : safeBgJob(payMyWageIfDue(u.username), "payMyWageIfDue"),
+    safeBgJob(payDayForClassIfDue(u.classCode), "payDayForClassIfDue"),
     safeBgJob(processAutomations(u.classCode), "processAutomations"),
     safeBgJob(processLoanInterest(u.classCode), "processLoanInterest"),
     safeBgJob(processTermDeposits(u.classCode), "processTermDeposits"),
-    IS_TEACHER
-      ? safeBgJob(applyInterestToClassIfDue(u.classCode), "applyInterestToClassIfDue")
-      : safeBgJob(applyMyInterestIfDue(u.username), "applyMyInterestIfDue"),
+    safeBgJob(applyInterestToClassIfDue(u.classCode), "applyInterestToClassIfDue"),
     safeBgJob(processInsurancePayments(u.classCode), "processInsurancePayments"),
     safeBgJob(processWeeklyEvents(u.classCode), "processWeeklyEvents"),
     safeBgJob(processWeeklyBigEvents(u.classCode), "processWeeklyBigEvents"),
     safeBgJob(processJobPromotions(u.classCode), "processJobPromotions")
   ]);
-  // Kick the day's jobs off but DON'T block the page on them: paint what
-  // we already have first, then wait. On the first load of the day pay day
-  // alone can take seconds (it writes per student), and blocking here is
-  // what made a phone sit on a blank page. The popups and the final
-  // render() below still run after the jobs, exactly as they did before.
-  await t29FirstPaint(render);
   await T29_STARTUP_JOBS;
   // These popups read the results of the jobs above, so they still need
   // to run afterwards — but stay sequential since each checks whether
@@ -138,27 +129,56 @@ async function init() {
   await render();
 }
 
-async function render() {
-  const cls = await getClassCached(CURRENT.classCode);
-  if (dirty) return;
-  const rates = cls.taxRates || {};
-  wageBrackets = (cls.wageTaxBrackets || []).map(b => ({ upTo: b.upTo, rate: b.rate }));
-
-  {
-    const grid = document.getElementById("taxGrid");
-    grid.innerHTML = TAX_CATEGORIES.map(c => `
-      <div>
-        <label for="tax-${c.key}">${c.label} ${c.kind === "income" ? "" : ""}</label>
-        <input type="number" min="0" max="100" step="0.5" required id="tax-${c.key}" value="${rates[c.key] || 0}">
-      </div>
-    `).join("");
-    renderWageBracketRows();
+async function render(replaceDraft = false) {
+  if (dirty && !replaceDraft) return;
+  const request = ++taxRead;
+  const status = document.getElementById("saveMsg");
+  const retry = document.getElementById("reloadTaxBtn");
+  let cls;
+  try {
+    cls = await (replaceDraft ? getClass(CURRENT.classCode) : getClassCached(CURRENT.classCode));
+    if (!cls || cls.archived || cls.cvDeletionPending) throw new Error("This class is no longer available for editing.");
+  } catch (err) {
+    if (request === taxRead) {
+      status.textContent = "Couldn't load the current tax settings. Check the class and try again.";
+      retry.classList.remove("hidden");
+    }
+    return;
   }
+  if (request !== taxRead || (dirty && !replaceDraft)) return;
+  const next = taxSettingsView(cls);
+  if (!replaceDraft && taxExpected && JSON.stringify(taxExpected) === JSON.stringify(next)) return;
+  taxExpected = next;
+  wageBrackets = taxExpected.brackets.map(b => ({...b}));
+  document.getElementById("taxGrid").innerHTML = TAX_CATEGORIES.map(c => `
+    <div>
+      <label for="tax-${c.key}">${c.label}</label>
+      <input type="number" min="0" max="100" step="any" required id="tax-${c.key}" value="${taxExpected.rates[c.key]}">
+    </div>
+  `).join("");
+  dirty = false;
+  retry.classList.add("hidden");
+  status.textContent = "";
+  renderWageBracketRows();
+  document.getElementById("addTaxBracket").disabled = false;
+  document.getElementById("saveBtn").disabled = false;
 }
 
-async function saveRates() {
+async function reloadTaxSettings() {
+  const button = document.getElementById("reloadTaxBtn");
+  if (button.disabled) return;
+  button.disabled = true;
+  try {
+    if (dirty && !await t29Confirm("Replace your draft with the current tax settings?")) return;
+    await render(true);
+    if (button.classList.contains("hidden")) document.getElementById("tax-property")?.focus({ preventScroll: true });
+  } finally { button.disabled = false; }
+}
+
+async function saveRates(event) {
+  event.preventDefault();
   const btn = document.getElementById("saveBtn");
-  if (btn.disabled) return;
+  if (btn.disabled || !taxExpected) return;
   const status = document.getElementById("saveMsg");
   status.textContent = "";
   const panel = document.getElementById("teacherPanel");
@@ -179,11 +199,17 @@ async function saveRates() {
   const controls = [...panel.querySelectorAll("input:enabled, button:enabled")];
   controls.forEach(el => { el.disabled = true; });
   try {
-    await saveTaxRates(CURRENT.classCode, rates, wageBrackets);
+    taxExpected = await saveTaxRates(CURRENT.classCode, rates, wageBrackets, taxExpected);
+    ++taxRead;
     dirty = false;
-    status.innerHTML = '<div class="success-msg">Saved!</div>';
+    status.textContent = "Tax settings saved.";
   } catch (err) {
-    status.textContent = "Couldn't save the tax settings. Your edits are still here. Try again.";
+    if (err.code === "stale-tax-settings") {
+      document.getElementById("reloadTaxBtn").classList.remove("hidden");
+      status.textContent = err.message;
+    } else {
+      status.textContent = "Couldn't save the tax settings. Your edits are still here. Try again.";
+    }
   } finally {
     controls.forEach(el => { el.disabled = false; });
   }

@@ -6,6 +6,7 @@ function badgeType(type) {
     wage: ["mint", "briefcase", "Wage"],
     interest: ["gold", "piggy", "Savings interest"],
     "cash-interest": ["gold", "coin", "Cash interest"],
+    "overdraft-interest": ["coral", "coin", "Overdraft interest"],
     bonus: ["mint", "star", "Bonus"],
     fine: ["coral", "coin", "Fine"],
     transfer: ["navy", "send", "Transfer"],
@@ -227,6 +228,7 @@ async function render() {
     : "No job assigned";
 
   renderGoals(me);
+  renderPracticeQuizzes(me, cls);
 
   const lockReasons = await getModuleLockReasons(me.username, me.classCode);
   const lockedModules = Object.keys(lockReasons);
@@ -341,7 +343,7 @@ async function render() {
   document.getElementById("noTxns").classList.toggle("hidden", my.length > 0);
   const tbody = document.getElementById("txnTable");
   tbody.innerHTML = "";
-  const BANK_PREVIEW_TYPES = new Set(["transfer", "automation", "savings-deposit", "savings-withdraw", "account-close", "interest", "cash-interest"]);
+  const BANK_PREVIEW_TYPES = new Set(["transfer", "automation", "savings-deposit", "savings-withdraw", "account-close", "interest", "cash-interest", "overdraft-interest"]);
   const bankPreview = [];
   const nameCache = {};
   for (const s of allStudents) nameCache[s.username] = s.name;
@@ -482,7 +484,8 @@ function renderTodo(me, cls) {
 
   items.sort((a, b) => (b.urgent ? 1 : 0) - (a.urgent ? 1 : 0));
   const total = items.length;
-  items = items.filter(it => !(it.id && notifTodoIsDismissed(me.username, it.id)));
+  const dismissed = notifTodoMap(me.username);
+  items = items.filter(it => !(it.id && Object.hasOwn(dismissed, it.id)));
   const hidden = total - items.length;
   const list = document.getElementById("todoList");
   document.getElementById("todoCount").textContent = items.length ? `${items.length} thing${items.length === 1 ? "" : "s"}` : "";
@@ -654,18 +657,19 @@ async function renderSideHustle(me, cls, lockedModules) {
   const todayKey = nzDateKey();
   const already = myHustle.lastCheckin === todayKey;
   const liveStreak = sideHustleLiveStreak(myHustle, todayKey); // 0 once a day has been missed
-  // Today's pay = what you got today, or what the next check-in pays if the streak carries on (bonus included).
-  const pay = sideHustlePay(current, myHustle.checkinHour, already ? Math.max(1, liveStreak) : liveStreak + 1);
-  const payEl = sh("shPay"); if (payEl) payEl.textContent = fmtMoney(pay);
-  shRenderStreakNote(current, myHustle.checkinHour, liveStreak, already);
+  const nextStreak = already ? liveStreak + 1 : sideHustleStreakAfterCheckin(myHustle, todayKey);
+  const quote = sideHustleCheckinQuote(current, myHustle.checkinHour, nextStreak, me);
+  const payEl = sh("shPay"); if (payEl) payEl.textContent = quote ? fmtMoney(quote.amount) : "—";
+  shRenderStreakNote(current, myHustle.checkinHour, liveStreak, already, me, quote);
 
   const { hour, minute } = nzHourMinute();
   const inWindow = hour === myHustle.checkinHour && minute <= 15;
   const checkinBtn = sh("shCheckinBtn");
-  if (checkinBtn) checkinBtn.disabled = !inWindow || already;
+  if (checkinBtn) checkinBtn.disabled = !inWindow || already || !quote;
   const statusEl = sh("shStatus");
   if (statusEl) {
     if (already) statusEl.textContent = `You've checked in today. Streak: ${myHustle.streak || 0} day${(myHustle.streak || 0) === 1 ? "" : "s"}.`;
+    else if (!quote) statusEl.textContent = "Check-in pay is unavailable for this hour. Pick a new time or ask your teacher.";
     else if (inWindow) statusEl.textContent = "You're in your check-in window. Go ahead!";
     else statusEl.textContent = `Come back at ${hourLabel(myHustle.checkinHour)} to check in.`;
   }
@@ -677,22 +681,22 @@ async function renderSideHustle(me, cls, lockedModules) {
 }
 
 // Explains the teacher's streak bonus to the student and where their own streak stands.
-function shRenderStreakNote(hustle, hr, liveStreak, already) {
+function shRenderStreakNote(hustle, hr, liveStreak, already, me, quote) {
   const el = sh("shStreakNote"); if (!el) return;
   const per = Number(hustle.streakBonus) || 0;
-  if (!(per > 0) || !(Number((hustle.payouts || {})[hr]) > 0)) { el.classList.add("hidden"); el.textContent = ""; return; }
+  if (!(per > 0) || !quote) { el.classList.add("hidden"); el.textContent = ""; return; }
   const cap = Number(hustle.streakBonusMax) > 0 ? Number(hustle.streakBonusMax) : 0;
   const days = n => `${n} day${n === 1 ? "" : "s"}`;
   const rule = `Streak bonus: +${fmtMoney(per)} extra for every consecutive day you check in, and it stacks${cap ? ` (up to +${fmtMoney(cap)})` : ""}. Miss a day and it starts again.`;
   let now;
   if (already) {
-    const got = sideHustleStreakBonus(hustle, liveStreak);
-    now = `You're on a ${days(liveStreak)} streak${got > 0 ? ` and today's check-in included a ${fmtMoney(got)} bonus` : ""}. Check in tomorrow to make it ${days(liveStreak + 1)} and earn ${fmtMoney(sideHustlePay(hustle, hr, liveStreak + 1))}.${cap && got >= cap ? " You've reached the max bonus, keep the streak going to keep earning it." : ""}`;
+    now = `You're on a ${days(liveStreak)} streak. Check in tomorrow to make it ${days(liveStreak + 1)}. Estimated pay is ${fmtMoney(quote.amount)}.`;
   } else if (liveStreak > 0) {
     const next = liveStreak + 1;
-    now = `You're on a ${days(liveStreak)} streak. Check in today to make it ${days(next)} and earn ${fmtMoney(sideHustlePay(hustle, hr, next))}, which includes a ${fmtMoney(sideHustleStreakBonus(hustle, next))} bonus.`;
+    now = `You're on a ${days(liveStreak)} streak. Check in today to make it ${days(next)}. Estimated pay is ${fmtMoney(quote.amount)}, including a ${fmtMoney(quote.bonus)} streak bonus.`;
   } else {
-    now = `Check in today to start a streak. Your next check-in will pay ${fmtMoney(sideHustlePay(hustle, hr, 2))}.`;
+    const secondDay = sideHustleCheckinQuote(hustle, hr, 2, me);
+    now = `Check in today to start a streak.${secondDay ? ` Your second consecutive check-in could pay ${fmtMoney(secondDay.amount)}.` : ""}`;
   }
   el.textContent = rule + " " + now;
   el.classList.remove("hidden");
@@ -794,14 +798,15 @@ async function shSaveChoice() {
 async function shDoCheckin() {
   const btn = sh("shCheckinBtn");
   if (btn) btn.disabled = true;
-  const res = await checkinSideHustle(CURRENT.username, CURRENT.classCode);
+  const res = await checkinSideHustle(CURRENT.username, CURRENT.classCode)
+    .catch(() => ({ ok: false, error: "Couldn't check in. Check your connection and try again." }));
+  await render().catch(() => {});
   const statusEl = sh("shStatus");
   if (statusEl) {
     statusEl.textContent = res.ok
       ? `Checked in! +${fmtMoney(res.amount)}${res.bonus > 0 ? ` (includes a ${fmtMoney(res.bonus)} streak bonus)` : ""}. Streak: ${res.streak} day${res.streak === 1 ? "" : "s"}.`
       : res.error;
   }
-  await render();
 }
 
 async function openLifestyleBreakdown() {

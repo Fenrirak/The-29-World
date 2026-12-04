@@ -143,8 +143,7 @@ function _wageMightBePayable(cls, student) {
   return _hasRecognisedJob(cls, student) && isJobTaskApprovedThisWeek(student, cls);
 }
 function _interestMightBePayable(cls, student) {
-  const credit = computeInterestCredit(cls, student);
-  return credit.savingsNet > 0 || credit.cashNet > 0 || credit.acct.changed;
+  return computeInterestCredit(cls, student).changed;
 }
 
 // Each receipt, report total and payment stamp commits with its balance change.
@@ -426,34 +425,9 @@ async function dailyLifeAllowanceForClassIfDue(classCode) {
    net = gross - tax + taxRefund + boost - studentLoan - kiwi.you, to the cent. */
 const PAYSLIPS_MAX = 12;
 
-// The wage tax bracket by bracket, for the payslip: how much of the wage
-// fell in each bracket and the tax on that slice. Same maths as
-// applyWageTax(); the slices add up to exactly its total (a rounding cent,
-// if any, goes on the last slice).
+// Payslips use the same bracket calculation as the amount deducted.
 function wageTaxBands(cls, wage) {
-  const brackets = (cls.wageTaxBrackets || []).slice().sort((a, b) =>
-    (a.upTo == null ? Infinity : a.upTo) - (b.upTo == null ? Infinity : b.upTo));
-  const out = [];
-  if (!brackets.length || !(wage > 0)) return out;
-  let floor = 0;
-  for (const b of brackets) {
-    const top = b.upTo == null ? Infinity : Number(b.upTo);
-    const slice = Math.max(0, Math.min(wage, top) - floor);
-    const rate = Number(b.rate) || 0;
-    if (slice > 0) {
-      out.push({ from: Math.round(floor * 100) / 100, upTo: top === Infinity ? null : top, rate,
-        amount: Math.round(slice * 100) / 100, tax: Math.round(slice * rate) / 100 });
-    }
-    floor = top;
-    if (wage <= top) break;
-  }
-  const total = applyWageTax(cls, wage).taxAmount;
-  const sum = Math.round(out.reduce((s, b) => s + b.tax, 0) * 100) / 100;
-  if (out.length && sum !== total) {
-    const last = out[out.length - 1];
-    last.tax = Math.round((last.tax + total - sum) * 100) / 100;
-  }
-  return out;
+  return calculateWageTax(cls, wage).bands;
 }
 
 function buildPayslip(cls, credit, dateKey) {
@@ -790,29 +764,33 @@ const KS_ERRORS = {
 };
 async function _ksStudentAction(username, change) {
   const userRef = usersCol().doc(username);
-  let log = null, result = null, classCode = null;
+  const sandbox = t29SvActive();
   try {
-    await fdb.runTransaction(async (t) => {
-      log = null; result = null;
+    const result = await fdb.runTransaction(async (t) => {
       const snap = await t.get(userRef);
       if (!snap.exists) throw new Error("NOT_FOUND");
       const user = snap.data();
-      classCode = user.classCode;
-      const cls = await getClass(user.classCode);
-      if (!cls) throw new Error("NOT_FOUND");
+      if (!user.classCode) throw new Error("NOT_FOUND");
+      const classRef = classesCol().doc(user.classCode);
+      const classSnap = await t.get(classRef);
+      const cls = classSnap.exists ? withNewModuleDefaults(classSnap.data()) : null;
+      if (!cls || cls.archived || cls.cvDeletionPending) throw new Error("NOT_FOUND");
       const todayKey = nzDateKey();
       const existing = kiwiSaverOf(user);
       const ks = existing ? ksCatchUp(cls, existing) : null;
-      const out = change(user, cls, ks, todayKey);
-      log = out._log || null; result = out._result || null;
-      delete out._log; delete out._result;
-      t.update(userRef, out);
+      const { _log: log, _result: result = null, ...patch } = change(user, cls, ks, todayKey);
+      if (log && !sandbox) {
+        const entry = buildLedgerEntry(log);
+        Object.assign(patch, reportFieldsForLedger(user, username, cls.txns, [entry]));
+        t.update(classRef, { txns: appendBudgetLedger(t, classRef, cls, [entry]) });
+      }
+      t.update(userRef, patch);
+      return result;
     });
+    return { ok: true, result };
   } catch (e) {
     return { ok: false, error: KS_ERRORS[e.message] || "Something went wrong. Please try again." };
   }
-  if (log) await logTxn(classCode, log);
-  return { ok: true, result };
 }
 
 // Joining, or changing rate / fund / pause. Any of the three can be left
@@ -972,27 +950,31 @@ function kiwiSaverHardshipMax(ks) {
 async function kiwiSaverHardshipRelease(classCode, username, amount, reason) {
   amount = cleanAmount(amount);
   if (!(amount > 0)) return { ok: false, error: KS_ERRORS.BAD_AMOUNT };
-  const userRef = usersCol().doc(username);
+  const userRef = usersCol().doc(username), classRef = classesCol().doc(classCode);
+  const why = sanitizeUserText(reason || "", 120);
   try {
     await fdb.runTransaction(async (t) => {
-      const snap = await t.get(userRef);
-      if (!snap.exists) throw new Error("NOT_FOUND");
+      const [snap, classSnap] = await Promise.all([t.get(userRef), t.get(classRef)]);
+      if (!snap.exists || !classSnap.exists) throw new Error("NOT_FOUND");
       const user = snap.data();
-      const cls = await getClass(classCode);
+      const cls = withNewModuleDefaults(classSnap.data());
+      if (user.classCode !== classCode || cls.archived || cls.cvDeletionPending) throw new Error("NOT_FOUND");
       const existing = kiwiSaverOf(user);
       if (!existing) throw new Error("NOT_MEMBER");
       const ks = ksCatchUp(cls, existing);
       if (amount > kiwiSaverHardshipMax(ks) + 0.001) throw new Error("TOO_MUCH");
       ks.balance = ksRound(ks.balance - amount);
       ks.withdrawn = ksRound(ks.withdrawn + amount);
-      t.update(userRef, { kiwiSaver: ks, balance: ksRound((user.balance || 0) + amount) });
+      const entry = buildLedgerEntry({ type: "kiwisaver-out", to: username, amount,
+        note: "KiwiSaver hardship withdrawal" + (why ? ": " + why : "") });
+      t.update(userRef, { kiwiSaver: ks, balance: ksRound((user.balance || 0) + amount),
+        ...reportFieldsForLedger(user, username, cls.txns, [entry]) });
+      t.update(classRef, { txns: appendBudgetLedger(t, classRef, cls, [entry]) });
     });
   } catch (e) {
     if (e.message === "TOO_MUCH") return { ok: false, error: "That's more than can be released. The government's contributions have to stay in." };
     return { ok: false, error: KS_ERRORS[e.message] || "Something went wrong. Please try again." };
   }
-  const why = sanitizeUserText(reason || "", 120);
-  await logTxn(classCode, { type: "kiwisaver-out", to: username, amount, note: "KiwiSaver hardship withdrawal" + (why ? ": " + why : "") });
   await t29NotifyStudents(classCode, { to: username, icon: "kiwi", tone: "mint",
     title: `Your teacher released ${fmtMoney(amount)} from your KiwiSaver`, body: "It was added to your cash balance." + (why ? ` Reason: ${why}` : ""), href: "kiwisaver.html" });
   return { ok: true };
@@ -1063,36 +1045,44 @@ function interestScheduleLabel(cls) {
 // interest a given balance/savings figure is worth.
 function computeInterestCredit(cls, student) {
   student = acctLogical(student); // interest is worked out per account, so on the logical view (result is logical too)
-  const savingsRate = (cls.interestRate || 0) / 100;
-  const cashRate = (cls.cashInterestRate || 0) / 100;
-  const savingsInterestGross = Math.round((student.savings || 0) * savingsRate * 100) / 100;
-  const cashInterestGross = Math.round((student.balance || 0) * cashRate * 100) / 100;
-  const savingsTax = savingsInterestGross > 0 ? applyTaxToIncome(cls, "interest", savingsInterestGross) : { net: 0, taxAmount: 0 };
-  const cashTax = cashInterestGross > 0 ? applyTaxToIncome(cls, "interest", cashInterestGross) : { net: 0, taxAmount: 0 };
+  const savings = Number(student.savings ?? 0);
+  const balance = Number(student.balance ?? 0);
+  const savingsTax = acctInterest(cls, savings, cls.interestRate);
+  const cashTax = acctInterest(cls, balance, cls.cashInterestRate);
+  const updatedSavings = Math.round((savings + savingsTax.net) * 100);
+  const updatedBalance = Math.round((balance + cashTax.net) * 100);
+  if (!Number.isSafeInteger(updatedSavings) || !Number.isSafeInteger(updatedBalance)) {
+    throw new Error("Interest could not be applied because an account balance is invalid or too large.");
+  }
+  const acct = acctComputeInterest(cls, student);
   return {
-    acct: acctComputeInterest(cls, student), // extra bank accounts (interest, fees, withdrawal-counter reset)
+    acct,
+    changed: savingsTax.net !== 0 || cashTax.net !== 0 || acct.changed,
     savingsNet: savingsTax.net, savingsTaxAmount: savingsTax.taxAmount,
     cashNet: cashTax.net, cashTaxAmount: cashTax.taxAmount,
-    newSavings: Math.round(((student.savings || 0) + savingsTax.net) * 100) / 100,
-    newBalance: Math.round(((student.balance || 0) + cashTax.net) * 100) / 100
+    newSavings: updatedSavings / 100,
+    newBalance: updatedBalance / 100
   };
 }
 
 function interestLines(username, credit) {
   const lines = [];
-  function earned(type, net, tax, note) {
+  function recordInterest(type, net, tax, accountName, bonus = false) {
     if (net > 0) lines.push({ type, to: username, amount: net,
-      note: note + (tax > 0 ? ' (' + fmtMoney(tax) + ' tax withheld)' : '') });
+      note: accountName + ' interest' + (bonus ? ' (incl. no-withdrawal bonus)' : '')
+        + (tax > 0 ? ' (' + fmtMoney(tax) + ' tax withheld)' : '') });
+    if (net < 0) lines.push({ type: 'overdraft-interest', from: username, amount: -net,
+      note: 'Overdraft interest: ' + accountName });
   }
-  earned('interest', credit.savingsNet, credit.savingsTaxAmount, 'Savings account interest');
+  recordInterest('interest', credit.savingsNet, credit.savingsTaxAmount, 'Savings account');
   for (const item of credit.acct.lines) {
     if (item.kind === 'fee') {
       lines.push({ type: 'account-fee', from: username, amount: item.amount, note: 'Account fee: ' + item.name });
     } else {
-      earned('interest', item.net, item.tax, item.name + ' interest' + (item.bonus ? ' (incl. no-withdrawal bonus)' : ''));
+      recordInterest('interest', item.net, item.tax, item.name, item.bonus);
     }
   }
-  earned('cash-interest', credit.cashNet, credit.cashTaxAmount, 'Cash balance interest');
+  recordInterest('cash-interest', credit.cashNet, credit.cashTaxAmount, 'Cash balance');
   return lines;
 }
 
@@ -1105,7 +1095,7 @@ async function _creditStudentInterest(classCode, username, dateKey, { force = fa
         user.classCode !== classCode || dateKey !== nzDateKey() || user.lastInterestApplied >= dateKey ||
         (!force && !isInterestDueForUser(cls, user, dateKey))) return null;
     const credit = computeInterestCredit(cls, user);
-    if (credit.savingsNet <= 0 && credit.cashNet <= 0 && !credit.acct.changed) return null;
+    if (!credit.changed) return null;
     const fields = { savings: credit.newSavings, balance: credit.newBalance, lastInterestApplied: dateKey };
     if (credit.acct.accounts) fields.bankAccounts = credit.acct.accounts;
     commitStudentCredit(tx, room, cls, ref, user, username, acctStoreFields(user, fields), interestLines(username, credit));
@@ -1133,96 +1123,83 @@ async function applyInterest(classCode) {
   return count;
 }
 
-// Moves money from cash balance into the interest-earning Savings Account.
-async function depositToSavings(username, amount) {
-  amount = cleanAmount(amount);
-  const userRef = usersCol().doc(username);
-  try {
-    await fdb.runTransaction(async (t) => {
-      const snap = await t.get(userRef);
-      if (!snap.exists) throw new Error("NOT_FOUND");
-      const user = snap.data();
-      if (!(amount > 0)) throw new Error("BAD_AMOUNT");
-      if (acctDefaultClosed(user, "savings") || acctMainClosed(user)) throw new Error("CLOSED");
-      if (user.balance < amount) throw new Error("BROKE");
-      t.update(userRef, {
-        balance: Math.round((user.balance - amount) * 100) / 100,
-        savings: Math.round(((user.savings || 0) + amount) * 100) / 100
-      });
-    });
-  } catch (e) {
-    if (e.message === "BAD_AMOUNT") return { ok: false, error: "Enter an amount greater than zero." };
-    if (e.message === "BROKE") return { ok: false, error: "You don't have enough cash for that." };
-    if (e.message === "CLOSED") return { ok: false, error: "That account is closed. Open it again from the Bank page first." };
-    return { ok: false, error: "Something went wrong. Please try again." };
-  }
-  const user = await getUser(username);
-  if (user) await logTxn(user.classCode, { type: "savings-deposit", from: username, amount, note: "Deposited into Savings Account" });
-  return { ok: true };
-}
+// Legacy entry points still move between the spending balance and default savings.
+function depositToSavings(username, amount) { return moveDefaultSavings(username, amount, true); }
+function withdrawFromSavings(username, amount) { return moveDefaultSavings(username, amount, false); }
 
-// Moves money back out of the Savings Account into cash balance.
-async function withdrawFromSavings(username, amount) {
+async function moveDefaultSavings(username, amount, depositing) {
   amount = cleanAmount(amount);
+  if (!(amount > 0)) return { ok: false, error: "Enter an amount greater than zero." };
   const userRef = usersCol().doc(username);
+  const sandbox = t29SvActive();
   try {
     await fdb.runTransaction(async (t) => {
       const snap = await t.get(userRef);
       if (!snap.exists) throw new Error("NOT_FOUND");
       const user = snap.data();
-      if (!(amount > 0)) throw new Error("BAD_AMOUNT");
       if (acctDefaultClosed(user, "savings") || acctMainClosed(user)) throw new Error("CLOSED");
-      if ((user.savings || 0) < amount) throw new Error("BROKE");
-      t.update(userRef, {
-        balance: Math.round((user.balance + amount) * 100) / 100,
-        savings: Math.round(((user.savings || 0) - amount) * 100) / 100
-      });
+      if ((depositing ? user.balance : (user.savings || 0)) < amount) throw new Error("BROKE");
+      const delta = depositing ? amount : -amount;
+      const patch = { balance: acctRound(user.balance - delta), savings: acctRound((user.savings || 0) + delta) };
+      if (!sandbox) {
+        if (!user.classCode) throw new Error("NOT_FOUND");
+        const classRef = classesCol().doc(user.classCode);
+        const classSnap = await t.get(classRef);
+        if (!classSnap.exists || classSnap.data().archived || classSnap.data().cvDeletionPending) throw new Error("NOT_FOUND");
+        const cls = classSnap.data();
+        const entry = buildLedgerEntry(depositing ? { type: "savings-deposit", from: username, amount, note: "Deposited into Savings Account" }
+          : { type: "savings-withdraw", to: username, amount, note: "Withdrew from Savings Account" });
+        Object.assign(patch, reportFieldsForLedger(user, username, cls.txns, [entry]));
+        t.update(classRef, { txns: appendBudgetLedger(t, classRef, cls, [entry]) });
+      }
+      t.update(userRef, patch);
     });
   } catch (e) {
-    if (e.message === "BAD_AMOUNT") return { ok: false, error: "Enter an amount greater than zero." };
-    if (e.message === "BROKE") return { ok: false, error: "You don't have that much in savings." };
+    if (e.message === "BROKE") return { ok: false, error: depositing ? "You don't have enough cash for that." : "You don't have that much in savings." };
     if (e.message === "CLOSED") return { ok: false, error: "That account is closed. Open it again from the Bank page first." };
     return { ok: false, error: "Something went wrong. Please try again." };
   }
-  const user = await getUser(username);
-  if (user) await logTxn(user.classCode, { type: "savings-withdraw", to: username, amount, note: "Withdrew from Savings Account" });
   return { ok: true };
 }
 
 /* ===================== Loans ===================== */
+function loanMoneyCents(value) {
+  const cents = Math.round(Number(value) * 100);
+  return Number.isSafeInteger(cents) ? cents : NaN;
+}
+
+function loanTierTerms(tier) {
+  const min = loanMoneyCents(tier.min), max = loanMoneyCents(tier.max);
+  const termWeeks = Number(tier.termWeeks), rate = Number(tier.rate);
+  if (!(min >= 0 && max > min) || !Number.isInteger(termWeeks) || termWeeks < 1 || termWeeks > 520 ||
+      !Number.isFinite(rate) || rate < 0 || rate > 100) {
+    throw new LendingOfferError("Enter an increasing amount range, a term of 1 to 520 weeks, and a rate of 0 to 100%.");
+  }
+  return { min: min / 100, max: max / 100, termWeeks, rate,
+    minCreditScore: lendingMinScore(tier.minCreditScore), checkAffordability: tier.checkAffordability === true };
+}
+
 async function addLoanTier(classCode, tier) {
+  const terms = loanTierTerms(tier);
   const classRef = classesCol().doc(classCode);
   await fdb.runTransaction(async (t) => {
     const snap = await t.get(classRef);
-    if (!snap.exists) return;
+    if (!snap.exists || snap.data().archived || snap.data().cvDeletionPending) throw new LendingOfferError("This class is no longer available.");
     const cls = withNewModuleDefaults(snap.data());
-    cls.loanTiers.push({
-      id: uid("loantier"),
-      min: Math.max(0, Number(tier.min) || 0),
-      max: Math.max(0, Number(tier.max) || 0),
-      termWeeks: Math.max(1, Number(tier.termWeeks) || 1),
-      rate: Math.max(0, Number(tier.rate) || 0),
-      minCreditScore: lendingMinScore(tier.minCreditScore),
-      checkAffordability: tier.checkAffordability === true,
-      active: true
-    });
+    cls.loanTiers.push({ id: uid("loantier"), ...terms, active: true });
     t.update(classRef, { loanTiers: cls.loanTiers });
   });
 }
 async function updateLoanTier(classCode, tierId, tier) {
+  const terms = loanTierTerms(tier);
   const classRef = classesCol().doc(classCode);
   await fdb.runTransaction(async (t) => {
     const snap = await t.get(classRef);
-    if (!snap.exists) return;
+    if (!snap.exists || snap.data().archived || snap.data().cvDeletionPending) throw new LendingOfferError("This class is no longer available.");
     const cls = withNewModuleDefaults(snap.data());
     const existing = cls.loanTiers.find(x => x.id === tierId);
-    if (!existing) return;
-    existing.min = Math.max(0, Number(tier.min) || 0);
-    existing.max = Math.max(0, Number(tier.max) || 0);
-    existing.termWeeks = Math.max(1, Number(tier.termWeeks) || 1);
-    existing.rate = Math.max(0, Number(tier.rate) || 0);
-    existing.minCreditScore = lendingMinScore(tier.minCreditScore);
-    existing.checkAffordability = tier.checkAffordability === true;
+    if (!existing) throw new LendingOfferError("This loan range was already removed. Refresh the list and try again.");
+    Object.assign(existing, terms);
     t.update(classRef, { loanTiers: cls.loanTiers });
   });
 }
@@ -1230,35 +1207,47 @@ async function removeLoanTier(classCode, tierId) {
   const classRef = classesCol().doc(classCode);
   await fdb.runTransaction(async (t) => {
     const snap = await t.get(classRef);
-    if (!snap.exists) return;
+    if (!snap.exists || snap.data().archived || snap.data().cvDeletionPending) throw new LendingOfferError("This class is no longer available.");
     const cls = withNewModuleDefaults(snap.data());
-    cls.loanTiers = cls.loanTiers.filter(x => x.id !== tierId);
-    t.update(classRef, { loanTiers: cls.loanTiers });
+    const next = cls.loanTiers.filter(x => x.id !== tierId);
+    if (next.length !== cls.loanTiers.length) t.update(classRef, { loanTiers: next });
   });
 }
-async function setMaxLoanAmount(classCode, amount) {
-  await classesCol().doc(classCode).update({ maxLoanAmount: Math.max(0, Number(amount) || 0) });
-}
-async function setMaxLoanCount(classCode, count) {
-  await classesCol().doc(classCode).update({ maxLoanCount: Math.max(0, Math.floor(Number(count)) || 0) });
+async function saveLoanLimits(classCode, amount, count) {
+  const cents = loanMoneyCents(amount), wholeCount = Number(count);
+  if (!(cents >= 0 && Number.isSafeInteger(wholeCount) && wholeCount >= 0)) {
+    throw new LendingOfferError("Enter a non-negative amount and a whole number of loans.");
+  }
+  await classesCol().doc(classCode).update({ maxLoanAmount: cents / 100, maxLoanCount: wholeCount });
 }
 // Lets a teacher dock lifestyle points for outstanding loan debt: for every
 // `perAmount` a student currently owes (active loans only), they lose
 // `points` off their computed lifestyle score. Feeds into lifestyleRating().
 async function setLoanLifestylePenalty(classCode, { enabled, perAmount, points }) {
+  const cents = loanMoneyCents(perAmount), wholePoints = Number(points);
+  if (!(cents >= 0 && Number.isSafeInteger(wholePoints) && wholePoints >= 0) || (enabled && !(cents > 0 && wholePoints > 0))) {
+    throw new LendingOfferError("Enter points and an amount greater than zero to turn on the penalty.");
+  }
   const clean = {
     enabled: !!enabled,
-    perAmount: Math.max(0, Number(perAmount) || 0),
-    points: Math.max(0, Number(points) || 0)
+    perAmount: cents / 100,
+    points: wholePoints
   };
-  const oldCls = await getClass(classCode).catch(() => null);
-  const old = (oldCls && oldCls.lifestyleConfig && oldCls.lifestyleConfig.loan) || { enabled: false, perAmount: 0, points: 0 };
-  await classesCol().doc(classCode).update({ "lifestyleConfig.loan": clean });
+  const classRef = classesCol().doc(classCode);
+  const old = await fdb.runTransaction(async t => {
+    const snap = await t.get(classRef);
+    const cls = snap.data();
+    if (!cls || cls.archived || cls.cvDeletionPending) throw new LendingOfferError("This class is no longer available.");
+    t.update(classRef, { "lifestyleConfig.loan": clean });
+    return cls.lifestyleConfig?.loan || { enabled: false, perAmount: 0, points: 0 };
+  });
   const desc = p => p.enabled && p.perAmount > 0 && p.points > 0 ? `lose ${p.points} lifestyle ${p.points === 1 ? "point" : "points"} for every ${fmtMoney(p.perAmount)} owing` : "no lifestyle penalty";
   if (!!old.enabled !== clean.enabled || (clean.enabled && (Number(old.perAmount) !== clean.perAmount || Number(old.points) !== clean.points))) {
-    const borrowers = await t29StudentsWhere(classCode, s => (s.loans || []).some(l => l.status === "active"));
-    await t29NotifyStudents(classCode, { to: borrowers, icon: "loan", tone: "gold",
-      title: "Your teacher changed the loan lifestyle penalty", body: `Now: ${desc(clean)} (was: ${desc(old)}).`, href: "loan.html" });
+    try {
+      const borrowers = await t29StudentsWhere(classCode, s => (s.loans || []).some(l => l.status === "active"));
+      await t29NotifyStudents(classCode, { to: borrowers, icon: "loan", tone: "gold",
+        title: "Your teacher changed the loan lifestyle penalty", body: `Now: ${desc(clean)} (was: ${desc(old)}).`, href: "loan.html" });
+    } catch (error) { console.warn("Could not notify borrowers of a saved penalty change", error); }
   }
   return clean;
 }
@@ -1296,11 +1285,11 @@ function studentLoanPayroll(cls, student, gross, available) {
 }
 
 async function saveStudentLoanThreshold(classCode, value) {
-  const amount = cleanAmount(value);
-  if (String(value).trim() === "" || !Number.isSafeInteger(Math.round(amount * 100)) || amount < 0) {
+  const cents = loanMoneyCents(value);
+  if (String(value ?? "").trim() === "" || !(cents >= 0)) {
     throw new Error("Enter a repayment threshold of $0 or more.");
   }
-  await classesCol().doc(classCode).update({ studentLoanThreshold: amount });
+  await classesCol().doc(classCode).update({ studentLoanThreshold: cents / 100 });
 }
 
 // Class borrowing limits count principal and active loans across both loan types.
@@ -1334,8 +1323,8 @@ class LendingOfferError extends Error {}
 // The loan charges a week of interest at opening and then every Monday.
 // This estimate assumes one payment before each following Monday, starting this week.
 function loanWeeklyEstimate(amount, rate, weeks, firstInterest = true) {
-  const factor = 1 + rate / 100, principal = Math.round(amount * 100);
-  let low = 1, high = Math.round(principal * (firstInterest ? factor : 1));
+  const factor = 1 + rate / 100, principal = loanMoneyCents(amount);
+  let low = 1, high = Math.round((principal / 100) * (firstInterest ? factor : 1) * 100);
   if (!Number.isSafeInteger(high) || high < 1) return { weekly: 0, total: 0 };
   // Find the smallest whole-cent payment that repays the loan by the end
   // of the term. The estimate follows the same rounding as the live charge.
@@ -1343,6 +1332,7 @@ function loanWeeklyEstimate(amount, rate, weeks, firstInterest = true) {
     let balance = principal, total = 0;
     for (let i = 0; i < weeks && balance > 0; i++) {
       if (i > 0 || firstInterest) balance = Math.round((balance / 100) * factor * 100);
+      if (!Number.isSafeInteger(balance)) return { balance: Infinity, total: Infinity };
       const paid = Math.min(balance, payment);
       balance -= paid;
       total += paid;
@@ -1387,11 +1377,15 @@ function lendingWeeklyBudget(cls, user, username = user.username) {
   bills += overdraft.everyday + overdraft.other;
   for (const loan of user.loans || []) {
     if (loan.status !== "active" || loan.kind === "student" || !(loan.owed > 0)) continue;
-    const weeksLeft = Math.min(520, Math.max(1, Math.ceil(daysBetweenKeys(today, loan.dueDate) / 7) || 1));
+    const due = typeof loan.dueDate === "string" ? loan.dueDate : "";
+    const weeksLeft = Math.min(520, Math.max(1, Math.ceil(daysBetweenKeys(today, due) / 7) || 1));
     const accrues = loan.weeklyCompounding ? Number(loan.rate) || 0 : 0;
     const projected = { ...loan };
-    accrueLoanInterest(projected, week);
-    if (weeksLeft === 1 && loan.dueDate <= today) bills += projected.owed;
+    const interest = accrueLoanInterest(projected, week);
+    if (interest?.unsafe || !Number.isSafeInteger(loanMoneyCents(projected.owed))) {
+      return { income: cleanAmount(income), bills: NaN, spare: NaN };
+    }
+    if (weeksLeft === 1 && due <= today) bills += Number(projected.owed);
     else bills += loanWeeklyEstimate(projected.owed, accrues, weeksLeft, false).weekly;
   }
   for (const card of cardsActive(user)) {
@@ -1409,6 +1403,7 @@ function lendingWeeklyBudget(cls, user, username = user.username) {
 
 function bankLoanOffer(cls, user, amount, username = user.username) {
   if (!(amount > 0) || !Number.isSafeInteger(Math.round(amount * 100))) return { error: "Enter an amount greater than zero." };
+  if (isModuleLockedForStudentFromData(cls, user, username, "loan")) return { error: "New loans are locked for you right now. Check your dashboard for what will unlock them." };
   const tier = findLoanTier(cls, amount);
   if (!tier) return { error: "That amount is outside the loan ranges your teacher has set." };
   const limit = loanLimitForAmount(cls, user.loans || [], amount);
@@ -1424,33 +1419,40 @@ function bankLoanOffer(cls, user, amount, username = user.username) {
   const creditOK = lendingCreditCheck(minimum, score);
   const after = cleanAmount(budget.spare - quote.weekly);
   const budgetCheck = tier.checkAffordability === true;
+  if (budgetCheck && !Number.isFinite(after)) return { error: "Your current loan information is incomplete. Ask your teacher to check it before borrowing again." };
   return { tier, ...quote, budget, after, budgetCheck, creditOK, minimum, score,
     terms: [tier.id, term, rate, minimum, budgetCheck],
     approved: creditOK && (!budgetCheck || after >= 0) };
 }
 
-async function takeLoan(username, classCode, amount, reviewedTerms) {
+async function takeLoan(username, classCode, amount, reviewedTerms, requestId = uid("loan")) {
   amount = cleanAmount(amount);
   const userRef = usersCol().doc(username);
   const classRef = classesCol().doc(classCode);
   try {
-    const { owed, entry } = await fdb.runTransaction(async (t) => {
+    return await fdb.runTransaction(async (t) => {
       const userSnap = await t.get(userRef);
       const classSnap = await t.get(classRef);
       if (!userSnap.exists || !classSnap.exists) throw new Error("NOT_FOUND");
       const user = userSnap.data();
       const cls = withNewModuleDefaults(classSnap.data());
-      if (cls.archived || (!t29SvActive() && (user.role !== "student" || user.classCode !== classCode))) {
+      const sandbox = t29SvActive();
+      if (cls.archived || cls.cvDeletionPending || user.cvDeletionPending || (!sandbox && (user.role !== "student" || user.classCode !== classCode))) {
         throw new LendingOfferError("New loans are unavailable for this account.");
       }
       const existingLoans = user.loans || [];
+      const existing = existingLoans.find(loan => loan?.id === requestId);
+      if (existing) {
+        if (existing.principal !== amount) throw new LendingOfferError("This loan request is already recorded with a different amount.");
+        return { ok: true, owed: existing.owed };
+      }
       const offer = bankLoanOffer(cls, user, amount, username);
       if (offer.error) throw new LendingOfferError(offer.error);
       if (reviewedTerms && JSON.stringify(offer.terms) !== JSON.stringify(reviewedTerms)) throw new LendingOfferError("The loan terms changed. Review the updated offer.");
       if (!offer.creditOK) throw new LendingOfferError(`This loan needs a credit score of ${offer.minimum} or higher.`);
       if (!offer.approved) throw new LendingOfferError("The weekly repayment is above your estimated budget. Try a smaller amount.");
       const { tier } = offer;
-      const todayKey = nzDateKey();
+      const now = trustedNow(), todayKey = nzDateKey(now);
       const dueDate = dateKeyPlusDays(todayKey, offer.terms[1] * 7);
       // tier.rate is a WEEKLY rate that compounds live, not a lump sum
       // pre-computed for the whole term up front. The first week's
@@ -1458,15 +1460,18 @@ async function takeLoan(username, classCode, amount, reviewedTerms) {
       // after that, processLoanInterest() charges the same weekly rate
       // again every Monday for as long as the loan stays active, so
       // paying it off early genuinely saves interest.
-      const owed = Math.round(amount * (1 + (tier.rate / 100)) * 100) / 100;
+      const rate = offer.terms[2];
+      const owed = loanMoneyCents(amount * (1 + rate / 100)) / 100;
+      const balance = loanMoneyCents(user.balance) + loanMoneyCents(amount);
+      if (!Number.isSafeInteger(balance)) throw new LendingOfferError("Your cash balance needs review before you take out a loan.");
       const interestAmt = Math.round((owed - amount) * 100) / 100;
       const loan = {
-        id: uid("loan"), tierId: tier.id, principal: amount, rate: tier.rate, termWeeks: offer.terms[1],
+        id: requestId, tierId: tier.id, principal: amount, rate, termWeeks: offer.terms[1],
         interestAmt, owed, takenDate: todayKey, dueDate,
         // Which ISO week this loan last had interest charged for — set to
         // the taking week so the very next Monday job doesn't double-charge
         // a loan taken earlier that same week (or on the Monday itself).
-        lastInterestWeek: isoWeekKey(), status: "active",
+        lastInterestWeek: isoWeekKey(now), status: "active",
         // Marks this loan as taken out under the weekly-compounding model
         // (added after the original "one interest charge at take-out only"
         // version). Loans taken before that change don't have this flag,
@@ -1476,66 +1481,77 @@ async function takeLoan(username, classCode, amount, reviewedTerms) {
         // compound weekly.
         weeklyCompounding: true
       };
-      const entry = t29SvActive() ? null : buildLedgerEntry({ type: "loan-taken", to: username, amount,
-        note: `Loan taken: ${fmtMoney(owed)} owed so far (${tier.rate}%/week, compounding every Monday until paid off)` });
-      t.update(userRef, { balance: cleanAmount(user.balance + amount), loans: existingLoans.concat([loan]) });
-      if (entry) t.update(classRef, { txns: appendBudgetLedger(t, classRef, cls, [entry]) });
-      return { owed, entry };
+      const patch = { balance: balance / 100, loans: existingLoans.concat([loan]) };
+      if (!sandbox) {
+        const entry = buildLedgerEntry({ type: "loan-taken", to: username, amount,
+          note: `Loan taken: ${fmtMoney(owed)} owed so far (${rate}%/week, compounding every Monday until paid off)` });
+        Object.assign(patch, reportFieldsForLedger(user, username, cls.txns || [], [entry]));
+        t.update(classRef, { txns: appendBudgetLedger(t, classRef, cls, [entry]) });
+      }
+      t.update(userRef, patch);
+      return { ok: true, owed };
     });
-    if (entry) await recordReportActivity(username, entry).catch(e => console.warn("Could not update loan report totals", e));
-    return { ok: true, owed };
   } catch (e) {
     if (e instanceof LendingOfferError) return { ok: false, error: e.message };
-    return { ok: false, error: "Something went wrong. Please try again." };
+    if (e.message === "NOT_FOUND") return { ok: false, error: "Your classroom or account is no longer available." };
+    const current = await getUser(username, { fresh: true }).catch(() => null);
+    const recorded = current?.classCode === classCode && current.loans?.find(loan => loan?.id === requestId);
+    if (recorded && recorded.principal === amount) return { ok: true, owed: recorded.owed };
+    return { ok: false, uncertain: true, error: "Couldn’t confirm whether the loan was saved. Check My loans before trying again." };
   }
 }
 
-async function repayLoan(username, loanId, amount) {
-  amount = cleanAmount(amount);
+async function repayLoan(username, loanId, amount, reviewedOwed) {
+  const paid = loanMoneyCents(amount);
+  if (!(paid > 0)) return { ok: false, error: "Enter an amount greater than zero." };
   const userRef = usersCol().doc(username);
-  let result;
   try {
-    result = await fdb.runTransaction(async (t) => {
+    return await fdb.runTransaction(async (t) => {
       const snap = await t.get(userRef);
       if (!snap.exists) throw new Error("NOT_FOUND");
       const user = snap.data();
-      if (!(amount > 0)) throw new Error("BAD_AMOUNT");
       const loans = user.loans || [];
       const loan = loans.find(l => l.id === loanId && l.status === "active");
       if (!loan) throw new Error("NOT_FOUND");
-      if (user.balance < amount) throw new Error("BROKE");
+      const balance = loanMoneyCents(user.balance);
+      if (!Number.isSafeInteger(balance)) throw new Error("BAD_BALANCE");
+      if (balance < paid) throw new Error("BROKE");
       const classRef = classesCol().doc(user.classCode);
       const sandbox = t29SvActive();
       const classSnap = sandbox ? null : await t.get(classRef);
-      if (!sandbox && !classSnap.exists) throw new Error("NOT_FOUND");
-      const interest = accrueLoanInterest(loan, isoWeekKey());
-      if (amount > loan.owed) throw new Error("TOO_MUCH");
-      const paid = amount;
-      loan.owed = Math.round((loan.owed - paid) * 100) / 100;
+      const cls = sandbox ? null : classSnap.data();
+      if (!sandbox && (!classSnap.exists || cls.archived || cls.cvDeletionPending || user.cvDeletionPending)) throw new Error("NOT_FOUND");
+      const now = trustedNow(), interest = accrueLoanInterest(loan, isoWeekKey(now));
+      const owed = loanMoneyCents(loan.owed);
+      if (interest?.unsafe || !(owed > 0)) throw new Error("BAD_BALANCE");
+      if (reviewedOwed != null && loanMoneyCents(reviewedOwed) !== owed) throw new Error("STALE");
+      if (paid > owed) throw new Error("TOO_MUCH");
+      loan.owed = (owed - paid) / 100;
       // paidDate lets report cards judge on-time vs late repayment against
       // dueDate — loans repaid before this field existed simply have no
       // paidDate, and report cards show those as "unknown" rather than
       // guessing.
       const fullyPaid = loan.owed <= 0;
-      if (fullyPaid) { loan.owed = 0; loan.status = "paid"; loan.paidDate = nzDateKey(); }
-      const entries = sandbox ? [] : [buildLedgerEntry({ type: "loan-repayment", from: username, amount: paid,
-        note: fullyPaid ? "Loan fully repaid" : "Loan repayment" })];
-      if (!sandbox && interest?.interest > 0) entries.push(loanInterestEntry(username, interest));
-      t.update(userRef, { balance: Math.round((user.balance - amount) * 100) / 100, loans });
-      if (classSnap) t.update(classRef, { txns: appendBudgetLedger(t, classRef, classSnap.data(), entries) });
-      return { entries, fullyPaid, owed: loan.owed };
+      if (fullyPaid) { loan.status = "paid"; loan.paidDate = nzDateKey(now); }
+      const patch = { balance: (balance - paid) / 100, loans };
+      if (!sandbox) {
+        const entries = [buildLedgerEntry({ type: "loan-repayment", from: username, amount: paid / 100,
+          note: fullyPaid ? "Loan fully repaid" : "Loan repayment" })];
+        if (interest?.interest > 0) entries.push(loanInterestEntry(username, interest));
+        Object.assign(patch, reportFieldsForLedger(user, username, cls.txns || [], entries));
+        t.update(classRef, { txns: appendBudgetLedger(t, classRef, cls, entries) });
+      }
+      t.update(userRef, patch);
+      return { ok: true, fullyPaid, owed: loan.owed };
     });
   } catch (e) {
-    if (e.message === "BAD_AMOUNT") return { ok: false, error: "Enter an amount greater than zero." };
     if (e.message === "BROKE") return { ok: false, error: "You don't have enough cash for that." };
+    if (e.message === "BAD_BALANCE") return { ok: false, error: "Ask your teacher to check your cash and loan balances before making a repayment." };
+    if (e.message === "STALE") return { ok: false, stale: true, error: "The amount owed changed. Review the new balance before paying." };
     if (e.message === "NOT_FOUND") return { ok: false, error: "That loan couldn't be found." };
     if (e.message === "TOO_MUCH") return { ok: false, error: "That's more than you owe on this loan. Enter an amount up to what's left." };
     return { ok: false, error: "Something went wrong. Please try again." };
   }
-  for (const entry of result.entries) {
-    await recordReportActivity(username, entry).catch(e => console.warn("Could not update loan report totals", e));
-  }
-  return { ok: true, fullyPaid: result.fullyPaid, owed: result.owed };
 }
 
 // Charges compounding interest on every still-active loan for each ISO week that
@@ -1562,14 +1578,20 @@ function isoWeeksBetween(fromKey, toKey) {
 }
 
 function accrueLoanInterest(loan, weekKey) {
-  if (loan.status !== "active" || !loan.weeklyCompounding || loan.lastInterestWeek === weekKey) return null;
+  if (loan.status !== "active" || loan.kind === "student" || !loan.weeklyCompounding || loan.lastInterestWeek === weekKey) return null;
   const gap = isoWeeksBetween(loan.lastInterestWeek, weekKey);
   if (gap !== null && gap <= 0) return null;
   const weeks = Math.min(52, gap ?? 1);
-  const before = loan.owed;
-  for (let i = 0; i < weeks; i++) loan.owed = cleanAmount(loan.owed * (1 + loan.rate / 100));
+  const before = loanMoneyCents(loan.owed), rate = Number(loan.rate);
+  if (!(before >= 0) || !Number.isFinite(rate) || rate < 0) return { unsafe: true };
+  let owed = before;
+  for (let i = 0; i < weeks; i++) {
+    owed = loanMoneyCents((owed / 100) * (1 + rate / 100));
+    if (!Number.isSafeInteger(owed)) return { unsafe: true };
+  }
+  loan.owed = owed / 100;
   loan.lastInterestWeek = weekKey;
-  return { interest: cleanAmount(loan.owed - before), owedAfter: loan.owed, weeks };
+  return { interest: (owed - before) / 100, owedAfter: loan.owed, weeks };
 }
 
 function loanInterestEntry(username, charge) {
@@ -1594,34 +1616,32 @@ async function processLoanInterest(classCode) {
     const due = loans.filter(l => l.status === "active" && l.weeklyCompounding && l.lastInterestWeek !== weekKey);
     if (due.length === 0) continue;
     const userRef = usersCol().doc(student.username);
-    let entries;
+    let result;
     try {
-      entries = await fdb.runTransaction(async (t) => {
+      result = await fdb.runTransaction(async (t) => {
         const snap = await t.get(userRef);
-        if (!snap.exists) return [];
+        if (!snap.exists) return { count: 0 };
         const user = snap.data();
         const classSnap = sandbox ? null : await t.get(classRef);
-        if (classSnap && (!classSnap.exists || classSnap.data().archived || user.classCode !== classCode)) return [];
+        const live = classSnap?.data();
+        if (classSnap && (!live || live.archived || live.cvDeletionPending || user.cvDeletionPending || user.classCode !== classCode)) return { count: 0 };
         const liveLoans = user.loans || [];
         const ledger = [];
-        let changed = false;
+        let changed = false, unsafe = false;
         liveLoans.forEach(l => {
           const charge = accrueLoanInterest(l, weekKey);
           if (!charge) return;
+          if (charge.unsafe) { unsafe = true; return; }
           changed = true;
           if (charge.interest > 0) ledger.push(loanInterestEntry(student.username, charge));
         });
         if (changed) t.update(userRef, { loans: liveLoans });
-        if (classSnap && ledger.length) t.update(classRef, { txns: appendBudgetLedger(t, classRef, classSnap.data(), ledger) });
-        return ledger;
+        if (live && ledger.length) t.update(classRef, { txns: appendBudgetLedger(t, classRef, live, ledger) });
+        return { count: ledger.length, unsafe };
       });
     } catch (e) { failed = true; continue; }
-    count += entries.length;
-    if (!sandbox) {
-      for (const entry of entries) {
-        await recordReportActivity(student.username, entry).catch(e => console.warn("Could not update loan report totals", e));
-      }
-    }
+    count += result.count;
+    failed ||= result.unsafe === true;
   }
   if (!failed) { try { sessionStorage.setItem(doneKey, "1"); } catch (e) { /* private mode */ } }
   return count;
@@ -1647,11 +1667,23 @@ async function autoResolveSource(t, studentUser, useCard, fromAcct, toUser, cls)
   return fromAcct;
 }
 function autoSource(a) { return a && a.useCard ? "card" : ((a && a.fromAcct) || "cash"); }
+function autoAmount(value) {
+  const cents = Math.round(Number(value) * 100);
+  return Number.isSafeInteger(cents) && cents > 0 ? cents / 100 : 0;
+}
+function autoScheduleError(day, frequency, amount) {
+  if (!DAY_NAMES.includes(day) || !Object.prototype.hasOwnProperty.call(FREQ_DAYS, frequency)) return "Pick a valid day and frequency.";
+  if (!autoAmount(amount)) return "Enter an amount of at least one cent.";
+  return "";
+}
 
 async function addAutomation(classCode, studentUser, dayOfWeek, frequency, amount, toUser, note, confirmed = false, useCard = false, fromAcct = "cash") {
   { const g = await t29NoteGate(studentUser, note); if (g) return g; } // school-appropriate reasons only
   if (fromAcct === "card") useCard = true;
-  if (!(Number(amount) > 0)) return { ok: false, error: "Enter an amount greater than zero." };
+  const error = autoScheduleError(dayOfWeek, frequency, amount);
+  if (error) return { ok: false, error };
+  if (!toUser || toUser === studentUser) return { ok: false, error: "Choose another person to pay." };
+  amount = autoAmount(amount);
   if (toUser === AUTOPAY_ALL_STUDENTS) {
     const owner = await getUser(studentUser);
     if (!owner || owner.role !== "teacher") return { ok: false, error: "Only teachers can set up a payment to all students." };
@@ -1698,7 +1730,7 @@ async function addAutomation(classCode, studentUser, dayOfWeek, frequency, amoun
       // both checks below so this is now caught like any other duplicate.
       const exactDup = cls.automations.find(a =>
         a.studentUser === studentUser && a.toUser === toUser && a.active && autoSource(a) === src &&
-        a.dayOfWeek === dayOfWeek && Number(a.amount) === Number(amount) &&
+        a.dayOfWeek === dayOfWeek && autoAmount(a.amount) === amount &&
         (a.note || "") === noteTrimmed
       );
       if (exactDup) throw new Error("DUPLICATE");
@@ -1713,7 +1745,7 @@ async function addAutomation(classCode, studentUser, dayOfWeek, frequency, amoun
       if (!confirmed) {
         const softDup = cls.automations.find(a =>
           a.studentUser === studentUser && a.toUser === toUser && a.active && autoSource(a) === src &&
-          a.dayOfWeek === dayOfWeek && Number(a.amount) === Number(amount)
+          a.dayOfWeek === dayOfWeek && autoAmount(a.amount) === amount
         );
         if (softDup) { confirmInfo = { note: softDup.note || "" }; throw new Error("CONFIRM"); }
       }
@@ -1760,7 +1792,9 @@ async function autoCheckEnds(t, studentUser, ends) {
 }
 async function addSavingsAutomation(classCode, studentUser, dayOfWeek, frequency, amount, direction, note, confirmed = false) {
   { const g = await t29NoteGate(studentUser, note); if (g) return g; } // school-appropriate reasons only
-  if (!(Number(amount) > 0)) return { ok: false, error: "Enter an amount greater than zero." };
+  const error = autoScheduleError(dayOfWeek, frequency, amount);
+  if (error) return { ok: false, error };
+  amount = autoAmount(amount);
   const ends = autoNormEnds(direction);
   if (!ends) return { ok: false, error: "Pick two different accounts." };
   const classRef = classesCol().doc(classCode);
@@ -1777,7 +1811,7 @@ async function addSavingsAutomation(classCode, studentUser, dayOfWeek, frequency
       // Same two-tier duplicate check as addAutomation(): identical down to the note is blocked, same
       // accounts/day/amount with a different note asks "are you sure" first.
       const same = a => a.studentUser === studentUser && a.type === "savings-transfer" && a.active &&
-        autoEnds(a).from === ends.from && autoEnds(a).to === ends.to && a.dayOfWeek === dayOfWeek && Number(a.amount) === Number(amount);
+        autoEnds(a).from === ends.from && autoEnds(a).to === ends.to && a.dayOfWeek === dayOfWeek && autoAmount(a.amount) === amount;
       if (cls.automations.find(a => same(a) && (a.note || "") === noteTrimmed)) throw new Error("DUPLICATE");
       if (!confirmed) {
         const softDup = cls.automations.find(same);
@@ -1801,7 +1835,10 @@ async function addSavingsAutomation(classCode, studentUser, dayOfWeek, frequency
 async function editAutomation(classCode, id, studentUser, dayOfWeek, frequency, amount, toUser, note, confirmed = false, useCard = false, fromAcct = "cash") {
   { const g = await t29NoteGate(studentUser, note); if (g) return g; } // school-appropriate reasons only
   if (fromAcct === "card") useCard = true;
-  if (!(Number(amount) > 0)) return { ok: false, error: "Enter an amount greater than zero." };
+  const error = autoScheduleError(dayOfWeek, frequency, amount);
+  if (error) return { ok: false, error };
+  if (!toUser || toUser === studentUser) return { ok: false, error: "Choose another person to pay." };
+  amount = autoAmount(amount);
   if (toUser === AUTOPAY_ALL_STUDENTS) {
     const owner = await getUser(studentUser);
     if (!owner || owner.role !== "teacher") return { ok: false, error: "Only teachers can set up a payment to all students." };
@@ -1828,7 +1865,7 @@ async function editAutomation(classCode, id, studentUser, dayOfWeek, frequency, 
       // automation firing twice.
       const exactDup = cls.automations.find(a =>
         a.id !== id && a.studentUser === studentUser && a.toUser === toUser && a.active && autoSource(a) === src &&
-        a.dayOfWeek === dayOfWeek && Number(a.amount) === Number(amount) &&
+        a.dayOfWeek === dayOfWeek && autoAmount(a.amount) === amount &&
         (a.note || "") === noteTrimmed
       );
       if (exactDup) throw new Error("DUPLICATE");
@@ -1839,7 +1876,7 @@ async function editAutomation(classCode, id, studentUser, dayOfWeek, frequency, 
       if (!confirmed) {
         const softDup = cls.automations.find(a =>
           a.id !== id && a.studentUser === studentUser && a.toUser === toUser && a.active && autoSource(a) === src &&
-          a.dayOfWeek === dayOfWeek && Number(a.amount) === Number(amount)
+          a.dayOfWeek === dayOfWeek && autoAmount(a.amount) === amount
         );
         if (softDup) { confirmInfo = { note: softDup.note || "" }; throw new Error("CONFIRM"); }
       }
@@ -1860,7 +1897,9 @@ async function editAutomation(classCode, id, studentUser, dayOfWeek, frequency, 
 }
 async function editSavingsAutomation(classCode, id, studentUser, dayOfWeek, frequency, amount, direction, note, confirmed = false) {
   { const g = await t29NoteGate(studentUser, note); if (g) return g; } // school-appropriate reasons only
-  if (!(Number(amount) > 0)) return { ok: false, error: "Enter an amount greater than zero." };
+  const error = autoScheduleError(dayOfWeek, frequency, amount);
+  if (error) return { ok: false, error };
+  amount = autoAmount(amount);
   const ends = autoNormEnds(direction);
   if (!ends) return { ok: false, error: "Pick two different accounts." };
   const classRef = classesCol().doc(classCode);
@@ -1878,7 +1917,7 @@ async function editSavingsAutomation(classCode, id, studentUser, dayOfWeek, freq
       const noteTrimmed = (note || "").trim();
       // Same de-dup guard as addSavingsAutomation(), ignoring the one being edited.
       const same = a => a.id !== id && a.studentUser === studentUser && a.type === "savings-transfer" && a.active &&
-        autoEnds(a).from === ends.from && autoEnds(a).to === ends.to && a.dayOfWeek === dayOfWeek && Number(a.amount) === Number(amount);
+        autoEnds(a).from === ends.from && autoEnds(a).to === ends.to && a.dayOfWeek === dayOfWeek && autoAmount(a.amount) === amount;
       if (cls.automations.find(a => same(a) && (a.note || "") === noteTrimmed)) throw new Error("DUPLICATE");
       if (!confirmed) {
         const softDup = cls.automations.find(same);
@@ -1942,8 +1981,8 @@ async function getStudentAutomations(classCode, studentUser) {
 // recognised as the same recurring payment from here on — only one of them
 // pays out per day, and dedupeAutomations() below will fold the rest away.
 function _autoDedupeKey(a) {
-  if (a.type === "savings-transfer") { const e = autoEnds(a); return ["sav", a.studentUser, e.from, e.to, a.dayOfWeek, Number(a.amount), a.note || ""].join("|"); }
-  return ["pay", a.studentUser, a.toUser, a.dayOfWeek, Number(a.amount), a.note || "", autoSource(a)].join("|");
+  if (a.type === "savings-transfer") { const e = autoEnds(a); return JSON.stringify(["sav", a.studentUser, e.from, e.to, a.dayOfWeek, autoAmount(a.amount), a.note || ""]); }
+  return JSON.stringify(["pay", a.studentUser, a.toUser, a.dayOfWeek, autoAmount(a.amount), a.note || "", autoSource(a)]);
 }
 // Self-healing cleanup for automations created before the double-submit
 // guards existed: merges each group of exact duplicates down to a single
@@ -2074,7 +2113,7 @@ const budgetLedgerTypes = new Set((
   "card-purchase automation card-interest card-fee loan-repayment card-payment term-deposit-early term-deposit-mature " +
   "stock-sell stock-close kiwisaver-out kiwisaver-refund account-close interest stock-dividend insurance-claim " +
   "side-hustle truck-drive bonus quiz-reward cash-interest welcome store-sell vehicle-sell p2p-sell property-sell " +
-  "transfer event life-grant big-event fine store-buy account-fee card-cashback p2p-buy vehicle-buy truck-licence-buy " +
+  "transfer event life-grant big-event fine store-buy account-fee overdraft-interest card-cashback p2p-buy vehicle-buy truck-licence-buy " +
   "property-buy mortgage-extra property-occupancy insurance-signup-fee gambling-buyin gambling-cashout " +
   "savings-deposit term-deposit-open stock-buy kiwisaver-in savings-withdraw"
 ).split(" "));
@@ -2115,7 +2154,7 @@ function appendBudgetLedger(t, classRef, cls, entries, now = typeof trustedNow =
     if (!Number.isFinite(ms) || !budgetLedgerTypes.has(entry.type) || budgetLedgerMonday(ms) !== week) continue;
     const row = { id: reportEntryKey(entry) };
     for (const field of ["ts","type","from","to","amount","note","scheduled","cat","surprise","feeKind",
-      "kiwi","principal","costBasisSold","realizedGain","cashDir"]) {
+      "kiwi","principal","costBasisSold","realizedGain","cashDir","cashAmount"]) {
       if (entry[field] !== undefined) row[field] = entry[field];
     }
     rows.push(row);
@@ -2150,6 +2189,7 @@ async function _autoReportCommitted(entries) {
 }
 
 async function processAutomations(classCode) {
+  if (!classCode || t29SvActive()) return 0;
   // Most pages call this without having synced the server clock first
   // (only Bank/Student/Teacher/Property did) — so the "what day is it /
   // has this run today" decision was made from the device's own clock on
@@ -2166,20 +2206,19 @@ async function processAutomations(classCode) {
     if (!cls || !cls.automations || cls.automations.length === 0 || cls.archived) return 0;
   }
 
-  const todayName = nzDayName();
-  const todayKey = nzDateKey();
+  const now = trustedNow();
+  const todayName = nzDayName(now);
+  const todayKey = nzDateKey(now);
   let ran = 0;
   const firedKeysToday = new Set();
   const classRef = classesCol().doc(classCode);
 
-  // From a student's page, only payments this student is part of can ever
-  // commit (firestore.rules refuses writes to unrelated classmates' docs,
-  // and a teacher's pay-everyone run writes the whole roster) — skip the
-  // rest instead of paying a refused transaction for each one.
+  // A student can initiate their own outgoing payment or account transfer.
+  // Incoming scheduled payments run in the payer's session or a teacher's.
   const selfOnly = t29SessionStudent();
   for (const a of cls.automations) {
     if (!a.active) continue;
-    if (selfOnly && (a.toUser === AUTOPAY_ALL_STUDENTS || (a.studentUser !== selfOnly && a.toUser !== selfOnly))) continue;
+    if (selfOnly && (a.toUser === AUTOPAY_ALL_STUDENTS || a.studentUser !== selfOnly)) continue;
     if (a.dayOfWeek !== todayName) continue;
     if (a.lastRun === todayKey) { firedKeysToday.add(_autoDedupeKey(a)); continue; }
     if (!_autoIsDue(a, todayName, todayKey)) continue;
@@ -2191,8 +2230,10 @@ async function processAutomations(classCode) {
     const guard = (liveCls) => {
       const liveAuto = (liveCls.automations || []).find(x => x.id === a.id);
       // Gone, paused, edited to a different payment/day, or already ran.
-      if (!liveAuto || !_autoIsDue(liveAuto, todayName, todayKey) || _autoDedupeKey(liveAuto) !== dedupeKey)
+      if (liveCls.archived || liveCls.cvDeletionPending || !liveAuto || nzDateKey() !== todayKey || !_autoIsDue(liveAuto, todayName, todayKey) || _autoDedupeKey(liveAuto) !== dedupeKey)
         return { status: "skip" };
+      const amount = autoAmount(liveAuto.amount);
+      if (!amount) return { status: "skip" };
       // Another copy of this exact payment already paid today, or this
       // exact ledger entry already exists: stamp and stop, move no money.
       const covered = (liveCls.automations || []).some(x =>
@@ -2203,7 +2244,7 @@ async function processAutomations(classCode) {
         liveAuto.lastRun = todayKey;
         return { status: "covered", liveAuto };
       }
-      return { status: "go", liveAuto };
+      return { status: "go", liveAuto, amount };
     };
 
     let outcome = { status: "skip" };
@@ -2216,28 +2257,29 @@ async function processAutomations(classCode) {
           const userSnap = await t.get(userRef);
           if (!classSnap.exists || !userSnap.exists) return { status: "skip" };
           const user = userSnap.data();
+          if (user.role !== "student" || user.classCode !== classCode) return { status: "skip" };
           const liveCls = classSnap.data();
           const g = guard(liveCls);
           if (g.status === "skip") return g;
           if (g.status === "covered") { t.update(classRef, { automations: liveCls.automations }); return g; }
-          const amt = Number(g.liveAuto.amount);
+          const amt = g.amount;
           const ends = autoEnds(g.liveAuto);
           let mv;
           try { mv = acctApplyMove(user, liveCls, ends.from, ends.to, amt); } // follows each account's own rules
           catch (err) { return { status: "skip" }; } // can't afford it / withdrawal limit / balance cap — tries again next time
-          t.update(userRef, acctMoveFields(user, mv));
           g.liveAuto.lastRun = todayKey;
           const base = _autoTxnId(a, todayKey), who = a.studentUser;
           const label = (g.liveAuto.note ? g.liveAuto.note + ": " : "") + `Automatic transfer (${mv.fromName} → ${mv.toName})`;
           const entries = [];
-          const mk = (suffix, e) => Object.assign({ id: suffix ? base + "-" + suffix : base, date: nowStr(), ts: Date.now() }, e);
+          const mk = (suffix, e) => buildLedgerEntry({ ...e, id: suffix ? base + "-" + suffix : base });
           const mainL = acctMainId(user);
           if (ends.from !== mainL) entries.push(mk("", { type: "savings-withdraw", to: who, amount: amt, note: label }));
           if (ends.to !== mainL) entries.push(mk(entries.length ? "d" : "", { type: "savings-deposit", from: who, amount: amt, note: label }));
           if (mv.fee > 0) entries.push(mk("fee", { type: "account-fee", from: who, amount: mv.fee, note: `Withdrawal fee: ${mv.feeName}` }));
+          t.update(userRef, { ...acctMoveFields(user, mv), ...reportFieldsForLedger(user, who, liveCls.txns, entries) });
           _autoAppendTxns(liveCls, entries, t, classRef);
           t.update(classRef, { automations: liveCls.automations, txns: liveCls.txns });
-          return { status: "ran", entries };
+          return { status: "ran" };
         });
       } else if (a.toUser === AUTOPAY_ALL_STUDENTS) {
         // Teacher "pay all students": one record fans out to every student
@@ -2246,27 +2288,32 @@ async function processAutomations(classCode) {
           const classSnap = await t.get(classRef);
           if (!classSnap.exists) return { status: "skip" };
           const liveCls = classSnap.data();
+          if (a.studentUser !== liveCls.teacher && !(liveCls.coTeachers || []).includes(a.studentUser)) return { status: "skip" };
           const g = guard(liveCls);
           if (g.status === "skip") return g;
           if (g.status === "covered") { t.update(classRef, { automations: liveCls.automations }); return g; }
-          const amt = Number(g.liveAuto.amount);
+          const amt = g.amount;
           const usernames = Array.from(new Set(liveCls.students || [])); // no repeated names
           const studentRefs = usernames.map(u => usersCol().doc(u));
           const studentSnaps = await Promise.all(studentRefs.map(r => t.get(r)));
+          if (nzDateKey() !== todayKey) return { status: "skip" };
           const entries = [];
           studentSnaps.forEach((snap, i) => {
             if (!snap.exists) return; // stale username, e.g. a removed student
             const student = snap.data();
-            t.update(studentRefs[i], { balance: Math.round((student.balance + amt) * 100) / 100 });
-            entries.push(Object.assign({ id: _autoTxnId(a, todayKey, usernames[i]), date: nowStr(), ts: Date.now() }, {
+            if (student.role !== "student" || student.classCode !== classCode) return;
+            const entry = buildLedgerEntry({ id: _autoTxnId(a, todayKey, usernames[i]),
               type: "automation", from: a.studentUser, to: usernames[i], amount: amt,
               note: g.liveAuto.note ? g.liveAuto.note : "Automatic payment"
-            }));
+            });
+            entries.push(entry);
+            t.update(studentRefs[i], { balance: Math.round((student.balance + amt) * 100) / 100,
+              ...reportFieldsForLedger(student, usernames[i], liveCls.txns, [entry]) });
           });
           g.liveAuto.lastRun = todayKey;
           _autoAppendTxns(liveCls, entries, t, classRef);
           t.update(classRef, { automations: liveCls.automations, txns: liveCls.txns });
-          return { status: "ran", entries };
+          return { status: "ran" };
         });
       } else {
         // Student/teacher -> one other account.
@@ -2279,52 +2326,54 @@ async function processAutomations(classCode) {
           if (!classSnap.exists || !fromSnap.exists || !toSnap.exists) return { status: "skip" };
           const from = fromSnap.data(), to = toSnap.data();
           const liveCls = classSnap.data();
+          const fromIsTeacher = from.role === "teacher";
+          if (a.studentUser === a.toUser || (fromIsTeacher ? a.studentUser !== liveCls.teacher && !(liveCls.coTeachers || []).includes(a.studentUser)
+            : from.role !== "student" || from.classCode !== classCode)) return { status: "skip" };
+          if (to.role === "teacher" ? a.toUser !== liveCls.teacher : to.role !== "student" || to.classCode !== classCode) return { status: "skip" };
           const g = guard(liveCls);
           if (g.status === "skip") return g;
           if (g.status === "covered") { t.update(classRef, { automations: liveCls.automations }); return g; }
-          const amt = Number(g.liveAuto.amount);
-          // Teachers have unlimited funds (same rule as transferMoney()).
-          const fromIsTeacher = from.role === "teacher";
-          let paidByCard = false, srcName = "", feeEntry = null;
+          const amt = g.amount;
+          let paidByCard = false, srcName = "", feeEntry = null, fromPatch = null;
           const src = autoSource(g.liveAuto);
+          if (src === "card" && (fromIsTeacher || to.role !== "teacher")) return { status: "skip" };
           if (!fromIsTeacher && src === "card" && to.role === "teacher") {
             // Charged to the student's credit card instead of cash. Throws
             // (LIMIT / NOCARD) if the card can't take it — caught below, so
             // nothing moves and it tries again next load, like "can't afford".
             cardPayInTxn(from, liveCls, amt, { useCard: true }); // payments to the teacher earn cashback like any other card spending
-            t.update(fromRef, { creditCard: from.creditCard });
+            fromPatch = { creditCard: from.creditCard };
             paidByCard = true;
           } else if (!fromIsTeacher && src !== "cash" && src !== "card") {
             // Paid out of the Savings Account or an extra bank account — follows that account's withdrawal rules.
             let mv;
             try { mv = acctApplyMove(from, liveCls, acctSrcToLogical(src), null, amt); } catch (err) { return { status: "skip" }; }
-            t.update(fromRef, acctMoveFields(from, mv));
+            fromPatch = acctMoveFields(from, mv);
             srcName = mv.fromName;
             if (mv.fee > 0) feeEntry = { type: "account-fee", from: a.studentUser, amount: mv.fee, note: `Withdrawal fee: ${mv.feeName}` };
           } else {
             if (!fromIsTeacher && arrangedCashAvailable(from, liveCls) < amt) return { status: "skip" };
-            if (!fromIsTeacher) t.update(fromRef, { balance: Math.round((from.balance - amt) * 100) / 100 });
+            if (!fromIsTeacher) fromPatch = { balance: Math.round((from.balance - amt) * 100) / 100 };
           }
-          t.update(toRef, { balance: Math.round((to.balance + amt) * 100) / 100 });
           g.liveAuto.lastRun = todayKey;
-          const entry = Object.assign({ id: _autoTxnId(a, todayKey), date: nowStr(), ts: Date.now() }, {
+          const entry = buildLedgerEntry({ id: _autoTxnId(a, todayKey),
             type: "automation", from: a.studentUser, to: a.toUser, amount: amt,
             note: (g.liveAuto.note ? g.liveAuto.note : "Automatic payment") + (paidByCard ? " (credit card)" : srcName ? ` (from ${srcName})` : "")
           });
           const entries = [entry];
-          if (feeEntry) entries.push(Object.assign({ id: _autoTxnId(a, todayKey, "fee"), date: nowStr(), ts: Date.now() }, feeEntry));
+          if (feeEntry) entries.push(buildLedgerEntry({ ...feeEntry, id: _autoTxnId(a, todayKey, "fee") }));
+          if (fromPatch) t.update(fromRef, { ...fromPatch, ...reportFieldsForLedger(from, a.studentUser, liveCls.txns, entries) });
+          t.update(toRef, { balance: Math.round((to.balance + amt) * 100) / 100,
+            ...(selfOnly ? {} : reportFieldsForLedger(to, a.toUser, liveCls.txns, entries)) });
           _autoAppendTxns(liveCls, entries, t, classRef);
           t.update(classRef, { automations: liveCls.automations, txns: liveCls.txns });
-          return { status: "ran", entries };
+          return { status: "ran" };
         });
       }
     } catch (e) { outcome = { status: "skip" }; /* failed to commit — nothing ran; try again next load */ }
 
     if (outcome && (outcome.status === "ran" || outcome.status === "covered")) firedKeysToday.add(dedupeKey);
-    if (outcome && outcome.status === "ran") {
-      ran++;
-      await _autoReportCommitted(outcome.entries);
-    }
+    if (outcome && outcome.status === "ran") ran++;
   }
   return ran;
 }
@@ -2335,6 +2384,19 @@ function dateKeyPlusDays(key, days) {
   const dt = new Date(Date.UTC(y, m - 1, d + days));
   return dt.getUTCFullYear() + "-" + String(dt.getUTCMonth() + 1).padStart(2, "0") + "-" + String(dt.getUTCDate()).padStart(2, "0");
 }
+function termDepositPlanFor(deposit, cls) {
+  const plan = (cls?.termDepositPlans || []).find(p => p.id === deposit.planId);
+  const changes = plan?.termsChanges || [];
+  // Maturity starts at midnight in New Zealand. An edit on or after that
+  // date cannot change a payout merely because it has yet to be collected.
+  for (const change of changes) {
+    if (deposit.startDate && change.day < deposit.startDate) continue;
+    if (deposit.matureDate && change.day >= deposit.matureDate) continue;
+    return change;
+  }
+  return deposit.plan;
+}
+
 async function addTermDepositPlan(classCode, plan) {
   const classRef = classesCol().doc(classCode);
   await fdb.runTransaction(async (t) => {
@@ -2351,63 +2413,42 @@ async function addTermDepositPlan(classCode, plan) {
 }
 async function editTermDepositPlan(classCode, planId, plan) {
   const classRef = classesCol().doc(classCode);
-  let updatedPlan = null, before = null;
-  await fdb.runTransaction(async (t) => {
-    before = null; // reset every attempt — this callback can be retried
+  const notice = await fdb.runTransaction(async (t) => {
     const snap = await t.get(classRef);
-    if (!snap.exists) return;
+    if (!snap.exists) throw new Error("This class is no longer available.");
     const cls = withNewModuleDefaults(snap.data());
-    const existing = cls.termDepositPlans.find(p => p.id === planId);
-    if (!existing) return;
-    before = { name: existing.name, days: existing.days, rate: existing.rate, earlyFeePct: existing.earlyFeePct, minAmount: existing.minAmount };
+    const existing = cls.termDepositPlans.find(p => p.id === planId && p.active);
+    if (!existing || cls.archived || cls.cvDeletionPending) throw new Error("This term deposit plan is no longer available.");
+    const before = { ...existing };
     existing.name = plan.name;
     existing.minAmount = Math.max(0, Number(plan.minAmount) || 0);
     existing.days = Math.max(1, Number(plan.days) || 1);
     existing.rate = Math.max(0, Number(plan.rate) || 0);
     existing.earlyFeePct = Math.min(100, Math.max(0, Number(plan.earlyFeePct) || 0));
-    updatedPlan = existing;
-    t.update(classRef, { termDepositPlans: cls.termDepositPlans });
-  });
-  if (!updatedPlan) return;
-  // Existing deposits store a snapshot of the plan at open time (name, rate,
-  // earlyFeePct, days) so that a plan being removed/changed doesn't corrupt
-  // the deposit. Since the teacher explicitly wants edits to apply to
-  // ongoing deposits, that snapshot is refreshed on every student who has a
-  // deposit under this plan. matureDate is left untouched — it was already
-  // computed from the original day count, and changing it retroactively
-  // would be surprising, so `days` is only updated for display purposes.
-  const students = await getClassStudents(classCode);
-  await Promise.all(students.map(async (s) => {
-    const deposits = s.termDeposits || [];
-    if (!deposits.some(d => d.planId === planId)) return;
-    const userRef = usersCol().doc(s.username);
-    await fdb.runTransaction(async (t) => {
-      const snap = await t.get(userRef);
-      if (!snap.exists) return;
-      const user = snap.data();
-      const liveDeposits = user.termDeposits || [];
-      let changed = false;
-      liveDeposits.forEach(d => {
-        if (d.planId === planId) {
-          d.plan = { id: updatedPlan.id, name: updatedPlan.name, days: updatedPlan.days, rate: updatedPlan.rate, earlyFeePct: updatedPlan.earlyFeePct };
-          changed = true;
-        }
-      });
-      if (changed) t.update(userRef, { termDeposits: liveDeposits });
-    });
-  }));
-  if (before) {
-    const a = updatedPlan, parts = [];
-    if (a.name !== before.name) parts.push(`renamed to ${a.name}`);
-    if (a.rate !== before.rate) parts.push(`interest ${before.rate}% → ${a.rate}%`);
-    if (a.days !== before.days) parts.push(`term ${before.days} → ${a.days} days`);
-    if (a.earlyFeePct !== before.earlyFeePct) parts.push(`early withdrawal fee ${before.earlyFeePct}% → ${a.earlyFeePct}%`);
+    const { name, days, rate, earlyFeePct } = existing;
+    const day = nzDateKey();
+    const parts = [];
+    if (name !== before.name) parts.push(`renamed to ${name}`);
+    if (rate !== before.rate) parts.push(`interest ${before.rate}% → ${rate}%`);
+    if (earlyFeePct !== before.earlyFeePct) parts.push(`early withdrawal fee ${before.earlyFeePct}% → ${earlyFeePct}%`);
     if (parts.length) {
-      const holders = students.filter(s => (s.termDeposits || []).some(d => d.planId === planId)).map(s => s.username);
-      await t29NotifyStudents(classCode, { to: holders, icon: "piggy", tone: "gold",
-        title: `Your teacher changed the term deposit plan ${before.name}`, body: parts.join("; ") + ". This applies to your deposit.", href: "termdeposit.html" });
+      // Store the terms once for the whole class. Settlements read this same
+      // document, so Firestore retries if a plan edit overlaps a payout.
+      const changes = (existing.termsChanges || []).filter(change => change.day !== day);
+      changes.push({ day, name, rate, earlyFeePct });
+      existing.termsChanges = changes.sort((a, b) => b.day.localeCompare(a.day));
     }
-  }
+    if (parts.length || days !== before.days || existing.minAmount !== before.minAmount) {
+      t.update(classRef, { termDepositPlans: cls.termDepositPlans });
+    }
+    return parts.length ? { day, name: before.name, parts } : null;
+  });
+  if (!notice) return;
+  const holders = await t29StudentsWhere(classCode, s => (s.termDeposits || []).some(d =>
+    d.planId === planId && (!d.matureDate || d.matureDate > notice.day)));
+  await t29NotifyStudents(classCode, { to: holders, icon: "piggy", tone: "gold",
+    title: `Your teacher changed the term deposit plan ${notice.name}`,
+    body: notice.parts.join("; ") + ". The maturity date stays the same.", href: "termdeposit.html" });
 }
 async function removeTermDepositPlan(classCode, planId) {
   const classRef = classesCol().doc(classCode);
@@ -2417,9 +2458,12 @@ async function removeTermDepositPlan(classCode, planId) {
     const snap = await t.get(classRef);
     if (!snap.exists) return;
     const cls = withNewModuleDefaults(snap.data());
-    const target = cls.termDepositPlans.find(p => p.id === planId);
-    if (target) gone = target.name;
-    cls.termDepositPlans = cls.termDepositPlans.filter(p => p.id !== planId);
+    const target = cls.termDepositPlans.find(p => p.id === planId && p.active);
+    if (!target || cls.archived || cls.cvDeletionPending) return;
+    gone = target.name;
+    // An existing deposit may still need its old class plan changes.
+    if (target.termsChanges?.length) target.active = false;
+    else cls.termDepositPlans = cls.termDepositPlans.filter(p => p.id !== planId);
     t.update(classRef, { termDepositPlans: cls.termDepositPlans });
   });
   if (gone) {
@@ -2433,7 +2477,6 @@ async function openTermDeposit(username, classCode, planId, amount) {
   if (!Number.isFinite(amount) || amount <= 0) return { ok: false, error: "Enter a deposit amount greater than zero." };
   const userRef = usersCol().doc(username);
   const classRef = classesCol().doc(classCode);
-  let entry;
   try {
     await fdb.runTransaction(async (t) => {
       const userSnap = await t.get(userRef);
@@ -2441,7 +2484,7 @@ async function openTermDeposit(username, classCode, planId, amount) {
       if (!userSnap.exists || !classSnap.exists) throw new Error("NOT_FOUND");
       const user = userSnap.data();
       const cls = withNewModuleDefaults(classSnap.data());
-      if (cls.archived || user.classCode !== classCode) throw new Error("NOT_FOUND");
+      if (cls.archived || cls.cvDeletionPending || user.classCode !== classCode) throw new Error("NOT_FOUND");
       const plan = cls.termDepositPlans.find(p => p.id === planId && p.active);
       if (!plan) throw new Error("NOT_FOUND");
       if (!(amount > 0) || amount < plan.minAmount) throw new Error("MIN");
@@ -2462,9 +2505,11 @@ async function openTermDeposit(username, classCode, planId, amount) {
         // still matures for exactly the amount it was opened expecting.
         weeklyCompounding: true
       });
-      if (!isTeacher) t.update(userRef, { balance: Math.round((user.balance - amount) * 100) / 100, termDeposits: user.termDeposits });
-      else t.update(userRef, { termDeposits: user.termDeposits });
-      entry = buildLedgerEntry({ type: "term-deposit-open", from: username, amount, note: `Opened term deposit: ${plan.name}` });
+      const entry = buildLedgerEntry({ type: "term-deposit-open", from: username, amount, note: `Opened term deposit: ${plan.name}` });
+      const patch = { termDeposits: user.termDeposits };
+      if (!isTeacher) Object.assign(patch, { balance: Math.round((user.balance - amount) * 100) / 100 },
+        reportFieldsForLedger(user, username, cls.txns, [entry]));
+      t.update(userRef, patch);
       t.update(classRef, { txns: appendBudgetLedger(t, classRef, cls, [entry]) });
     });
   } catch (e) {
@@ -2472,12 +2517,10 @@ async function openTermDeposit(username, classCode, planId, amount) {
     if (e.message === "BROKE") return { ok: false, error: "You don't have enough money for that." };
     return { ok: false, error: "Something went wrong. Please try again." };
   }
-  await _autoReportCommitted([entry]);
   return { ok: true };
 }
-async function withdrawTermDepositEarly(username, depositId) {
+async function withdrawTermDepositEarly(username, depositId, expectedFeePct) {
   const userRef = usersCol().doc(username);
-  let entry;
   try {
     await fdb.runTransaction(async (t) => {
       const snap = await t.get(userRef);
@@ -2489,21 +2532,26 @@ async function withdrawTermDepositEarly(username, depositId) {
       if (dep.matureDate && dep.matureDate <= nzDateKey()) throw new Error("MATURE");
       const classRef = classesCol().doc(user.classCode);
       const cls = (await t.get(classRef)).data();
-      if (!cls || cls.archived) throw new Error("NOT_FOUND");
-      const feePct = Math.min(100, Math.max(0, Number(dep.plan.earlyFeePct) || 0));
+      if (!cls || cls.archived || cls.cvDeletionPending) throw new Error("NOT_FOUND");
+      const terms = termDepositPlanFor(dep, cls);
+      if (!terms) throw new Error("NO_TERMS");
+      const feePct = Math.min(100, Math.max(0, Number(terms.earlyFeePct) || 0));
+      if (expectedFeePct !== undefined && expectedFeePct !== feePct) throw new Error("FEE_CHANGED");
       const fee = Math.round(dep.amount * (feePct / 100) * 100) / 100;
       const payout = Math.round((dep.amount - fee) * 100) / 100;
       if (!Number.isFinite(payout) || payout < 0) throw new Error("INVALID");
       user.termDeposits = user.termDeposits.filter(d => d.id !== depositId);
-      t.update(userRef, { balance: Math.round(((Number(user.balance) || 0) + payout) * 100) / 100, termDeposits: user.termDeposits });
-      entry = buildLedgerEntry({ type: "term-deposit-early", to: username, amount: payout, principal: dep.amount, fee, note: `Withdrew early from: ${dep.plan.name}` });
+      const entry = buildLedgerEntry({ type: "term-deposit-early", to: username, amount: payout, principal: dep.amount, fee, note: `Withdrew early from: ${terms.name}` });
+      t.update(userRef, { balance: Math.round(((Number(user.balance) || 0) + payout) * 100) / 100, termDeposits: user.termDeposits,
+        ...reportFieldsForLedger(user, username, cls.txns, [entry]) });
       t.update(classRef, { txns: appendBudgetLedger(t, classRef, cls, [entry]) });
     });
   } catch (e) {
     if (e.message === "MATURE") return { ok: false, error: "This deposit has matured. Refresh the page to collect the maturity payout." };
+    if (e.message === "NO_TERMS") return { ok: false, error: "This deposit's terms are unavailable. Ask your teacher to check it." };
+    if (e.message === "FEE_CHANGED") return { ok: false, feeChanged: true, error: "The early withdrawal fee changed. Review the new fee before confirming again." };
     return { ok: false, error: "Something went wrong. Please try again." };
   }
-  await _autoReportCommitted([entry]);
   return { ok: true };
 }
 async function processTermDeposits(classCode) {
@@ -2534,11 +2582,14 @@ async function processTermDeposits(classCode) {
   return matured;
 }
 
-function termDepositPayout(d) {
-  if (!d.weeklyCompounding) return Math.round(d.amount * (1 + d.plan.rate / 100) * 100) / 100;
-  const termDays = d.startDate && d.matureDate ? daysBetweenKeys(d.startDate, d.matureDate) : d.plan.days;
-  const weeks = (termDays > 0 ? termDays : d.plan.days) / 7;
-  return Math.round(d.amount * Math.pow(1 + d.plan.rate / 100, weeks) * 100) / 100;
+function termDepositPayout(d, terms = d.plan) {
+  const rate = terms?.rate;
+  if (rate == null || !Number.isFinite(Number(rate))) return NaN;
+  if (!d.weeklyCompounding) return Math.round(d.amount * (1 + rate / 100) * 100) / 100;
+  const originalDays = d.plan?.days;
+  const termDays = d.startDate && d.matureDate ? daysBetweenKeys(d.startDate, d.matureDate) : originalDays;
+  const weeks = (termDays > 0 ? termDays : originalDays) / 7;
+  return Math.round(d.amount * Math.pow(1 + rate / 100, weeks) * 100) / 100;
 }
 async function _matureTermDepositsFor(classCode, students, todayKey) {
   const classRef = classesCol().doc(classCode);
@@ -2548,10 +2599,8 @@ async function _matureTermDepositsFor(classCode, students, todayKey) {
     const due = deposits.filter(d => d.matureDate <= todayKey);
     if (due.length === 0) continue;
     const userRef = usersCol().doc(student.username);
-    let notes = [];
     try {
-      await fdb.runTransaction(async (t) => {
-        notes = []; // reset every attempt — a retried callback would otherwise log each payout twice
+      const result = await fdb.runTransaction(async (t) => {
         const snap = await t.get(userRef);
         if (!snap.exists) return;
         const user = snap.data();
@@ -2559,7 +2608,8 @@ async function _matureTermDepositsFor(classCode, students, todayKey) {
         const liveDue = liveDeposits.filter(d => d.matureDate <= todayKey);
         if (liveDue.length === 0) return;
         const cls = (await t.get(classRef)).data();
-        if (!cls || cls.archived || (user.classCode && user.classCode !== classCode)) return;
+        if (!cls || cls.archived || cls.cvDeletionPending || (user.classCode && user.classCode !== classCode)) return;
+        const notes = [], settled = new Set();
         let bal = Number(user.balance) || 0;
         liveDue.forEach(d => {
           // Deposits opened under the weekly-compounding model (flagged at
@@ -2571,24 +2621,31 @@ async function _matureTermDepositsFor(classCode, students, todayKey) {
           // change never got the flag, so they fall back to the original
           // flat payout they were promised: rate applied once, not
           // compounded per week.
-          const payout = termDepositPayout(d);
-          if (!Number.isFinite(payout) || payout < 0) throw new Error("Invalid term deposit payout");
+          const terms = termDepositPlanFor(d, cls);
+          const payout = termDepositPayout(d, terms);
+          if (!(Number(d.amount) > 0) || !Number.isSafeInteger(Math.round(payout * 100)) || payout < 0) return;
           const interest = Math.round((payout - d.amount) * 100) / 100;
           bal += payout;
-          notes.push(buildLedgerEntry({ type: "term-deposit-mature", to: student.username, note: `${d.plan.name} matured: ${fmtMoney(d.amount)} + ${fmtMoney(interest)} interest`, amount: payout, principal: d.amount, interest }));
+          settled.add(d);
+          notes.push(buildLedgerEntry({ type: "term-deposit-mature", to: student.username, note: `${terms.name} matured: ${fmtMoney(d.amount)} + ${fmtMoney(interest)} interest`, amount: payout, principal: d.amount, interest }));
         });
-        const settled = new Set(liveDue);
-        const remaining = liveDeposits.filter(d => !settled.has(d));
-        t.update(userRef, { balance: Math.round(bal * 100) / 100, termDeposits: remaining });
-        t.update(classRef, { txns: appendBudgetLedger(t, classRef, cls, notes.slice().reverse()) });
+        if (notes.length) {
+          const balanceCents = Math.round(bal * 100);
+          if (!Number.isSafeInteger(balanceCents)) throw new Error("Invalid term deposit balance");
+          const remaining = liveDeposits.filter(d => !settled.has(d));
+          t.update(userRef, { balance: balanceCents / 100, termDeposits: remaining,
+            ...reportFieldsForLedger(user, student.username, cls.txns, notes) });
+          t.update(classRef, { txns: appendBudgetLedger(t, classRef, cls, notes.slice().reverse()) });
+        }
+        return { count: notes.length, skipped: liveDue.length !== notes.length };
       });
+      matured += result?.count || 0;
+      failed ||= !!result?.skipped;
     } catch (e) {
       failed = true;
       console.warn("Term deposit payout failed:", e);
       continue;
     }
-    await _autoReportCommitted(notes);
-    if (notes.length) matured += notes.length;
   }
   return { matured, failed };
 }
@@ -2797,8 +2854,8 @@ function leaderboardWireTaps(box) {
   box.querySelectorAll(".leaderboard-row").forEach(r => { r.tabIndex = 0; r.setAttribute("aria-expanded", "false"); });
 }
 
-async function classLeaderboard(classCode, viewerUsername, precomputedStudents) {
-  const cls = await getClassCached(classCode);
+async function classLeaderboard(classCode, viewerUsername, precomputedStudents, precomputedClass) {
+  const cls = precomputedClass ?? await getClassCached(classCode);
   if (!cls) return [];
   const students = precomputedStudents || await getClassStudents(classCode, cls);
   // Everything needed (share prices, store item prices) is already sitting
@@ -2810,7 +2867,7 @@ async function classLeaderboard(classCode, viewerUsername, precomputedStudents) 
   // round-trips per student just to build the leaderboard.
   const rows = students.map(s => {
     let invested = 0;
-    cls.companies.forEach(co => { invested += (co.holders[s.username] || 0) * co.price; });
+    cls.companies.forEach(co => { invested += (co.holders?.[s.username] || 0) * co.price; });
     invested = Math.round(invested * 100) / 100;
 
     let storeValue = 0;
@@ -2879,30 +2936,37 @@ const RESTART_KEEP_USER_FIELDS = [
 // prices stay where they are now. Each student goes back to a new
 // student's starting point: the welcome grant and nothing else.
 // Save closing cards and restart the same roster in one commit.
-async function resetClass(classCode, teacherUsername) {
+async function resetClass(classCode, teacherUsername, expectedRun) {
   const classRef = classesCol().doc(classCode);
   const closedAt = trustedNow().getTime();
-  let names;
+  let result;
   try {
-    names = await fdb.runTransaction(async t => {
+    result = await fdb.runTransaction(async t => {
       const cs = await t.get(classRef);
-      if (!cs.exists) throw new Error("Class not found");
+      if (!cs.exists) throw new Error("CLASS_NOT_FOUND");
       const cls = withNewModuleDefaults(cs.data());
-      if (!t29CanTeachClass(cls, teacherUsername) || cls.createdAt >= closedAt) throw new Error("Class changed");
+      if (!t29CanTeachClass(cls, teacherUsername)) throw new Error("CLASS_NOT_FOUND");
+      if (cls.cvDeletionPending) throw new Error("CLASS_CLOSING");
+      if ((expectedRun !== undefined && (cls.createdAt ?? null) !== expectedRun) || cls.createdAt >= closedAt) throw new Error("CLASS_CHANGED");
       const names = [...new Set(cls.students)];
       const refs = names.map(name => usersCol().doc(name));
       const snaps = await Promise.all(refs.map(ref => t.get(ref)));
       const welcome = t29WelcomeGrantOf(cls);
       const fresh = _classDataFromTemplate(classCode, cls.name, cls.teacher, cls, { keepPrices: true });
+      // A class restart keeps its configuration, including settings that
+      // are deliberately switched off or reset for a separate template copy.
+      fresh.gambling.enabled = !!cls.gambling?.enabled;
+      fresh.realStocksEnabled = !!cls.realStocksEnabled;
+      if (cls.kiwiSaver) fresh.kiwiSaver = _cloneDoc(cls.kiwiSaver);
       for (const key of ["code", "name", "teacher", "students", "archived", "archivedAt", "templateShareToken", "reportArchives",
         "lastPropertyMarketDayRun", "coTeachers", "coTeacherCode", "coTeacherJoin", "autoArchived"]) delete fresh[key];
-      Object.assign(fresh, { createdAt: closedAt, listings: [], teacherNotices: [], lastTermDepositCheckDay: null, netWorthLogWeek: null });
+      Object.assign(fresh, { createdAt: closedAt, lastActivityAt: closedAt, listings: [], teacherNotices: [], lastTermDepositCheckDay: null, netWorthLogWeek: null });
       const entries = names.map(to => ({ id: uid("t"), type: "welcome", to, amount: welcome,
         note: "Welcome grant (class restarted)", date: nowStr(), ts: closedAt }));
       fresh.txns = appendBudgetLedger(t, classRef, fresh, entries, new Date(closedAt));
       snaps.forEach((snap, i) => {
         const student = snap.exists && snap.data();
-        if (!student || student.role !== "student" || student.classCode !== classCode) throw new Error("Roster changed");
+        if (!student || student.role !== "student" || student.classCode !== classCode || student.cvDeletionPending) throw new Error("ROSTER_CHANGED");
         const card = buildStudentReportData(student, cls);
         delete card.resetRequests;
         const saved = { periodStart: dateKeyToUTC(nzMonthKey() + "-01"), periodEnd: closedAt, card };
@@ -2915,15 +2979,21 @@ async function resetClass(classCode, teacherUsername) {
         t.update(refs[i], update);
       });
       t.update(classRef, fresh);
-      return names;
+      return { names, welcome };
     });
   } catch (e) {
     console.warn("Class restart failed:", e);
-    return { ok: false, failed: [] };
+    const messages = {
+      CLASS_NOT_FOUND: "The class is unavailable or you no longer have access to it.",
+      CLASS_CLOSING: "This class is being deleted and can't be restarted.",
+      CLASS_CHANGED: "The class has already been restarted. Reload to check its current term before trying again.",
+      ROSTER_CHANGED: "A student's record is unavailable or being removed. Refresh the class and check its roster before trying again."
+    };
+    return { ok: false, error: messages[e.message] || "Couldn't finish the restart. Reload and check the class before trying again." };
   }
-  await t29NotifyStudents(classCode, { to: names, icon: "repeat", tone: "gold", title: "Your teacher restarted the class",
+  await t29NotifyStudents(classCode, { to: result.names, icon: "repeat", tone: "gold", title: "Your teacher restarted the class",
     body: "Your closing report card is available in Reports. Your new term starts with the welcome grant.", href: "reports.html" });
-  return { ok: true, failed: [] };
+  return { ok: true, welcomeGrant: result.welcome };
 }
 
 async function portfolioValue(username, classCode) {
@@ -3065,7 +3135,7 @@ const REPORT_SPENT_TYPES = {
   // Card spending counts when it is spent (not when the bill is paid), so
   // "card-payment" is left out on purpose — it would count the same money twice.
   "card-purchase": "Store purchases", "card-interest": "Card interest & fees", "card-fee": "Card interest & fees",
-  "account-fee": "Bank fees"
+  "account-fee": "Bank fees", "overdraft-interest": "Overdraft interest"
 };
 
 function classifyTxnForReport(t, username) {
@@ -3571,24 +3641,46 @@ async function generateClassReport(classCode, onlyUsername, cached = false) {
   const cls = withNewModuleDefaults(await (cached ? getClassCached(classCode) : getClass(classCode)));
   if (!cls) throw new Error("Class not found");
   const names = onlyUsername ? [onlyUsername] : [...new Set(cls.students)];
-  const users = await Promise.all(names.map(name => cached ? getUserCached(name) : getUser(name)));
+  const users = await Promise.all(names.map(async name => {
+    try { return await (cached ? getUserCached(name) : getUser(name)); }
+    catch (error) {
+      // An inaccessible legacy account should not prevent its classmates'
+      // reports from loading. Connection errors still keep the Retry state.
+      if (!onlyUsername && error.code === "permission-denied") return null;
+      throw error;
+    }
+  }));
   const students = users.filter(s => s && s.classCode === classCode && s.role === "student");
   const archives = new Map();
+  function archiveFor(periodStart, periodEnd) {
+    if (!archives.has(periodEnd)) archives.set(periodEnd, { periodStart, periodEnd, cards: new Map() });
+    return archives.get(periodEnd).cards;
+  }
   for (const archive of cls.reportArchives || []) {
-    const periodEnd = Number(archive.periodEnd || archive.ts);
+    const periodEnd = Number(archive?.periodEnd || archive?.ts);
     if (!Number.isFinite(periodEnd)) continue;
-    const cards = (archive.students || []).filter(s => !onlyUsername || s.username === onlyUsername);
-    if (cards.length) archives.set(periodEnd, { ...archive, periodEnd, students: cards });
+    for (const card of archive.students || []) {
+      if (card?.username && (!onlyUsername || card.username === onlyUsername)) {
+        archiveFor(archive.periodStart, periodEnd).set(card.username, card);
+      }
+    }
   }
   for (const student of students) {
     for (const saved of student.savedReportCards || []) {
-      if (!saved.card || !Number.isFinite(saved.periodEnd)) continue;
-      if (!archives.has(saved.periodEnd)) archives.set(saved.periodEnd, { periodStart: saved.periodStart, periodEnd: saved.periodEnd, students: [] });
-      archives.get(saved.periodEnd).students.push(saved.card);
+      if (!saved?.card || !Number.isFinite(saved.periodEnd)) continue;
+      archiveFor(saved.periodStart, saved.periodEnd).set(student.username, { ...saved.card, username: student.username });
     }
   }
   return { classCode, className: cls.name, periodStart: dateKeyToUTC(nzMonthKey() + "-01"), periodEnd: trustedNow().getTime(),
-    students: students.map(s => buildStudentReportData(s, cls)), archives: [...archives.values()].sort((a,b) => b.periodEnd - a.periodEnd) };
+    unavailableStudents: names.length - students.length,
+    students: students.map(s => buildStudentReportData(s, cls)), archives: [...archives.values()]
+      .sort((a,b) => b.periodEnd - a.periodEnd).map(({ cards, ...period }) => ({ ...period, students: [...cards.values()] })) };
+}
+
+function reportCoverageNote(report) {
+  const count = report.unavailableStudents;
+  if (!count) return "";
+  return `${count} student ${count === 1 ? "record is" : "records are"} unavailable. This report covers the accessible records.`;
 }
 
 /* ---------------- Net worth trend (noted every 3 days) ----------------
@@ -3854,30 +3946,85 @@ async function classesColUpdateInsuranceDay(classCode, day) {
   await classesCol().doc(classCode).update({ insuranceDay: day });
 }
 
-async function saveTaxRates(classCode, rates, brackets) {
-  const clean = {};
-  Object.keys(rates).forEach(k => { clean[k] = Math.min(100, Math.max(0, Number(rates[k]) || 0)); });
-  const cls = await getClass(classCode);
-  const oldRates = cls.taxRates || {};
-  const update = { taxRates: clean };
-  if (brackets) update.wageTaxBrackets = cleanWageTaxBrackets(brackets);
-  await classesCol().doc(classCode).update(update);
-  const label = { property: "tax on property", transport: "tax on transport", interest: "tax on interest", gambling: "tax on gambling" };
-  const parts = Object.keys(clean).filter(k => (Number(oldRates[k]) || 0) !== clean[k]).map(k => `${label[k] || k} ${Number(oldRates[k]) || 0}% → ${clean[k]}%`);
-  if (parts.length) await t29NotifyStudents(classCode, { to: "all", icon: "percent", tone: "gold", title: "Your teacher changed the tax rates", body: parts.join("; ") + ".", href: "student.html" });
-  if (brackets) await notifyWageTaxChange(classCode, cls.wageTaxBrackets || [], update.wageTaxBrackets);
+const TAX_RATE_LABELS = { property: "tax on property", transport: "tax on transport", interest: "tax on interest", gambling: "tax on gambling" };
+
+function storedTaxRate(value) {
+  const rate = Number(value);
+  return Number.isFinite(rate) ? Math.min(100, Math.max(0, rate)) : 0;
+}
+
+function taxSettingsView(cls) {
+  const rates = Object.fromEntries(Object.keys(TAX_RATE_LABELS).map(key => [key, storedTaxRate(cls?.taxRates?.[key])]));
+  return { rates, brackets: storedWageTaxBrackets(cls) };
+}
+
+async function saveTaxRates(classCode, rates, brackets, expected) {
+  const ratePatch = Object.fromEntries(Object.keys(TAX_RATE_LABELS).filter(key => Object.hasOwn(rates, key))
+    .map(key => [key, parseTaxRate(rates[key])]));
+  const cleanBrackets = brackets == null ? null : cleanWageTaxBrackets(brackets);
+  const ref = classesCol().doc(classCode);
+  const { previous, current } = await fdb.runTransaction(async tx => {
+    const cls = (await tx.get(ref)).data();
+    if (!cls || cls.archived || cls.cvDeletionPending) throw new Error("This class is no longer available for editing.");
+    const previous = taxSettingsView(cls);
+    if (expected && JSON.stringify(previous) !== JSON.stringify(expected)) {
+      throw Object.assign(new Error("The tax settings changed in another session. Review the current settings before saving again."), {code: "stale-tax-settings"});
+    }
+    const current = { rates: { ...previous.rates, ...ratePatch }, brackets: cleanBrackets ?? previous.brackets };
+    const taxRates = Object.fromEntries(Object.keys(TAX_RATE_LABELS).filter(key => Object.hasOwn(ratePatch, key) || Object.hasOwn(cls.taxRates || {}, key))
+      .map(key => [key, current.rates[key]]));
+    tx.update(ref, { taxRates, ...(cleanBrackets || cls.taxRates?.wage != null ? {wageTaxBrackets: current.brackets} : {}) });
+    return { previous, current };
+  });
+  try {
+    const changes = Object.entries(TAX_RATE_LABELS).filter(([key]) => previous.rates[key] !== current.rates[key]);
+    if (changes.length) {
+      const parts = changes.map(([key, label]) => `${label} ${previous.rates[key]}% → ${current.rates[key]}%`);
+      await t29NotifyStudents(classCode, { to: "all", icon: "percent", tone: "gold", title: "Your teacher changed the tax rates", body: parts.join("; ") + ".", href: "student.html" });
+    }
+  } catch (err) { console.warn("Tax rates saved, but the student notice failed.", err); }
+  try { await notifyWageTaxChange(classCode, previous.brackets, current.brackets); }
+  catch (err) { console.warn("Wage tax brackets saved, but the student notice failed.", err); }
+  return current;
 }
 // For purchases: student pays base cost + tax on top.
 function applyTaxToExpense(cls, category, baseAmount) {
-  const rate = (cls.taxRates && cls.taxRates[category]) || 0;
-  const taxAmount = Math.round(baseAmount * (rate / 100) * 100) / 100;
-  return { total: Math.round((baseAmount + taxAmount) * 100) / 100, taxAmount, rate };
+  const rate = t29TaxRate(cls, category);
+  const gross = Number(baseAmount);
+  const cents = roundTaxCents(gross, 100);
+  const tax = roundTaxCents(cents / 100, rate);
+  return { total: (cents + tax) / 100, taxAmount: tax / 100, rate };
 }
 // For income: student receives base amount minus tax.
 function applyTaxToIncome(cls, category, baseAmount) {
-  const rate = (cls.taxRates && cls.taxRates[category]) || 0;
-  const taxAmount = Math.round(baseAmount * (rate / 100) * 100) / 100;
-  return { net: Math.round((baseAmount - taxAmount) * 100) / 100, taxAmount, rate };
+  const rate = t29TaxRate(cls, category);
+  const gross = Number(baseAmount);
+  const tax = roundTaxCents(gross, rate);
+  return { net: (roundTaxCents(gross, 100) - tax) / 100, taxAmount: tax / 100, rate };
+}
+
+// A finite number's decimal representation is exact for this calculation,
+// including the short exponential notation JavaScript uses for small values.
+function taxDecimal(value) {
+  const [number, exponent = 0] = String(value).split("e");
+  const [whole, fraction = ""] = number.split(".");
+  const scale = fraction.length - Number(exponent);
+  const coefficient = BigInt(whole + fraction);
+  return scale >= 0 ? [coefficient, 10n ** BigInt(scale)] : [coefficient * 10n ** BigInt(-scale), 1n];
+}
+
+function roundTaxFraction(numerator, denominator) {
+  const adjusted = 2n * numerator + denominator;
+  const divisor = 2n * denominator;
+  return Number((adjusted >= 0n ? adjusted : adjusted - divisor + 1n) / divisor);
+}
+
+function roundTaxCents(amount, rate) {
+  if (!Number.isFinite(amount)) return Math.round(amount * rate);
+  if (!amount || !rate) return 0;
+  const [base, baseUnits] = taxDecimal(amount);
+  const [percentage, rateUnits] = taxDecimal(rate);
+  return roundTaxFraction(base * percentage, baseUnits * rateUnits);
 }
 // Wages use marginal tax brackets instead of a single flat rate, same idea
 // as real-life progressive income tax: each bracket's rate only applies to
@@ -3885,26 +4032,36 @@ function applyTaxToIncome(cls, category, baseAmount) {
 // Brackets are stored sorted ascending as { upTo, rate }, where upTo is the
 // top of that bracket (null/undefined = no upper limit, i.e. the top bracket).
 function applyWageTax(cls, wage) {
-  const brackets = (cls.wageTaxBrackets || []).slice().sort((a, b) => {
-    const aTop = a.upTo == null ? Infinity : a.upTo;
-    const bTop = b.upTo == null ? Infinity : b.upTo;
-    return aTop - bTop;
-  });
-  if (!brackets.length || wage <= 0) {
-    return { net: Math.round(wage * 100) / 100, taxAmount: 0, rate: 0 };
+  const { bands, ...amounts } = calculateWageTax(cls, wage);
+  return amounts;
+}
+
+function calculateWageTax(cls, wage) {
+  const gross = roundTaxCents(Number(wage), 100);
+  const bands = [];
+  let floor = 0, tax = 0;
+  let taxNumerator = 0n, taxUnits = 100n;
+  if (Number.isFinite(gross) && gross > 0) {
+    for (const bracket of storedWageTaxBrackets(cls)) {
+      const cap = bracket.upTo == null ? Infinity : Math.round(bracket.upTo * 100);
+      const slice = Math.min(gross, cap) - floor;
+      const [rate, rateUnits] = taxDecimal(bracket.rate);
+      const units = 100n * rateUnits;
+      if (units > taxUnits) {
+        taxNumerator *= units / taxUnits;
+        taxUnits = units;
+      }
+      taxNumerator += BigInt(slice) * rate * (taxUnits / units);
+      // Allocate each rounded cent at the cumulative boundary. A zero-rate
+      // band can never acquire the rounding difference from earlier bands.
+      const roundedTax = roundTaxFraction(taxNumerator, taxUnits);
+      bands.push({ from: floor / 100, upTo: bracket.upTo, rate: bracket.rate, amount: slice / 100, tax: (roundedTax - tax) / 100 });
+      tax = roundedTax;
+      if (gross <= cap) break;
+      floor = cap;
+    }
   }
-  let taxAmount = 0;
-  let bandFloor = 0;
-  for (const b of brackets) {
-    const bandTop = b.upTo == null ? Infinity : Number(b.upTo);
-    const bandAmount = Math.max(0, Math.min(wage, bandTop) - bandFloor);
-    taxAmount += bandAmount * ((Number(b.rate) || 0) / 100);
-    bandFloor = bandTop;
-    if (wage <= bandTop) break;
-  }
-  taxAmount = Math.round(taxAmount * 100) / 100;
-  const effectiveRate = wage > 0 ? Math.round((taxAmount / wage) * 10000) / 100 : 0;
-  return { net: Math.round((wage - taxAmount) * 100) / 100, taxAmount, rate: effectiveRate };
+  return { net: (gross - tax) / 100, taxAmount: tax / 100, rate: gross > 0 ? Math.round(tax / gross * 10000) / 100 : 0, bands };
 }
 /* ----- Showing tax to students, in the module it applies to -----
    Students have no Tax page. Each rate is shown where it is used (wages on
@@ -3912,8 +4069,7 @@ function applyWageTax(cls, wage) {
    Gambling), and only when it is actually applied: a rate of 0% is never
    shown. */
 function t29TaxRate(cls, key) {
-  const r = Number(cls && cls.taxRates && cls.taxRates[key]) || 0;
-  return r > 0 ? r : 0;
+  return storedTaxRate(cls?.taxRates?.[key]);
 }
 function t29TaxPct(n) { return (Math.round(Number(n) * 100) / 100).toString() + "%"; }
 function t29TaxNoteHtml(html) {
@@ -3927,30 +4083,57 @@ function t29TaxChip(cls, key) {
 // Wage tax bands, lowest first, ready to show. Empty unless at least one
 // band really taxes something (so a class with no wage tax shows nothing).
 function t29WageTaxBands(cls) {
-  const bands = (cls.wageTaxBrackets || [])
-    .map(b => ({ upTo: (b.upTo == null || b.upTo === "") ? null : Number(b.upTo), rate: Number(b.rate) || 0 }))
-    .sort((a, b) => (a.upTo == null ? Infinity : a.upTo) - (b.upTo == null ? Infinity : b.upTo));
+  const bands = storedWageTaxBrackets(cls);
   if (!bands.some(b => b.rate > 0)) return [];
   let prev = 0;
   return bands.map(b => { const row = { from: prev, upTo: b.upTo, rate: b.rate }; if (b.upTo != null) prev = b.upTo; return row; });
 }
+
+function wageTaxCap(value) {
+  if (value == null || value === "") return null;
+  const cents = roundTaxCents(Number(value), 100);
+  return Number.isSafeInteger(cents) && cents > 0 ? cents / 100 : NaN;
+}
+
+function storedWageTaxBrackets(cls) {
+  const rows = Array.isArray(cls?.wageTaxBrackets) ? cls.wageTaxBrackets : [];
+  const legacy = storedTaxRate(cls?.taxRates?.wage);
+  if (!rows.length) return legacy ? [{ upTo: null, rate: legacy }] : [];
+  const seen = new Set();
+  const brackets = [];
+  for (const row of rows) {
+    if (!row || typeof row !== "object") continue;
+    const upTo = wageTaxCap(row.upTo);
+    if (Number.isNaN(upTo) || seen.has(upTo)) continue;
+    seen.add(upTo);
+    brackets.push({upTo, rate: storedTaxRate(row.rate)});
+  }
+  return brackets.sort((a, b) => (a.upTo ?? Infinity) - (b.upTo ?? Infinity));
+}
+
+function parseTaxRate(value) {
+  const rate = value == null || String(value).trim() === "" ? NaN : Number(value);
+  if (!Number.isFinite(rate) || rate < 0 || rate > 100) throw new Error("Enter a tax rate between 0 and 100 percent.");
+  return rate;
+}
+
 function cleanWageTaxBrackets(brackets) {
-  return (brackets || [])
-    .map(b => ({
-      upTo: (b.upTo === null || b.upTo === "" || b.upTo === undefined) ? null : Math.max(0, Number(b.upTo) || 0),
-      rate: Math.min(100, Math.max(0, Number(b.rate) || 0))
-    }))
-    .sort((a, b) => (a.upTo == null ? Infinity : a.upTo) - (b.upTo == null ? Infinity : b.upTo));
+  let floor = 0;
+  return brackets.map((row, i) => {
+    const upTo = wageTaxCap(row.upTo);
+    if (upTo === null ? i !== brackets.length - 1 : !Number.isFinite(upTo) || upTo <= floor) {
+      throw new Error("Enter increasing bracket limits. Only the final limit may be blank.");
+    }
+    floor = upTo;
+    return {upTo, rate: parseTaxRate(row.rate)};
+  });
 }
 async function saveWageTaxBrackets(classCode, brackets) {
-  const oldCls = await getClass(classCode);
-  const clean = cleanWageTaxBrackets(brackets);
-  await classesCol().doc(classCode).update({ wageTaxBrackets: clean });
-  await notifyWageTaxChange(classCode, oldCls.wageTaxBrackets || [], clean);
+  return saveTaxRates(classCode, {}, brackets);
 }
 async function notifyWageTaxChange(classCode, oldBr, clean) {
   if (JSON.stringify(oldBr) !== JSON.stringify(clean)) {
-    const desc = clean.length ? clean.map(b => `${b.upTo == null ? "above that" : "up to " + fmtMoney(b.upTo)}: ${b.rate}%`).join(", ") : "no wage tax";
+    const desc = clean.length ? clean.map((b, i) => `${b.upTo == null ? (i ? "above that" : "all wages") : "up to " + fmtMoney(b.upTo)}: ${b.rate}%`).join(", ") : "no wage tax";
     const earners = await t29StudentsWhere(classCode, s => !!s.jobId);
     await t29NotifyStudents(classCode, { to: earners, icon: "percent", tone: "gold",
       title: "Your teacher changed the wage tax brackets", body: `Your wages are now taxed like this: ${desc}.`, href: "jobs.html" });
@@ -4366,12 +4549,16 @@ function budgetWeekItems(cls, user, username, records) {
   });
 
   (user.termDeposits || []).filter(d => d.matureDate && d.matureDate <= weekEndKey).forEach(d => {
+    const terms = termDepositPlanFor(d, cls);
+    const payout = termDepositPayout(d, terms);
+    if (!Number.isSafeInteger(Math.round(payout * 100)) || payout < 0) return;
+    const name = terms?.name || "Term deposit";
     const dayKey = d.matureDate < todayKey ? todayKey : d.matureDate;
     const status = budgetStatus(dayKey, todayKey, false);
-    items.push({ key: "deposit-return-" + d.id, dir: "unsave", icon: "sprout", label: "Term deposit returned: " + d.plan.name,
+    items.push({ key: "deposit-return-" + d.id, dir: "unsave", icon: "sprout", label: "Term deposit returned: " + name,
       amount: budgetRound(d.amount), dayKey, status, liquidReturn: true, note: "Your principal returning, not new income" });
-    const interest = budgetRound(termDepositPayout(d) - d.amount);
-    if (interest > 0) items.push({ key: "deposit-interest-" + d.id, dir: "in", icon: "sprout", label: "Term deposit interest: " + d.plan.name,
+    const interest = budgetRound(payout - d.amount);
+    if (interest > 0) items.push({ key: "deposit-interest-" + d.id, dir: "in", icon: "sprout", label: "Term deposit interest: " + name,
       amount: interest, dayKey, status, note: "Interest when the deposit matures" });
   });
 
@@ -4457,7 +4644,10 @@ function budgetReconcileItems(cls, user, username, items, startKey, records = bu
       case "property-rent-pay": group = "rent-out"; break;
       case "home-contribution": group = "home-contribution"; break;
       case "transport-expense": group = "transport"; break;
-      case "card-purchase": if (t.scheduled || /^Weekly transport expenses/.test(t.note || "")) group = "transport"; break;
+      case "card-purchase":
+        if (t.scheduled && t.cat === "Housing") group = "rent-out";
+        else if (t.scheduled || /^Weekly transport expenses/.test(t.note || "")) group = "transport";
+        break;
       case "automation": group = t.to === username ? "auto-in" : "auto-out"; break;
       case "card-interest": case "card-fee": group = "card-cost"; break;
       case "loan-repayment": group = "loan-paid"; break;
@@ -4476,7 +4666,7 @@ function budgetReconcileItems(cls, user, username, items, startKey, records = bu
       if (group.startsWith("auto-")) {
         match = candidates.find(i => String(t.id || "").startsWith(i.key.replace("auto-in-", "auto-") + "-" + dayKey));
       } else if (group === "mortgage" || group.includes("rent")) {
-        const name = (t.note || "").split(": ").slice(1).join(": ").replace(/\. Paid off!$/, "").replace(/ \((school rental|credit card)\)$/, "");
+        const name = (t.note || "").split(": ").slice(1).join(": ").replace(/\. Paid off!$/, "").replace(/ \(credit card\)$/, "").replace(/ \(school rental\)$/, "");
         match = candidates.find(i => (i.label.split(": ").slice(1).join(": ") || i.label.replace("Rent from ", "")) === name);
       } else if (group === "transport" || group === "home-contribution") {
         match = candidates[0]; // one charge per week, even when split between cash and card
@@ -4576,7 +4766,12 @@ function budgetWeekActuals(cls, username, weekStartKey, records = budgetTransact
         if (t.scheduled || /^Weekly transport expenses/.test(t.note || "")) break;
         add(t.surprise ? surprises : purchases, (t.cat || "Store") + " (card)", amt); break;
       case "account-fee": add(surprises, t.feeKind === "overdraft" || /^Overdraft fee:/.test(t.note || "") ? "Overdraft fees" : "Bank fees", amt); break;
-      case "card-cashback": add(extra, "Card cashback", amt); break;
+      case "overdraft-interest": add(surprises, "Overdraft interest", amt); break;
+      case "card-cashback": {
+        const cash = t.cashAmount == null ? amt : budgetRound(t.cashAmount);
+        if (cash > 0) add(extra, "Card cashback", cash);
+        break;
+      }
       case "p2p-buy": add(purchases, "Trade Centre", amt); break;
       case "vehicle-buy": case "truck-licence-buy": add(purchases, "Transport", amt); break;
       case "property-buy": add(purchases, "Housing", amt); break;
@@ -4776,6 +4971,7 @@ async function saveBudgetEdits(username, scope, draft, weekStartKey, session) {
     const budget = await fdb.runTransaction(async (t) => {
       const us = await t.get(ref);
       if (!us.exists) throw new Error("NOT_FOUND");
+      if (scope !== "cancel" && weekStartKey !== budgetWeekStartKey()) throw new Error("WEEK_CHANGED");
       const raw = us.data().budget || {};
       const edits = _cloneDoc(raw.edits || {});
       edits.weeks = edits.weeks || {};
@@ -4805,6 +5001,7 @@ async function saveBudgetEdits(username, scope, draft, weekStartKey, session) {
     return { ok: true, budget };
   } catch (e) {
     const m = String(e.message || "");
+    if (m === "WEEK_CHANGED") return { ok: false, weekChanged: true };
     if (m === "STALE") return { ok: false, conflict: true, errors: ["Your plan changed in another tab. Reopen the latest plan to continue."] };
     if (m.startsWith("CLASH:")) return { ok: false, errors: [`The week of ${m.slice(6)} already has its own saved changes, and they would override this. Reset that week to automatic first.`] };
     return { ok: false, errors: ["Your changes couldn't be saved. Check your connection and try again."] };
@@ -4812,13 +5009,15 @@ async function saveBudgetEdits(username, scope, draft, weekStartKey, session) {
 }
 // Back to the automatic list. scope "week": just this week (a "this and future" rule keeps going for other weeks).
 // scope "future": this week and every week after.
-async function resetBudgetEdits(username, scope, weekStartKey) {
+async function resetBudgetEdits(username, scope, weekStartKey, expectedEdits) {
   const ref = usersCol().doc(username);
   try {
     const budget = await fdb.runTransaction(async (t) => {
       const us = await t.get(ref);
       if (!us.exists) throw new Error("NOT_FOUND");
+      if (weekStartKey !== budgetWeekStartKey()) throw new Error("WEEK_CHANGED");
       const raw = us.data().budget || {};
+      if (expectedEdits !== undefined && !budgetSameSnapshot(raw.edits || null, expectedEdits)) throw new Error("STALE");
       const edits = _cloneDoc(raw.edits || {});
       edits.weeks = edits.weeks || {};
       if (scope === "future") {
@@ -4833,7 +5032,11 @@ async function resetBudgetEdits(username, scope, weekStartKey) {
       return value;
     });
     return { ok: true, budget };
-  } catch (e) { return { ok: false, error: "Couldn't reset. Check your connection and try again." }; }
+  } catch (e) {
+    if (e.message === "WEEK_CHANGED") return { ok: false, review: true, error: "A new week has started. Review this week's plan before resetting it." };
+    if (e.message === "STALE") return { ok: false, review: true, error: "Your plan changed in another tab. Review the latest plan before resetting it." };
+    return { ok: false, error: "Couldn't reset. Check your connection and try again." };
+  }
 }
 
 const MAX_BUDGET_SAVE = 1000000;
@@ -5220,7 +5423,7 @@ const TXN_MONEY_IN = new Set([
 const TXN_MONEY_OUT = new Set([
   "fine", "insurance-buy", "store-buy", "mortgage", "mortgage-extra", "property-buy", "property-rent-pay", "home-contribution", "vehicle-buy", "transport-expense",
   "term-deposit-open", "insurance-premium", "insurance-signup-fee", "savings-deposit", "loan-repayment", "loan-interest",
-  "p2p-buy", "truck-licence-buy", "gambling-buyin", "stock-buy", "kiwisaver-in", "card-payment", "account-fee"
+  "p2p-buy", "truck-licence-buy", "gambling-buyin", "stock-buy", "kiwisaver-in", "card-payment", "account-fee", "overdraft-interest"
 ]);
 function txnDirection(t, username) {
   const raw = Number(t.amount) || 0;
@@ -5256,18 +5459,29 @@ function fmtSignedMoney(sign, amount) { return (sign === "-" ? "−" : sign) + f
 const MAX_SAVINGS_GOALS = 5;
 const MAX_SAVINGS_GOAL_AMOUNT = 1000000;
 
+function savingsGoalCents(value) {
+  if (typeof value !== "string" && typeof value !== "number") return 0;
+  const cents = Math.round(Number(value) * 100);
+  return Number.isSafeInteger(cents) && cents > 0 ? cents : 0;
+}
+
+function validSavingsGoals(goals) {
+  return (Array.isArray(goals) ? goals : []).filter(goal =>
+    typeof goal?.id === "string" && goal.id && savingsGoalCents(goal.target) > 0);
+}
+
 // Pure — no reads. Returns the goals with how much of the Savings balance
 // is going towards each one.
 function savingsGoalProgress(user) {
-  let left = Math.max(0, Number(user && user.savings) || 0);
-  return ((user && user.savingsGoals) || []).map(g => {
-    const target = Number(g.target) || 0;
-    const saved = Math.round(Math.min(left, target) * 100) / 100;
-    left = Math.max(0, Math.round((left - saved) * 100) / 100);
+  let left = savingsGoalCents(user?.savings);
+  return validSavingsGoals(user?.savingsGoals).map(g => {
+    const target = savingsGoalCents(g.target);
+    const saved = Math.min(left, target);
+    left -= saved;
     return {
-      id: g.id, name: g.name, target, saved,
-      pct: target > 0 ? Math.min(100, Math.round((saved / target) * 100)) : 0,
-      reached: target > 0 && saved >= target
+      id: g.id, name: typeof g.name === "string" && g.name.trim() ? g.name : "Savings goal",
+      target: target / 100, saved: saved / 100,
+      pct: Math.floor((saved / target) * 100), reached: saved === target
     };
   });
 }
@@ -5282,8 +5496,9 @@ async function _updateSavingsGoals(username, change) {
     await fdb.runTransaction(async (t) => {
       const snap = await t.get(ref);
       if (!snap.exists) throw new Error("Account not found.");
-      const goals = change(_cloneDoc(snap.data().savingsGoals || []));
-      t.update(ref, { savingsGoals: goals });
+      const saved = snap.data().savingsGoals;
+      const goals = change(Array.isArray(saved) ? saved.slice() : []);
+      if (goals) t.update(ref, { savingsGoals: goals });
     });
     return { ok: true };
   } catch (e) {
@@ -5297,27 +5512,34 @@ async function _updateSavingsGoals(username, change) {
 
 async function addSavingsGoal(username, name, target) {
   const cleanName = sanitizeUserText(name, 40);
-  const amount = cleanAmount(target);
+  const amount = savingsGoalCents(target) / 100;
   if (!cleanName) return { ok: false, error: "Give your goal a name." };
   if (!(amount > 0)) return { ok: false, error: "Enter how much you need, more than $0." };
   if (amount > MAX_SAVINGS_GOAL_AMOUNT) return { ok: false, error: `That's a bit much. Keep it under ${fmtMoney(MAX_SAVINGS_GOAL_AMOUNT)}.` };
   return _updateSavingsGoals(username, goals => {
-    if (goals.length >= MAX_SAVINGS_GOALS) throw new Error(`You can have up to ${MAX_SAVINGS_GOALS} goals at a time. Remove one first.`);
+    if (validSavingsGoals(goals).length >= MAX_SAVINGS_GOALS) throw new Error(`You can have up to ${MAX_SAVINGS_GOALS} goals at a time. Remove one first.`);
     goals.push({ id: uid("goal"), name: cleanName, target: amount, createdAt: Date.now() });
     return goals;
   });
 }
 
 async function removeSavingsGoal(username, goalId) {
-  return _updateSavingsGoals(username, goals => goals.filter(g => g.id !== goalId));
+  return _updateSavingsGoals(username, goals => {
+    const remaining = goals.filter(g => g?.id !== goalId);
+    return remaining.length !== goals.length ? remaining : null;
+  });
 }
 
 // Moves a goal one place up the list, so it gets filled before the one
 // that was above it.
 async function moveSavingsGoalUp(username, goalId) {
   return _updateSavingsGoals(username, goals => {
-    const i = goals.findIndex(g => g.id === goalId);
-    if (i > 0) [goals[i - 1], goals[i]] = [goals[i], goals[i - 1]];
+    const visible = validSavingsGoals(goals);
+    const position = visible.findIndex(g => g.id === goalId);
+    if (position <= 0) return null;
+    const i = goals.indexOf(visible[position]);
+    const previous = goals.indexOf(visible[position - 1]);
+    [goals[previous], goals[i]] = [goals[i], goals[previous]];
     return goals;
   });
 }
@@ -5449,7 +5671,7 @@ async function refreshParentViewIfStale(student, cls) {
     if (!token || !cls) return false;
     let last = 0;
     try { last = Number(localStorage.getItem("t29_pv_refreshed_" + token)) || 0; } catch (e) { /* ignore */ }
-    if (Date.now() - last < PARENT_VIEW_REFRESH_MS && last >= (cls.crisisLog?.[0]?.ts || 0)) return false;
+    if (Date.now() - last < PARENT_VIEW_REFRESH_MS && last >= (cls.crisisLog?.[0]?.ts || 0) && last >= (cls.createdAt || 0)) return false;
     return !!await writeParentView(student.username, student.classCode, token, false);
   } catch (e) {
     console.warn("Family link refresh skipped:", e);
@@ -5965,8 +6187,10 @@ async function setPrimaryCard(username, planId) {
 /* ---------------- Paying the card ---------------- */
 async function payCreditCard(username, classCode, amount, planId, planName) {
   amount = cardRound(amount);
-  if (!(amount > 0)) return { ok: false, error: "Enter an amount greater than zero." };
+  if (!(amount > 0) || !Number.isSafeInteger(Math.round(amount * 100))) return { ok: false, error: "Enter an amount greater than zero." };
   const userRef = usersCol().doc(username);
+  const classRef = classesCol().doc(classCode);
+  const sandbox = t29SvActive();
   let owingAfter = 0, clearedStmt = false, toStmt = 0, toNew = 0;
   try {
     await fdb.runTransaction(async (t) => {
@@ -5974,13 +6198,19 @@ async function payCreditCard(username, classCode, amount, planId, planName) {
       const us = await t.get(userRef);
       if (!us.exists) throw new Error("NOT_FOUND");
       const user = us.data();
+      const cs = await t.get(classRef);
+      const cls = cs.exists ? cs.data() : null;
+      if (!cls || cls.archived || cls.cvDeletionPending || user.classCode !== classCode) throw new Error("NOT_FOUND");
+      const today = nzDateKey();
+      const logs = [];
+      cardRunAll(user, cls, today, logs);
       const card = planId ? cardsActive(user).find(c => c.planId === planId) : (cardIsActive(user) ? user.creditCard : null);
       if (!card) throw new Error("NOCARD");
       // Payments can be made any time, up to everything owed on the card.
       // They go to the CLOSED statement first (it has a due date); whatever
       // is left comes off spending that hasn't been billed yet, which makes
       // the next statement smaller.
-      const today = nzDateKey(), owing = cardRound(card.balance || 0), rem = cardStmtRemaining(card);
+      const owing = cardRound(card.balance || 0), rem = cardStmtRemaining(card);
       if (owing <= 0.004) throw new Error("NOOWING");
       if (amount > owing + 0.004) throw new Error("OVER_OWING");
       if ((user.balance || 0) < amount) throw new Error("BROKE");
@@ -5995,15 +6225,22 @@ async function payCreditCard(username, classCode, amount, planId, planName) {
       toNew = cardRound(amount - toStmt);
       card.balance = cardRound(Math.max(0, owing - amount));
       owingAfter = card.balance;
-      t.update(userRef, Object.assign({ balance: cardRound(user.balance - amount) }, cardWriteFields(user)));
+      const patch = { balance: cardRound(user.balance - amount), ...cardWriteFields(user) };
+      if (!sandbox) {
+        const name = cardPlanById(cls, card.planId)?.name || planName;
+        const which = name ? ` (${name})` : "";
+        logs.push({ type: "card-payment", amount,
+          note: owingAfter <= 0.004 ? `Credit card${which} paid off` : `Credit card${which} payment: ${fmtMoney(owingAfter)} still owing` });
+        const entries = cardLedgerEntries(username, logs);
+        Object.assign(patch, reportFieldsForLedger(user, username, cls.txns, entries));
+        t.update(classRef, { txns: appendBudgetLedger(t, classRef, cls, entries.reverse()) });
+      }
+      t.update(userRef, patch);
     });
   } catch (e) {
     const m = { NOCARD: "You don't have an active credit card.", NOOWING: "You don't owe anything on that card right now.", OVER_OWING: "You can only pay up to what you owe on the card.", BROKE: "You don't have enough cash for that payment." };
     return { ok: false, error: m[e.message] || "Something went wrong. Please try again." };
   }
-  const which = planName ? ` (${planName})` : "";
-  await logTxn(classCode, { type: "card-payment", from: username, amount,
-    note: owingAfter <= 0.004 ? `Credit card${which} paid off` : `Credit card${which} payment: ${fmtMoney(owingAfter)} still owing` });
   return { ok: true, owingAfter, clearedStmt, toStmt, toNew };
 }
 
@@ -6063,9 +6300,11 @@ function cardPayInTxn(user, cls, total, opts, allowOverdraft = false) {
   const avail = cardAvailable(user.creditCard, plan);
   let card = total;
   if (opts.split) {
-    if (!cardSplitAllowed(user, cls, total)) throw new Error("NO_SPLIT");
+    if (!cardSplitAllowed(user, cls, total)) throw new Error(opts.expectedCard === undefined ? "NO_SPLIT" : "SPLIT_CHANGED");
     const want = opts.cardMax === undefined || opts.cardMax === null || opts.cardMax === "" ? total : Math.max(0, cardRound(opts.cardMax));
     card = cardRound(Math.min(total, want, avail));
+    // The checkout dialog gives the student a fixed card and cash breakdown.
+    if (opts.expectedCard !== undefined && card !== opts.expectedCard) throw new Error("SPLIT_CHANGED");
   } else if (total > avail + 0.004) throw new Error("LIMIT");
   const cash = cardRound(total - card);
   if (cashAvailable < cash) throw new Error("BROKE");
@@ -6085,6 +6324,7 @@ function cardPayToggleOn(id) { const el = document.getElementById("ccPay-" + id)
 
 function cardPayError(e) {
   const m = { LIMIT: "That would go over your credit card limit.", NOCARD: "Your credit card isn't available. Pay with cash instead.",
+    SPLIT_CHANGED: "The available card amount changed. Review your card and cash amounts before trying again.",
     NO_SPLIT: "Part-payments only work on bigger purchases (or when your card can't cover it all). Pay it all by card or all by cash.", NOCARD_ITEM: "That can't be paid for with a credit card." };
   return (e && m[e.message]) || null;
 }
@@ -6235,7 +6475,7 @@ function cardCloseStatement(user, card, plan, closeKey, logs) {
     interestBase = Math.min(unpaidFromLast, card.balance);
     interest = cardRound(interestBase * plan.rate / 100);
     card.balance = cardRound(card.balance + interest);
-    card.lifetime.interest = cardRound(card.lifetime.interest + interest);
+    card.lifetime.interest = cardRound((Number(card.lifetime.interest) || 0) + interest);
     const intNote = `Interest on unpaid statement (${fmtMoney(interestBase)} still owing): ${plan.rate}% for 2 weeks`;
     logs.push({ type: "card-interest", amount: interest, note: intNote });
   }
@@ -6244,7 +6484,7 @@ function cardCloseStatement(user, card, plan, closeKey, logs) {
   if (plan.monthlyFee > 0 && card.cycles % 2 === 1) {
     fee = plan.monthlyFee;
     card.balance = cardRound(card.balance + fee);
-    card.lifetime.fees = cardRound(card.lifetime.fees + fee);
+    card.lifetime.fees = cardRound((Number(card.lifetime.fees) || 0) + fee);
     logs.push({ type: "card-fee", amount: fee, note: `Monthly card fee: ${plan.name}` });
     cardLifetimeAdd(card, "monthlyFees", fee);
   }
@@ -6258,12 +6498,12 @@ function cardCloseStatement(user, card, plan, closeKey, logs) {
     const applied = Math.min(cashback, card.balance);
     cashLeft = cardRound(cashback - applied);
     card.balance = cardRound(card.balance - applied);
-    card.lifetime.cashback = cardRound(card.lifetime.cashback + cashback);
+    card.lifetime.cashback = cardRound((Number(card.lifetime.cashback) || 0) + cashback);
     const parts = [];
     if (rw.pct > 0) parts.push(`${plan.cashbackPct}% cashback ${fmtMoney(rw.pct)}`);
     if (rw.fixed > 0) parts.push(`${fmtMoney(rw.back)} back for every ${fmtMoney(rw.every)} in a single purchase × ${rw.steps} = ${fmtMoney(rw.fixed)}`);
     const cbNote = `Cashback ${fmtMoney(cashback)} on ${fmtMoney(card.periodSpend)} spent: ${parts.join(" + ")}`;
-    logs.push({ type: "card-cashback", amount: cashback, note: cbNote });
+    logs.push({ type: "card-cashback", amount: cashback, cashAmount: cashLeft, note: cbNote });
     const pctPart = Math.min(rw.pct || 0, cashback);
     cardLifetimeAdd(card, "cashbackPct", pctPart);
     cardLifetimeAdd(card, "rewardFixed", cashback - pctPart);
@@ -6272,7 +6512,7 @@ function cardCloseStatement(user, card, plan, closeKey, logs) {
   card.vouchers = (card.vouchers || []).filter(v => v.expiryKey > closeKey).concat(cardIssueVouchers(plan, nextClose));
   const amount = cardRound(card.balance);
   card.stmt = {
-    closeKey, closeTs: Date.now(), dueKey: dateKeyPlusDays(closeKey, plan.freeDays), amount, paid: 0, paidOnTime: 0,
+    closeKey, closeTs: trustedNow().getTime(), dueKey: dateKeyPlusDays(closeKey, plan.freeDays), amount, paid: 0, paidOnTime: 0,
     minDue: cardRound(amount * plan.minPct / 100), lateChecked: amount <= 0.004,
     interest, fee, cashback, cashbackPct: rw.pct, rewardFixed: rw.fixed, rewardSteps: rw.steps, rewardBack: rw.back, rewardEvery: rw.every,
     spend: cardRound(card.periodSpend || 0), rate: plan.rate
@@ -6320,6 +6560,11 @@ function cardRunAll(user, cls, today, logs) {
   });
   return changed;
 }
+
+function cardLedgerEntries(username, logs) {
+  return logs.map(log => buildLedgerEntry({ ...log,
+    ...((log.type === "card-cashback" || log.type === "card-statement") ? { to: username } : { from: username }) }));
+}
 // The credit side of the class for whoever is looking (a student: only themselves; a teacher: everyone): card
 // statements first, then overdraft fees. Each part runs on its own, so a problem in one never stops the other.
 async function processCreditCards(classCode) {
@@ -6331,31 +6576,36 @@ async function processCreditCards(classCode) {
 }
 async function _processCardStatements(classCode) {
   const cls = await getClass(classCode);
-  if (!cls || cls.archived || !cardSettings(cls).enabled && !(cls.cardPlans || []).length) return 0;
+  if (!cls || cls.archived || !(cls.cardPlans || []).length) return 0;
   const selfOnly = t29SessionStudent();
   const students = selfOnly ? [await getUser(selfOnly)].filter(Boolean) : await getClassStudents(classCode, cls);
   const today = nzDateKey();
+  const classRef = classesCol().doc(classCode);
+  const sandbox = t29SvActive();
   let count = 0;
   for (const s of students) {
     const due = cardsActive(s).some(c => (c.nextCloseKey && today >= c.nextCloseKey) || (c.stmt && !c.stmt.lateChecked && today > c.stmt.dueKey));
     if (!due) continue;
     const ref = usersCol().doc(s.username);
-    let logs = [];
     try {
-      await fdb.runTransaction(async (t) => {
-        logs = []; // reset every attempt — a retried callback would log everything twice
-        const snap = await t.get(ref);
-        if (!snap.exists) return;
+      count += await fdb.runTransaction(async (t) => {
+        const [snap, classSnap] = await Promise.all([t.get(ref), t.get(classRef)]);
+        if (!snap.exists || !classSnap.exists) return 0;
         const user = snap.data();
-        if (cardRunAll(user, cls, today, logs)) t.update(ref, Object.assign({ balance: user.balance }, cardWriteFields(user)));
-        else logs = [];
+        const live = classSnap.data();
+        if (live.archived || live.cvDeletionPending || user.classCode !== classCode || (user.role !== "student" && !sandbox)) return 0;
+        const logs = [];
+        if (!cardRunAll(user, live, today, logs)) return 0;
+        const patch = { balance: user.balance, ...cardWriteFields(user) };
+        if (logs.length && !sandbox) {
+          const entries = cardLedgerEntries(s.username, logs);
+          Object.assign(patch, reportFieldsForLedger(user, s.username, live.txns, entries));
+          t.update(classRef, { txns: appendBudgetLedger(t, classRef, live, entries.reverse()) });
+        }
+        t.update(ref, patch);
+        return sandbox ? 0 : logs.length;
       });
     } catch (e) { continue; }
-    for (const l of logs) {
-      const entry = (l.type === "card-cashback" || l.type === "card-statement") ? { to: s.username } : { from: s.username };
-      await logTxn(classCode, Object.assign({}, l, entry));
-      count++;
-    }
   }
   return count;
 }
@@ -6914,19 +7164,22 @@ async function saveAccountSettings(classCode, s) {
   }
   return clean;
 }
-async function saveAccountPlan(classCode, raw) {
+async function saveAccountPlan(classCode, raw, { ifMissing = false } = {}) {
   const classRef = classesCol().doc(classCode);
   const clean = acctCleanPlan(raw);
   let before = null, isNew = false;
-  await fdb.runTransaction(async (t) => {
+  const saved = await fdb.runTransaction(async (t) => {
     before = null; isNew = false; // reset every attempt — this callback can be retried
     const snap = await t.get(classRef);
     if (!snap.exists) throw new Error("NO_CLASS");
     const plans = (snap.data().accountPlans || []).slice();
+    if (ifMissing && plans.some(p => !p.archived && p.name.toLowerCase() === clean.name.toLowerCase())) return false;
     const i = plans.findIndex(p => p.id === clean.id);
     if (i >= 0) { before = plans[i]; plans[i] = clean; } else { isNew = true; plans.push(clean); }
     t.update(classRef, { accountPlans: plans });
+    return true;
   });
+  if (!saved) return null;
   if (isNew) {
     if (!clean.archived) {
       await t29NotifyStudents(classCode, { to: "all", icon: "piggy", tone: "navy",
@@ -6947,16 +7200,25 @@ async function saveAccountPlan(classCode, raw) {
 // A plan someone holds is hidden from new students (archived) instead of deleted, so existing accounts keep working.
 async function removeAccountPlan(classCode, planId, archiveOnly) {
   const classRef = classesCol().doc(classCode);
-  let gone = null;
-  await fdb.runTransaction(async (t) => {
-    gone = null;
+  const gone = await fdb.runTransaction(async (t) => {
     const snap = await t.get(classRef);
     if (!snap.exists) throw new Error("NO_CLASS");
-    let plans = (snap.data().accountPlans || []).slice();
+    const cls = snap.data();
+    const plans = cls.accountPlans || [];
     const target = plans.find(p => p.id === planId);
-    if (target) gone = { name: target.name, archived: !!archiveOnly };
-    plans = archiveOnly ? plans.map(p => p.id === planId ? Object.assign({}, p, { archived: true }) : p) : plans.filter(p => p.id !== planId);
-    t.update(classRef, { accountPlans: plans });
+    if (!target) return null;
+    // An account can be opened between the roster render and this click.
+    // Reading the roster accounts here makes deletion retry against the
+    // new holder before it can remove the terms of an active plan.
+    let archived = !!archiveOnly;
+    if (!archived) {
+      const students = await Promise.all([...new Set(cls.students || [])].map(name => t.get(usersCol().doc(name))));
+      archived = students.some(student => student.exists && acctListOf(student.data()).some(a =>
+        a.planId === planId && (a.status === "active" || a.status === "pending")));
+    }
+    const next = archived ? plans.map(p => p.id === planId ? { ...p, archived: true } : p) : plans.filter(p => p.id !== planId);
+    t.update(classRef, { accountPlans: next });
+    return { name: target.name, archived };
   });
   if (gone && gone.archived) {
     const holders = await t29StudentsWhere(classCode, s => acctListOf(s).some(a => a.planId === planId && (a.status === "active" || a.status === "pending")));
@@ -6964,6 +7226,7 @@ async function removeAccountPlan(classCode, planId, archiveOnly) {
       title: `Your teacher retired the ${gone.name} account`,
       body: "It is no longer offered to new students. Your own account keeps working.", href: "bank.html#acctCard" });
   }
+  return gone;
 }
 
 /* ---------------- Student: open, approve, close ---------------- */
@@ -7059,7 +7322,7 @@ async function cancelBankAccountApplication(username, accountId) {
 // Closing an account moves whatever is left in it to another open account the student picks (cash by default).
 // accountId can be an extra account's id or one of the two original accounts, "cash" / "savings".
 // A student always keeps at least one account open, so there is somewhere for their money to be.
-async function closeBankAccount(username, classCode, accountId, destId) {
+async function closeBankAccount(username, classCode, accountId, destId, expectedBalance) {
   const userRef = usersCol().doc(username), classRef = classesCol().doc(classCode);
   let moved = 0, srcName = "", destName = "", cashDir = "";
   try {
@@ -7068,7 +7331,7 @@ async function closeBankAccount(username, classCode, accountId, destId) {
       const us = await t.get(userRef), cs = await t.get(classRef);
       if (!us.exists || !cs.exists) throw new Error("NOT_FOUND");
       const raw = us.data(), cls = withNewModuleDefaults(cs.data());
-      if (raw.role === "teacher") throw new Error("NOT_FOUND");
+      if (raw.role === "teacher" || raw.classCode !== classCode || cls.archived || cls.cvDeletionPending) throw new Error("NOT_FOUND");
       const user = acctLogical(raw), mainL = acctMainId(raw);
       if (accountId === mainL && arrangedOverdraftLimit(raw)) throw new Error("ARRANGED");
       const list = acctListOf(user).map(a => Object.assign({}, a));
@@ -7080,10 +7343,12 @@ async function closeBankAccount(username, classCode, accountId, destId) {
       let bal = acctRound(user.balance || 0), sav = acctRound(user.savings || 0);
       moved = accountId === "cash" ? bal : accountId === "savings" ? sav : acctRound(src.balance || 0);
       if (moved < 0) throw new Error("NEGATIVE");
+      if (expectedBalance != null && expectedBalance !== moved) throw new Error("BALANCE_CHANGED");
       srcName = accountId === "cash" ? "Cash balance" : accountId === "savings" ? "Savings Account" : ((acctPlanById(cls, src.planId) || {}).name || "account");
       if (moved > 0) {
         // Where the money goes: the one picked, otherwise cash, then an everyday account, then whatever is open.
-        let to = destId && open.includes(destId) ? destId : "";
+        if (destId && !open.includes(destId)) throw new Error("DEST_CLOSED");
+        let to = destId;
         if (!to) {
           const everyday = open.find(id => id !== "cash" && id !== "savings" && ((acctPlanById(cls, (list.find(a => a.id === id) || {}).planId) || {}).kind !== "savings"));
           to = open.includes(mainL) ? mainL : open.includes("cash") ? "cash" : everyday || open[0];
@@ -7096,8 +7361,8 @@ async function closeBankAccount(username, classCode, accountId, destId) {
           d.balance = acctRound((d.balance || 0) + moved);
         }
         destName = to === "cash" ? "Cash balance" : to === "savings" ? "Savings Account" : ((acctPlanById(cls, (list.find(a => a.id === to) || {}).planId) || {}).name || "account");
-        // Only a move into cash from a non-cash account changes the cash the budget tracks; closing Cash itself is neutral.
-        cashDir = accountId !== mainL && to === mainL ? "in" : "";
+        const nextMain = accountId === mainL ? "cash" : mainL;
+        cashDir = accountId !== mainL && to === nextMain ? "in" : accountId === mainL && to !== nextMain ? "out" : "";
       }
       const upd = {};
       if (accountId === "cash") bal = 0;
@@ -7107,6 +7372,12 @@ async function closeBankAccount(username, classCode, accountId, destId) {
       if (!isDefault) nextList = list.filter(x => x.id !== accountId);
       if (acctListOf(user).length) upd.bankAccounts = nextList;
       if (isDefault) upd.closedDefaults = Object.assign({}, acctClosedMap(user), { [accountId]: true });
+      if (moved > 0) {
+        const entry = buildLedgerEntry({ type: "account-close", to: username, amount: moved, cashDir,
+          note: `Closed ${srcName}: ${fmtMoney(moved)} moved to ${destName}` });
+        Object.assign(upd, reportFieldsForLedger(raw, username, cls.txns, [entry]));
+        t.update(classRef, { txns: appendBudgetLedger(t, classRef, cls, [entry]) });
+      }
       t.update(userRef, acctStoreFields(raw, upd));
     });
   } catch (e) {
@@ -7115,9 +7386,10 @@ async function closeBankAccount(username, classCode, accountId, destId) {
     if (m[0] === "CAP") return { ok: false, error: `That account can only hold up to its balance cap. It has room for ${fmtMoney(Number(m[1]) || 0)} more. Pick another account to move the money to.` };
     if (m[0] === "NEGATIVE") return { ok: false, error: "You can't close an account that is overdrawn." };
     if (m[0] === "ARRANGED") return { ok: false, error: "Close your arranged overdraft before closing your main account." };
+    if (m[0] === "BALANCE_CHANGED") return { ok: false, error: "The balance changed. Check the account and confirm where its money should go." };
+    if (m[0] === "DEST_CLOSED") return { ok: false, error: "The account you chose is closed. Choose another destination." };
     return { ok: false, error: "Couldn't close that account. Refresh and try again." };
   }
-  if (moved > 0) await logTxn(classCode, { type: "account-close", to: username, amount: moved, cashDir, note: `Closed ${srcName}: ${fmtMoney(moved)} moved to ${destName}` });
   return { ok: true, moved, srcName, destName };
 }
 // Opens one of the two original accounts again. Free and instant — they are included for everyone in the class.
@@ -7278,31 +7550,31 @@ async function moveBankMoney(username, classCode, fromId, toId, amount) {
   if (!(amount > 0)) return { ok: false, error: "Enter an amount greater than zero." };
   if (!fromId || !toId || fromId === toId) return { ok: false, error: "Pick two different accounts." };
   const userRef = usersCol().doc(username), classRef = classesCol().doc(classCode);
-  let logs = [];
   try {
     await fdb.runTransaction(async (t) => {
-      logs = [];
+      const logs = [];
       const us = await t.get(userRef), cs = await t.get(classRef);
       if (!us.exists || !cs.exists) throw new Error("NOT_FOUND");
       const user = us.data(), cls = withNewModuleDefaults(cs.data());
+      if (user.classCode !== classCode || cls.archived || cls.cvDeletionPending) throw new Error("NOT_FOUND");
       const mv = acctApplyMove(user, cls, fromId, toId, amount);
-      t.update(userRef, acctMoveFields(user, mv));
       // --- what shows in the activity list ---
       const note = `Moved from ${mv.fromName} to ${mv.toName}`;
       const mainL = acctMainId(user);
       if (fromId !== mainL) logs.push({ type: "savings-withdraw", to: username, amount, note });
       if (toId !== mainL) logs.push({ type: "savings-deposit", from: username, amount, note });
       if (mv.fee > 0) logs.push({ type: "account-fee", from: username, amount: mv.fee, note: `Withdrawal fee: ${mv.feeName}` });
-      if (t29SvActive()) logs = [];
-      else {
-        logs = logs.map(buildLedgerEntry).reverse();
-        t.update(classRef, { txns: appendBudgetLedger(t, classRef, cls, logs) });
+      const patch = acctMoveFields(user, mv);
+      if (logs.length && !t29SvActive()) {
+        const entries = logs.map(buildLedgerEntry);
+        Object.assign(patch, reportFieldsForLedger(user, username, cls.txns, entries));
+        t.update(classRef, { txns: appendBudgetLedger(t, classRef, cls, entries.reverse()) });
       }
+      t.update(userRef, patch);
     });
   } catch (e) {
     return { ok: false, error: acctMoveError(e) || "Something went wrong. Please try again." };
   }
-  await _autoReportCommitted(logs);
   return { ok: true };
 }
 
@@ -7358,6 +7630,23 @@ async function sendMoneyFrom(fromUser, toUser, amount, note, sourceId) {
 }
 
 /* ---------------- Interest + fees (called from computeInterestCredit) ---------------- */
+function acctInterest(cls, balance, baseRate, plan, withdrawals = 0) {
+  const rate = Number(baseRate) || 0;
+  // Minimum balances and no-withdrawal bonuses only apply to interest earned.
+  if (balance < 0) {
+    const cents = rate > 0 ? roundTaxCents(-balance, rate) : 0;
+    return { net: cents ? -cents / 100 : 0, taxAmount: 0, bonus: false };
+  }
+  const bonusRate = withdrawals === 0 && plan?.bonusRate > 0 ? Number(plan.bonusRate) : 0;
+  const totalRate = rate + bonusRate;
+  let gross = 0;
+  if (balance > 0 && balance >= (plan?.minBalance || 0) && totalRate > 0) {
+    gross = plan ? acctRound(balance * totalRate / 100) : acctRound(balance * (totalRate / 100));
+  }
+  return gross > 0 ? { ...applyTaxToIncome(cls, "interest", gross), bonus: bonusRate > 0 }
+    : { net: 0, taxAmount: 0, bonus: false };
+}
+
 // Works out, for every active account: interest (with tax), the account fee,
 // and the reset of the withdrawal counter. Pure — nothing is written here.
 function acctComputeInterest(cls, user) {
@@ -7369,19 +7658,16 @@ function acctComputeInterest(cls, user) {
     const plan = acctPlanById(cls, a.planId);
     const bal = acctRound(a.balance || 0), wd = a.wd || 0;
     if (!plan) return a;
-    const bonus = wd === 0 && plan.bonusRate > 0 ? plan.bonusRate : 0;
-    const rate = (plan.rate || 0) + bonus;
-    const gross = bal > 0 && bal >= (plan.minBalance || 0) && rate > 0 ? acctRound(bal * rate / 100) : 0;
-    const tx = gross > 0 ? applyTaxToIncome(cls, "interest", gross) : { net: 0, taxAmount: 0 };
+    const tx = acctInterest(cls, bal, plan.rate, plan, wd);
     let nb = acctRound(bal + tx.net), fee = 0;
     if (plan.fee > 0 && nb > 0 && !(plan.feeWaiveAt > 0 && bal >= plan.feeWaiveAt)) fee = acctRound(Math.min(plan.fee, nb));
     nb = acctRound(nb - fee);
-    if (tx.net > 0 || fee > 0 || wd > 0) out.changed = true;
-    if (tx.net > 0) out.lines.push({ kind: "interest", name: plan.name, net: tx.net, tax: tx.taxAmount, bonus: bonus > 0 });
+    if (tx.net !== 0 || fee > 0 || wd > 0) out.changed = true;
+    if (tx.net !== 0) out.lines.push({ kind: "interest", name: plan.name, net: tx.net, tax: tx.taxAmount, bonus: tx.bonus });
     if (fee > 0) out.lines.push({ kind: "fee", name: plan.name, amount: fee });
     out.net = acctRound(out.net + tx.net); out.tax = acctRound(out.tax + tx.taxAmount); out.fees = acctRound(out.fees + fee);
     const lt = a.lifetime || {};
-    return Object.assign({}, a, { balance: nb, wd: 0, lifetime: { interest: acctRound((lt.interest || 0) + tx.net), fees: acctRound((lt.fees || 0) + fee) } });
+    return Object.assign({}, a, { balance: nb, wd: 0, lifetime: { interest: acctRound((lt.interest || 0) + Math.max(0, tx.net)), fees: acctRound((lt.fees || 0) + fee) } });
   });
   return out;
 }

@@ -606,6 +606,8 @@ async function spin() {
   const amount = document.getElementById("betAmount").value;
   const box = document.getElementById("betMsg");
   const spinBtn = document.getElementById("spinBtn");
+  if (spinBtn.disabled) return;
+  const picks = [...selection];
   box.innerHTML = "";
   spinBtn.disabled = true;
   spinBtn.textContent = "Spinning...";
@@ -616,12 +618,12 @@ async function spin() {
   // on "Spinning..." forever — the one thing that would look like the
   // page had crashed.
   try {
-    const res = await placeRouletteBet(CURRENT.username, CURRENT.classCode, type, amount, selection);
+    const res = await placeRouletteBet(CURRENT.username, CURRENT.classCode, type, amount, picks);
     if (!res.ok) {
       box.innerHTML = `<div class="error-msg">${res.error}</div>`;
       return;
     }
-    LAST_BET.roulette = { type, amount: Number(amount), selection: [...selection] };
+    LAST_BET.roulette = { type, amount: Number(amount), selection: picks };
 
     // render() re-fetches the class doc, lock state, etc. — several
     // network round-trips that used to happen AFTER the ~16s wheel
@@ -635,7 +637,11 @@ async function spin() {
     // finish first — on a slow connection this hides most or all of that
     // fetch behind time already being spent watching the wheel spin.
     const renderPromise = render().catch(e => console.warn("render after spin failed:", e));
-    await showRouletteAnimation(res.spin);
+    try { await showRouletteAnimation(res.spin); }
+    catch (e) {
+      document.getElementById("wheelOverlay")?.remove();
+      console.warn("The result was recorded, but its animation failed", e);
+    }
     await renderPromise;
 
     box.innerHTML = res.win
@@ -831,6 +837,7 @@ function bjResetDealBtn() {
 }
 
 async function bjDeal() {
+  if (BJ_DEAL_PENDING || CURRENT_ROUND) return;
   const dealSeq = ++BJ_DEAL_SEQ;
   const box = document.getElementById("bjBetMsg");
   const btn = document.getElementById("bjDealBtn");
@@ -850,9 +857,14 @@ async function bjDeal() {
     syncRepeatBtn("blackjack", true);
 
     const res = await startBlackjackRound(CURRENT.username, CURRENT.classCode, amount);
+    if (res.existingRound) {
+      bjShowRoundStatic(res.existingRound);
+      document.getElementById("bjRoundMsg").innerHTML = '<div class="success-msg">Saved round resumed.</div>';
+      anwRefreshBalanceWidget();
+      refreshGamblingAccountCardIfVisible();
+      return;
+    }
     if (!res.ok) {
-      BJ_DEAL_PENDING = false;
-      bjResetDealBtn();
       if (box) box.innerHTML = `<div class="error-msg">${res.error}</div>`;
       return;
     }
@@ -910,7 +922,7 @@ async function bjDeal() {
     BJ_DEAL_PENDING = false;
     bjResetDealBtn(); // before the awaited reset below, which does a network render()
     const betMsgBox = document.getElementById("bjBetMsg");
-    if (betMsgBox) betMsgBox.innerHTML = `<div class="error-msg">Something went wrong dealing that round. If your balance looks off, refresh the page. Any escrowed bet is automatically refunded on failure.</div>`;
+    if (betMsgBox) betMsgBox.innerHTML = `<div class="error-msg">The deal was interrupted. Refresh the page to check your balance and resume any round that was saved.</div>`;
     await bjResetTable();
   } finally {
     // Only the newest deal may reset shared state — an older bjDeal() can still be
@@ -1088,9 +1100,7 @@ async function bjResetTable() {
 // restarting its animation. Reset at the start of a fresh deal; see
 // bjAnimateInitialDeal and bjShowRoundStatic.
 let _bjAnimatedCardKeys = new Set();
-// Set true only while replaying an already-finished round with no
-// animation at all (resuming after a page refresh) — every card in that
-// round should appear instantly, none of them "new".
+// Saved cards appear instantly when a round is restored.
 let _bjSuppressCardAnim = false;
 
 function bjSuitSymbol(s) { return { S: "♠", H: "♥", D: "♦", C: "♣" }[s] || s; }
@@ -1265,30 +1275,33 @@ async function bjAnimateDealerTurn(round, token) {
   await sleep(bjDelay(BJ_SEAT_PAUSE));
 }
 
-// Shows an already-in-progress round with no reveal animation — used only
-// when resuming after a page refresh, where replaying the whole deal
-// would be a confusing surprise rather than a genuine new deal.
+// Restores a saved round without replaying its deal animation.
 function bjShowRoundStatic(round) {
   DEAL_TOKEN++; // make sure no stale animation loop can interfere
+  CURRENT_ROUND = round;
   DISPLAY_BOTS = round.bots;
   DISPLAY_DEALER = round.dealer;
   DISPLAY_HUMAN_HANDS = null;
   ACTIVE_SEAT = (round.phase === "playing" || round.phase === "insurance") ? round.humanSeat : null;
   SHOW_RESULTS = round.phase === "done";
-  _bjSuppressCardAnim = true; // resuming after a refresh — every card appears instantly, none of them "new"
+  _bjSuppressCardAnim = true;
   renderBlackjackRound(bjBuildDisplayRound());
   _bjSuppressCardAnim = false;
+  document.getElementById("bjBetForm").classList.add("hidden");
+  document.getElementById("bjTableArea").classList.remove("hidden");
+  document.getElementById("bjNewRoundBtn").classList.toggle("hidden", round.phase !== "done");
+  const msgBox = document.getElementById("bjRoundMsg");
+  msgBox.innerHTML = "";
   if (round.phase === "insurance") document.getElementById("bjInsuranceArea").classList.remove("hidden");
   if (round.phase === "playing") { document.getElementById("bjActionArea").classList.remove("hidden"); bjUpdateActionButtons(); }
   if (round.phase === "done") {
-    document.getElementById("bjNewRoundBtn").classList.remove("hidden");
     let msg = round.netChange === 0 ? '<div class="success-msg">You broke even this round.</div>' : round.netChange > 0
       ? `<div class="success-msg">You WON ${fmtMoney(round.netChange)} this round!</div>`
       : `<div class="error-msg">You lost ${fmtMoney(Math.abs(round.netChange))} this round.</div>`;
     if (round.hitWinLimit && round.winLimitMessage) {
       msg += `<div class="success-msg" style="margin-top:8px;">${escapeHtml(round.winLimitMessage)}</div>`;
     }
-    document.getElementById("bjRoundMsg").innerHTML = msg;
+    msgBox.innerHTML = msg;
   }
 }
 
@@ -1554,7 +1567,8 @@ async function init() {
 
 async function render() {
   const dealToken = DEAL_TOKEN;
-  CLS = await getClassCached(CURRENT.classCode);
+  CLS = withNewModuleDefaults(await getClassCached(CURRENT.classCode));
+  if (!CLS) return;
   const g = CLS.gambling;
   const bj = CLS.blackjack;
 
@@ -1640,9 +1654,6 @@ async function render() {
     if (dealToken !== DEAL_TOKEN || BJ_DEAL_PENDING || CURRENT_ROUND) {
       // local state is authoritative — leave the table alone
     } else if (resumedRound && resumedRound.version.split("/", 1)[0] !== BJ_DISMISSED_ROUND_ID) {
-      document.getElementById("bjBetForm").classList.add("hidden");
-      document.getElementById("bjTableArea").classList.remove("hidden");
-      CURRENT_ROUND = resumedRound;
       bjShowRoundStatic(resumedRound);
     } else {
       document.getElementById("bjBetForm").classList.remove("hidden");

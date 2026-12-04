@@ -3,10 +3,10 @@
 // trip through the login/signup form on login.html — see getSafeReturnTo()
 // there. requireLogin()'s normal "not logged in" redirect just goes to a
 // bare login.html with no memory of where the visitor was headed.
-let CURRENT, TOKEN, SHARE;
+let CURRENT, TOKEN;
 
 function showState(name) {
-  ["stateError", "stateWrongRole", "stateReady"].forEach(id => {
+  ["stateLoading", "stateError", "stateWrongRole", "stateReady"].forEach(id => {
     document.getElementById(id).classList.toggle("hidden", id !== name);
   });
 }
@@ -33,13 +33,18 @@ async function _init() {
     document.getElementById("errorMsg").textContent = "This link is missing its code. Check you copied the whole thing.";
     return;
   }
+  if (!/^[A-Za-z0-9]{10,64}$/.test(TOKEN)) {
+    showState("stateError");
+    document.getElementById("errorMsg").textContent = "This link's code is invalid. Check you copied the whole thing.";
+    return;
+  }
 
   const u = await getSessionUser();
   if (!u) {
     // Send the visitor to log in (or sign up), then straight back here —
     // see getSafeReturnTo()/doLogin() in login.html.
-    const returnTo = encodeURIComponent("import-template.html" + window.location.search);
-    window.location.href = "login.html?returnTo=" + returnTo;
+    const returnTo = encodeURIComponent("import-template.html?token=" + TOKEN);
+    window.location.href = "login.html?role=teacher&returnTo=" + returnTo;
     return;
   }
   CURRENT = u;
@@ -61,7 +66,6 @@ async function _init() {
     document.getElementById("errorMsg").textContent = "This link was made with an older version of 29 World™. Ask the teacher who sent it to click Share Template on that class again, then this same link will work.";
     return;
   }
-  SHARE = info;
   showState("stateReady");
   document.getElementById("shareIntro").textContent =
     `${info.teacherName} shared "${info.className}" with you as a template.`;

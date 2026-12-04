@@ -39,7 +39,7 @@
 <link rel="manifest" href="manifest.json">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <meta name="theme-color" content="#1f2b44">
-<link rel="stylesheet" href="style.css?v=0cd32fef">
+<link rel="stylesheet" href="style.css?v=a4186f55">
 <link rel="preconnect" href="https://www.gstatic.com" crossorigin>
 <link rel="dns-prefetch" href="https://www.gstatic.com">
 <link rel="preconnect" href="https://firestore.googleapis.com" crossorigin>
@@ -138,10 +138,10 @@ if(k.indexOf('role-teacher')>-1){var l=nav.querySelector('a[data-module="budget"
       <div class="grid grid-3">
         <div>
           <label for="pName" id="labName">Plan name</label>
-          <input id="pName" placeholder="e.g. Basic Cover">
+          <input id="pName" maxlength="100" placeholder="e.g. Basic Cover">
         </div>
         <div>
-          <label for="pPrice" id="labPrice">Price</label>
+          <label for="pPrice" id="labPrice">Weekly price</label>
           <input id="pPrice" type="number" min="0" step="0.01" required>
         </div>
         <div>
@@ -160,11 +160,11 @@ if(k.indexOf('role-teacher')>-1){var l=nav.querySelector('a[data-module="budget"
         </div>
       </div>
       <label for="pDesc" id="labDesc">Description</label>
-      <input id="pDesc" placeholder="Shown to students">
+      <input id="pDesc" maxlength="300" placeholder="Shown to students">
       <button class="btn gold" type="submit" id="addBtn">Add plan</button>
       <button class="btn small secondary hidden" type="button" id="cancelEditBtn" onclick="cancelEditPlan()">Cancel edit</button>
     </form>
-    <div id="addMsg"></div>
+    <div id="addMsg" role="status"></div>
   </div>
 
   <div id="payDayCard" class="card hidden">
@@ -184,10 +184,12 @@ if(k.indexOf('role-teacher')>-1){var l=nav.querySelector('a[data-module="budget"
 
   <div class="card">
     <h2 id="hMine">My cover</h2>
+    <p class="muted-small">Set up weekly premium payments to your teacher in <a href="bank.html">Bank</a>. If you change or cancel cover, review any payments you set up there.</p>
     <div id="myPlans"></div>
-    <div class="empty-state" id="noMine"><p>You don't have any insurance yet. If something goes wrong, insurance pays for most of it.</p><button type="button" class="btn small secondary" onclick="t29Jump('planList')">Browse plans</button></div>
+    <div class="empty-state" id="noMine"><p>You don't have any insurance yet. Each plan lists what it covers and the excess you pay if you claim.</p><button type="button" class="btn small secondary" onclick="t29Jump('planList')">Browse plans</button></div>
   </div>
 
+  <div id="insuranceStatus" role="status"></div>
   <div id="planList"></div>
   <p class="muted-small" id="noPlans">No insurance plans have been set up yet.</p>
 </main>
@@ -206,20 +208,20 @@ if(k.indexOf('role-teacher')>-1){var l=nav.querySelector('a[data-module="budget"
 </footer>
 
 <script type="module" src="firebase-init.js?v=d7bdcd49"></script>
-<script defer src="icons.js?v=434561ec"></script>
-<script defer src="settings-menu.js?v=84b7744f"></script>
-<script defer src="shortcuts.js?v=280acadf"></script>
-<script defer src="offline.js?v=22128dca"></script>
-<script defer src="data-core.js?v=bff2a7e0"></script>
-<script defer src="data-money.js?v=3dbcc41d"></script>
-<script defer src="data-life.js?v=b1c57345"></script>
-<script defer src="data-property.js?v=0c1a0c05"></script>
-<script defer src="data-markets.js?v=dd8b9459"></script>
-<script defer src="events-ui.js?v=d7f0e69b"></script>
-<script defer src="quiz-gate.js?v=c9b537d0"></script>
-<script defer src="notifications.js?v=23f78e00"></script>
-<script defer src="insurance.js?v=4918980c"></script>
-<script defer src="policy-config.js?v=c8b41560"></script>
-<script defer src="policy-notice.js?v=f766cfb0"></script>
+<script defer src="icons.js?v=38daf39d"></script>
+<script defer src="settings-menu.js?v=fa0b65ac"></script>
+<script defer src="shortcuts.js?v=ba835309"></script>
+<script defer src="offline.js?v=5c36136d"></script>
+<script defer src="data-core.js?v=b7822cbf"></script>
+<script defer src="data-money.js?v=e241aa70"></script>
+<script defer src="data-life.js?v=3f28972a"></script>
+<script defer src="data-property.js?v=51432f77"></script>
+<script defer src="data-markets.js?v=13f13428"></script>
+<script defer src="events-ui.js?v=3e32c6d1"></script>
+<script defer src="quiz-gate.js?v=4bfc2f32"></script>
+<script defer src="notifications.js?v=e180e1cb"></script>
+<script defer src="insurance.js?v=07f5e570"></script>
+<script defer src="policy-config.js?v=14f39683"></script>
+<script defer src="policy-notice.js?v=5c2ec6c8"></script>
 </body>
 </html>

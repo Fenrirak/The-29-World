@@ -1,5 +1,8 @@
 let CURRENT, IS_TEACHER;
 let LOAN_CONTEXT, LOAN_SUBMITTING = false;
+let LOAN_RENDER_SEQ = 0;
+let LOAN_PENDING_REQUEST = null;
+const LOAN_REPAYING = new Set();
 
 function paintChrome() {
   paintIconSlots();
@@ -75,14 +78,36 @@ async function init() {
   await checkWeeklyEventPopup(u.username, u.classCode);
   await checkBigEventPopup(u.username, u.classCode);
   await render();
+
+  let week = isoWeekKey(), syncing = false;
+  async function refreshInterest(force) {
+    const currentWeek = isoWeekKey();
+    if (document.hidden || syncing || (!force && currentWeek === week)) return;
+    syncing = true;
+    try {
+      await processLoanInterest(u.classCode);
+      await render(true);
+      week = currentWeek;
+    } catch (error) { console.warn("Could not refresh loan balances", error); }
+    finally { syncing = false; }
+  }
+  setInterval(() => refreshInterest(false), 60000);
+  window.addEventListener("online", () => refreshInterest(true));
+  document.addEventListener("visibilitychange", () => refreshInterest(false));
 }
 
 function termLabel(weeks) {
-  return `${weeks} week${weeks === 1 ? "" : "s"}`;
+  return `${weeks} week${Number(weeks) === 1 ? "" : "s"}`;
 }
 
-async function render() {
-  const cls = withNewModuleDefaults(await getClassCached(CURRENT.classCode));
+async function render(fresh = false) {
+  const seq = ++LOAN_RENDER_SEQ;
+  const [raw, me] = await Promise.all([
+    (fresh ? getClass : getClassCached)(CURRENT.classCode),
+    IS_TEACHER ? null : (fresh ? getUser(CURRENT.username, { fresh: true }) : getUserCached(CURRENT.username))
+  ]);
+  if (!raw || seq !== LOAN_RENDER_SEQ) return;
+  const cls = withNewModuleDefaults(raw);
   const tiers = cls.loanTiers || [];
 
   if (IS_TEACHER) {
@@ -96,28 +121,34 @@ async function render() {
         <div class="flex-between">
           <div>
             <h4>${fmtMoney(t.min)}: ${fmtMoney(t.max)}</h4>
-            <p>${termLabel(t.termWeeks)} · <strong>${t.rate}%</strong> interest per week</p>
+            <p>${escapeHtml(termLabel(t.termWeeks))} · <strong>${escapeHtml(t.rate)}%</strong> interest per week</p>
             <p class="muted-small">${loanRangeRequirements(t)}</p>
           </div>
           <div>
-            <button class="btn small secondary" onclick="editTier('${t.id}')">Edit</button>
-            <button class="btn small coral" onclick="removeTier('${t.id}')">Remove</button>
+            <button class="btn small secondary" type="button" data-tier-edit>Edit</button>
+            <button class="btn small coral" type="button" data-tier-remove>Remove</button>
           </div>
         </div>
       `;
+      div.querySelector("[data-tier-edit]").addEventListener("click", () => editTier(t.id));
+      div.querySelector("[data-tier-remove]").addEventListener("click", e => removeTier(t.id, e.currentTarget));
       list.appendChild(div);
     });
-    document.getElementById("maxLoanInput").value = cls.maxLoanAmount || "";
-    document.getElementById("maxLoanCountInput").value = cls.maxLoanCount || "";
+    t29FillSetting("maxLoanInput", cls.maxLoanAmount || "");
+    t29FillSetting("maxLoanCountInput", cls.maxLoanCount || "");
     t29FillSetting("studentLoanThresholdInput", studentLoanThreshold(cls));
     const lc = cls.lifestyleConfig.loan;
-    document.getElementById("loanLifestyleEnabled").checked = !!(lc && lc.enabled);
-    document.getElementById("loanLifestylePoints").value = lc && lc.points ? lc.points : "";
-    document.getElementById("loanLifestylePerAmount").value = lc && lc.perAmount ? lc.perAmount : "";
+    const enabled = document.getElementById("loanLifestyleEnabled");
+    const isSaved = lc?.enabled === true;
+    if (enabled.dataset.savedChecked === undefined || enabled.checked === (enabled.dataset.savedChecked === "true") || enabled.checked === isSaved) {
+      enabled.checked = isSaved;
+      enabled.dataset.savedChecked = String(isSaved);
+    }
+    t29FillSetting("loanLifestylePoints", lc?.points || "");
+    t29FillSetting("loanLifestylePerAmount", lc?.perAmount || "");
   }
 
   if (!IS_TEACHER) {
-    const me = await getUserCached(CURRENT.username);
     if (!me) return;
     LOAN_CONTEXT = { cls, me };
     const options = tiers.filter(t => t.active);
@@ -127,7 +158,7 @@ async function render() {
     document.getElementById("loanOptions").classList.toggle("hidden", options.length === 0);
     optBox.innerHTML = options.slice().sort((a, b) => a.min - b.min).map(t =>
       `<div class="lending-option"><strong>${fmtMoney(t.min)} – ${fmtMoney(t.max)}</strong>
-        <span>${termLabel(t.termWeeks)} · ${t.rate}% per week</span>
+        <span>${escapeHtml(termLabel(t.termWeeks))} · ${escapeHtml(t.rate)}% per week</span>
         <small>${loanRangeRequirements(t)}</small></div>`
     ).join("");
 
@@ -138,13 +169,13 @@ async function render() {
     document.getElementById("loanLimitReached").classList.toggle("hidden", !atCountLimit);
     if (atCountLimit) {
       document.getElementById("loanLimitReached").textContent =
-        `You have ${cls.maxLoanCount} loan${cls.maxLoanCount === 1 ? "" : "s"} open. That's the max your teacher allows at once. Pay one off to borrow again.`;
+        `You have ${activeLoans.length} open, and your teacher allows ${cls.maxLoanCount} at once. Pay ${activeLoans.length === cls.maxLoanCount ? "one" : "enough loans"} off to borrow again.`;
     }
 
     const lc = cls.lifestyleConfig.loan;
     const noteEl = document.getElementById("loanLifestyleNote");
     if (lc && lc.enabled && lc.perAmount > 0 && lc.points > 0) {
-      const currentOwed = activeLoans.reduce((sum, l) => sum + l.owed, 0);
+      const currentOwed = activeLoans.reduce((sum, l) => sum + (Number(l.owed) || 0), 0);
       const pointsLost = Math.floor(currentOwed / lc.perAmount) * lc.points;
       noteEl.classList.remove("hidden");
       noteEl.innerHTML = pointsLost > 0
@@ -155,23 +186,29 @@ async function render() {
     }
 
     const box = document.getElementById("myLoanBox");
+    const previous = new Map([...box.querySelectorAll("form")].map(form => [form.dataset.loanId, form.querySelector("input").value]));
+    const focused = document.activeElement?.closest("#myLoanBox form");
+    const focusButton = document.activeElement?.tagName === "BUTTON";
     box.innerHTML = "";
     document.getElementById("loanAmount").disabled = options.length === 0;
-    const todayKey = nzDateKeyLocal();
+    const now = trustedNow(), todayKey = nzDateKey(now), week = isoWeekKey(now);
+    let returnFocus = null;
     activeLoans.forEach(loan => {
       const isStudent = loan.kind === "student";
-      const overdue = !!loan.dueDate && loan.dueDate < todayKey;
+      const due = /^\d{4}-\d{2}-\d{2}$/.test(loan.dueDate) ? loan.dueDate : "";
+      const overdue = !!due && due < todayKey;
       const currentLoan = { ...loan };
-      accrueLoanInterest(currentLoan, isoWeekKey());
-      const owed = currentLoan.owed;
+      const charge = accrueLoanInterest(currentLoan, week);
+      const owed = loanMoneyCents(currentLoan.owed) / 100;
+      const canRepay = !charge?.unsafe && owed > 0;
       const target = !isStudent && loan.weeklyCompounding && loan.termWeeks >= 1 && loan.termWeeks <= 520
         ? loanWeeklyEstimate(loan.principal, loan.rate, loan.termWeeks).weekly : 0;
       const terms = isStudent
         ? `<strong>Student loan · ${escapeHtml(loan.jobTitle || "Job training")}</strong>
             <div class="muted-small">${fmtMoney(loan.principal)} borrowed · 0% interest</div>
             <div class="muted-small">Pay day puts 12% of gross pay above ${fmtMoney(studentLoanThreshold(cls))} towards your student loans. You can make extra repayments below.</div>`
-        : `<strong>${fmtMoney(loan.principal)}</strong> borrowed &middot; ${loan.rate}%/week over ${termLabel(loan.termWeeks)}
-            <div class="muted-small">Due ${loan.dueDate}${overdue ? ". Overdue" : ""}</div>
+        : `<strong>${fmtMoney(loan.principal)}</strong> borrowed &middot; ${escapeHtml(loan.rate)}%/week over ${escapeHtml(termLabel(loan.termWeeks))}
+            <div class="muted-small">${due ? `Due ${due}${overdue ? ". Overdue" : ""}` : "Due date unavailable"}</div>
             ${target ? `<div class="muted-small">Original weekly repayment target: ${fmtMoney(target)}</div>` : ""}`;
       const row = document.createElement("div");
       row.className = "card company-card";
@@ -181,17 +218,28 @@ async function render() {
           <div class="auto-details">
             ${terms}
           </div>
-          <div class="${overdue ? 'status-declined' : 'status-pending'}">${fmtMoney(owed)} owed</div>
+          <div class="${overdue ? 'status-declined' : 'status-pending'}">${canRepay ? `${fmtMoney(owed)} owed` : "Balance needs review"}</div>
         </div>
-        <form onsubmit="return repayLoanForm(event, '${loan.id}')" style="margin-top:12px;">
-          <label for="repayAmount-${loan.id}">Repay amount (up to ${fmtMoney(owed)})</label>
-          <input id="repayAmount-${loan.id}" type="number" min="0.01" max="${owed}" step="0.01" required>
+        ${canRepay ? `<form style="margin-top:12px;">
+          <label>Repay amount (up to ${fmtMoney(owed)})</label>
+          <input type="number" min="0.01" max="${owed}" step="0.01" required>
           <button class="btn gold" type="submit">Make a repayment</button>
-        </form>
-        <div id="repayMsg-${loan.id}"></div>
+        </form>` : '<p class="muted-small">Ask your teacher to check this loan balance before you repay it.</p>'}
       `;
+      const form = row.querySelector("form");
+      if (form) {
+        form.dataset.loanId = loan.id;
+        const input = form.querySelector("input"), button = form.querySelector("button");
+        input.id = `repayAmount-${loan.id}`;
+        form.querySelector("label").htmlFor = input.id;
+        input.value = previous.get(form.dataset.loanId) || "";
+        input.disabled = button.disabled = LOAN_REPAYING.has(loan.id);
+        form.addEventListener("submit", e => repayLoanForm(e, loan.id, owed));
+        if (focused?.dataset.loanId === form.dataset.loanId) returnFocus = focusButton ? button : input;
+      }
       box.appendChild(row);
     });
+    if (focused) (returnFocus && !returnFocus.disabled ? returnFocus : document.getElementById("hMyLoan"))?.focus({ preventScroll: true });
 
     const past = loans.filter(l => l.status === "paid").slice().reverse();
     document.getElementById("pastLoansCard").classList.toggle("hidden", past.length === 0);
@@ -202,19 +250,13 @@ async function render() {
       row.className = "auto-row";
       const terms = l.kind === "student"
         ? `<strong>Student loan · ${escapeHtml(l.jobTitle || "Job training")}</strong><div class="muted-small">${fmtMoney(l.principal)} borrowed · 0% interest</div>`
-        : `<strong>${fmtMoney(l.principal)}</strong> borrowed &middot; ${l.rate}%/week over ${termLabel(l.termWeeks)}`;
-      row.innerHTML = `<div class="auto-details">${terms}<div class="muted-small">Taken ${l.takenDate}</div></div><span class="status-approved">Paid off</span>`;
+        : `<strong>${fmtMoney(l.principal)}</strong> borrowed &middot; ${escapeHtml(l.rate)}%/week over ${escapeHtml(termLabel(l.termWeeks))}`;
+      row.innerHTML = `<div class="auto-details">${terms}<div class="muted-small">${l.takenDate ? `Taken ${escapeHtml(l.takenDate)}` : "Borrowed date unavailable"}</div></div><span class="status-approved">Paid off</span>`;
       pastBox.appendChild(row);
     });
 
     updateLoanPreview();
   }
-}
-
-// Same NZ-calendar date key format used server-side, computed client-side
-// just for the "is this overdue" comparison in the UI.
-function nzDateKeyLocal() {
-  return nzDateKey();
 }
 
 function loanRangeRequirements(tier) {
@@ -236,7 +278,8 @@ function updateLoanPreview() {
   const credit = offer.minimum
     ? `${score}. This loan needs ${offer.minimum} or higher.`
     : `${score}. This loan is open without a score.`;
-  const budgetStatus = offer.after >= 0 ? `${fmtMoney(offer.after)} left per week` : `${fmtMoney(-offer.after)} short per week`;
+  const hasBudget = Number.isFinite(offer.after);
+  const budgetStatus = hasBudget ? (offer.after >= 0 ? `${fmtMoney(offer.after)} left per week` : `${fmtMoney(-offer.after)} short per week`) : "Estimate unavailable";
   preview.innerHTML = `<div class="lending-quote">
     <div class="lending-quote-head"><strong>Your loan estimate</strong><span>${termLabel(offer.terms[1])} · ${offer.terms[2]}% per week</span></div>
     <dl class="lending-quote-totals">
@@ -246,9 +289,9 @@ function updateLoanPreview() {
     <p class="muted-small">Estimate if you pay each week before Monday, starting this week. The last payment may be smaller. Paying more slowly can cost more.</p>
     <div class="lending-quote-checks">
       <div><strong>Credit history</strong><span class="${offer.creditOK ? "" : "ticker-down"}">${credit}</span></div>
-      <div><strong>Weekly budget</strong><span class="${offer.budgetCheck && offer.after < 0 ? "ticker-down" : ""}">${budgetStatus} after this loan.${offer.budgetCheck ? (offer.after < 0 ? " Try a smaller amount." : "") : " Estimate only for this loan."}</span></div>
+      <div><strong>Weekly budget</strong><span class="${offer.budgetCheck && offer.after < 0 ? "ticker-down" : ""}">${budgetStatus}${hasBudget ? " after this loan" : ""}.${offer.budgetCheck ? (offer.after < 0 ? " Try a smaller amount." : "") : " Estimate only for this loan."}</span></div>
     </div>
-    <details><summary>See budget estimate</summary><p class="muted-small">${fmtMoney(offer.budget.income)} regular income − ${fmtMoney(offer.budget.bills)} bills and current repayments − ${fmtMoney(offer.weekly)} for this loan.</p></details>
+    ${hasBudget ? `<details><summary>See budget estimate</summary><p class="muted-small">${fmtMoney(offer.budget.income)} regular income − ${fmtMoney(offer.budget.bills)} bills and current repayments − ${fmtMoney(offer.weekly)} for this loan.</p></details>` : ""}
   </div>`;
   button.disabled = LOAN_SUBMITTING || !offer.approved;
   return offer;
@@ -264,10 +307,6 @@ async function addTier(e) {
     minCreditScore: document.getElementById("tierCredit").value,
     checkAffordability: document.getElementById("tierBudget").checked
   };
-  if (Number(tier.min) >= Number(tier.max)) {
-    document.getElementById("tierMsg").innerHTML = `<div class="error-msg">The maximum amount needs to be more than the minimum.</div>`;
-    return false;
-  }
   const editingId = document.getElementById("addTierBtn").dataset.editingId;
   const button = document.getElementById("addTierBtn");
   if (button.disabled) return false;
@@ -276,10 +315,10 @@ async function addTier(e) {
     if (editingId) await updateLoanTier(CURRENT.classCode, editingId, tier);
     else await addLoanTier(CURRENT.classCode, tier);
     resetTierForm();
-    document.getElementById("tierMsg").innerHTML = '<div class="success-msg">Loan range saved.</div>';
-    await render();
+    showLoanMessage("tierMsg", true, "Loan range saved.");
+    await render(true).catch(() => {});
   } catch (err) {
-    document.getElementById("tierMsg").innerHTML = '<div class="error-msg">Couldn’t save the loan range. Please try again.</div>';
+    showLoanMessage("tierMsg", false, err instanceof LendingOfferError ? err.message : "Couldn’t save the loan range. Please try again.");
   } finally {
     button.disabled = false;
   }
@@ -295,9 +334,9 @@ function resetTierForm() {
 }
 
 async function editTier(id) {
-  const cls = await getClassCached(CURRENT.classCode);
-  const tier = (cls.loanTiers || []).find(t => t.id === id);
-  if (!tier) return;
+  const cls = await getClassCached(CURRENT.classCode).catch(() => null);
+  const tier = (cls?.loanTiers || []).find(t => t.id === id);
+  if (!tier) { showLoanMessage("tierMsg", false, "This loan range is unavailable. Reload the list and try again."); return; }
   document.getElementById("tierMin").value = tier.min;
   document.getElementById("tierMax").value = tier.max;
   document.getElementById("tierTerm").value = tier.termWeeks;
@@ -307,14 +346,29 @@ async function editTier(id) {
   document.getElementById("addTierBtn").dataset.editingId = id;
   document.getElementById("addTierBtn").innerHTML = "Save changes";
   document.getElementById("cancelTierBtn").classList.remove("hidden");
-  document.getElementById("addTierBtn").scrollIntoView({ behavior: "smooth", block: "center" });
+  document.getElementById("tierMin").focus();
 }
 
-async function removeTier(id) {
-  if (await t29Confirm("Remove this loan range?")) {
+async function removeTier(id, button) {
+  if (button.disabled) return;
+  button.disabled = true;
+  try {
+    if (!await t29Confirm("Remove this loan range?")) return;
     await removeLoanTier(CURRENT.classCode, id);
-    await render();
+    if (document.getElementById("addTierBtn").dataset.editingId === id) resetTierForm();
+    showLoanMessage("tierMsg", true, "Loan range removed.");
+    await render(true).catch(() => {});
+  } catch (error) {
+    showLoanMessage("tierMsg", false, error instanceof LendingOfferError ? error.message : "Couldn’t remove the loan range. Please try again.");
+  } finally {
+    button.disabled = false;
   }
+}
+
+function showLoanMessage(id, ok, text) {
+  const msg = document.getElementById(id);
+  msg.className = ok ? "success-msg" : "error-msg";
+  msg.textContent = text;
 }
 
 async function saveStudentLoanSettings(event) {
@@ -335,28 +389,37 @@ async function saveStudentLoanSettings(event) {
   }
 }
 
-async function saveMaxLoan() {
+async function saveMaxLoan(event) {
+  event.preventDefault();
+  const button = document.getElementById("saveMaxLoanBtn");
+  if (button.disabled) return;
   const amount = document.getElementById("maxLoanInput").value || 0;
   const count = document.getElementById("maxLoanCountInput").value || 0;
-  await Promise.all([
-    setMaxLoanAmount(CURRENT.classCode, amount),
-    setMaxLoanCount(CURRENT.classCode, count)
-  ]);
-  document.getElementById("maxLoanMsg").innerHTML = `<div class="success-msg">Saved!</div>`;
-  await render();
+  button.disabled = true;
+  try {
+    await saveLoanLimits(CURRENT.classCode, amount, count);
+    showLoanMessage("maxLoanMsg", true, "Borrowing limits saved.");
+    await render(true).catch(() => {});
+  } catch (error) {
+    showLoanMessage("maxLoanMsg", false, error instanceof LendingOfferError ? error.message : "Couldn’t save the borrowing limits. Please try again.");
+  } finally { button.disabled = false; }
 }
 
-async function saveLoanLifestylePenalty() {
+async function saveLoanLifestylePenalty(event) {
+  event.preventDefault();
+  const button = document.getElementById("saveLoanLifestyleBtn");
+  if (button.disabled) return;
   const enabled = document.getElementById("loanLifestyleEnabled").checked;
   const points = document.getElementById("loanLifestylePoints").value || 0;
   const perAmount = document.getElementById("loanLifestylePerAmount").value || 0;
-  if (enabled && (!(Number(points) > 0) || !(Number(perAmount) > 0))) {
-    document.getElementById("loanLifestyleMsg").innerHTML = `<div class="error-msg">Enter both a points value and an amount greater than zero to turn this on.</div>`;
-    return;
-  }
-  await setLoanLifestylePenalty(CURRENT.classCode, { enabled, points, perAmount });
-  document.getElementById("loanLifestyleMsg").innerHTML = `<div class="success-msg">Saved!</div>`;
-  await render();
+  button.disabled = true;
+  try {
+    await setLoanLifestylePenalty(CURRENT.classCode, { enabled, points, perAmount });
+    showLoanMessage("loanLifestyleMsg", true, "Lifestyle penalty saved.");
+    await render(true).catch(() => {});
+  } catch (error) {
+    showLoanMessage("loanLifestyleMsg", false, error instanceof LendingOfferError ? error.message : "Couldn’t save the lifestyle penalty. Please try again.");
+  } finally { button.disabled = false; }
 }
 
 async function takeLoanForm(e) {
@@ -369,37 +432,50 @@ async function takeLoanForm(e) {
   document.getElementById("takeLoanBtn").disabled = true;
   try {
     if (!await t29Confirm(`Borrow ${fmtMoney(amount)}? Aim to repay ${fmtMoney(offer.weekly)} a week for up to ${termLabel(offer.terms[1])}, starting this week. Estimated total: ${fmtMoney(offer.total)}.`)) return false;
-    const res = await takeLoan(CURRENT.username, CURRENT.classCode, amount, offer.terms);
+    const key = JSON.stringify([amount, offer.terms]);
+    if (LOAN_PENDING_REQUEST?.key !== key) LOAN_PENDING_REQUEST = { key, id: uid("loan") };
+    const res = await takeLoan(CURRENT.username, CURRENT.classCode, amount, offer.terms, LOAN_PENDING_REQUEST.id);
+    if (!res.uncertain) LOAN_PENDING_REQUEST = null;
     const box = document.getElementById("takeLoanMsg");
     box.className = res.ok ? "success-msg" : "error-msg";
     box.textContent = res.ok ? `Loan approved. You owe ${fmtMoney(res.owed)} so far. See My loans for your due date.` : res.error;
     if (res.ok) document.getElementById("loanAmount").value = "";
-    await render();
+    await render(true).catch(() => {});
     return false;
+  } catch (error) {
+    showLoanMessage("takeLoanMsg", false, "Couldn’t check the loan. Check your connection and try again.");
   } finally {
     LOAN_SUBMITTING = false;
     updateLoanPreview();
   }
 }
 
-async function repayLoanForm(e, loanId) {
+async function repayLoanForm(e, loanId, reviewedOwed) {
   e.preventDefault();
-  // Same guard as takeLoanForm above.
-  const btn = e.target.querySelector("button[type=submit]");
-  if (btn && btn.disabled) return false;
-  if (btn) btn.disabled = true;
+  if (LOAN_REPAYING.has(loanId)) return false;
+  const form = e.currentTarget;
+  const btn = form.querySelector("button[type=submit]"), input = form.querySelector("input");
+  LOAN_REPAYING.add(loanId);
+  input.disabled = btn.disabled = true;
   try {
-    const amount = document.getElementById(`repayAmount-${loanId}`).value;
-    const res = await repayLoan(CURRENT.username, loanId, amount);
-    if (!res.ok) {
-      document.getElementById(`repayMsg-${loanId}`).innerHTML = `<div class="error-msg">${res.error}</div>`;
-      return false;
+    const res = await repayLoan(CURRENT.username, loanId, input.value, reviewedOwed);
+    if (res.ok) {
+      const current = document.getElementById(input.id);
+      if (current) current.value = "";
     }
-    await render();
-    return false;
+    showLoanMessage("repayLoanMsg", res.ok, res.ok ? (res.fullyPaid ? "Loan paid off." : `Repayment saved. ${fmtMoney(res.owed)} still owed.`) : res.error);
+    if (res.ok || res.stale) await render(true).catch(() => {});
+  } catch (error) {
+    showLoanMessage("repayLoanMsg", false, "Couldn’t check the repayment. Check your connection and try again.");
   } finally {
-    if (btn) btn.disabled = false;
+    LOAN_REPAYING.delete(loanId);
+    const current = document.getElementById(input.id);
+    if (current) {
+      current.disabled = false;
+      current.form.querySelector("button[type=submit]").disabled = false;
+    }
   }
+  return false;
 }
 
 document.addEventListener("DOMContentLoaded", init);

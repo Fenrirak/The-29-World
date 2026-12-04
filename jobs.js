@@ -475,18 +475,18 @@ function buildTierRow(t, i, prefix) {
     </div>
     <div class="tier-form-fields">
       <div>
-        <label>Tier name</label>
-        <input type="text" class="tier-name-input" placeholder="e.g. Junior Librarian" value="${escapeHtml(t.name || "")}"
+        <label for="${prefix}-tier-name-${i}">Tier name</label>
+        <input id="${prefix}-tier-name-${i}" type="text" class="tier-name-input" placeholder="e.g. Junior Librarian" value="${escapeHtml(t.name || "")}"
           oninput="updateTierField('${prefix}', ${i}, 'name', this.value)">
       </div>
       <div>
-        <label>Wage per pay day ($)</label>
-        <input type="number" class="tier-wage-input" min="0" step="1" placeholder="0" value="${t.wage || ""}"
+        <label for="${prefix}-tier-wage-${i}">Wage per pay day ($)</label>
+        <input id="${prefix}-tier-wage-${i}" type="number" class="tier-wage-input" min="0" step="1" placeholder="0" value="${t.wage || ""}"
           oninput="updateTierField('${prefix}', ${i}, 'wage', this.value)">
       </div>
       <div class="tier-desc-wrap">
-        <label>Description (optional)</label>
-        <input type="text" class="tier-desc-input" placeholder="What does this tier do?" value="${escapeHtml(t.description || "")}"
+        <label for="${prefix}-tier-description-${i}">Description (optional)</label>
+        <input id="${prefix}-tier-description-${i}" type="text" class="tier-desc-input" placeholder="What does this tier do?" value="${escapeHtml(t.description || "")}"
           oninput="updateTierField('${prefix}', ${i}, 'description', this.value)">
       </div>
     </div>
@@ -1169,10 +1169,11 @@ async function applyForJob_data(classCode, jobId, studentUser, letter, cv, offer
     const snap = await t.get(classRef);
     if (!snap.exists) throw new Error("Class not found.");
     const cls = snap.data();
+    if (cls.archived || cls.cvDeletionPending) throw new Error("This class is no longer available for applications.");
     const job = (cls.jobs || []).find(j => j.id === jobId);
     if (!job?.tiers?.length) throw new Error("That job isn't open anymore.");
     const me = (await t.get(userRef)).data();
-    if (!me || me.role !== "student" || me.classCode !== classCode) throw new Error("Student account not found.");
+    if (!me || me.role !== "student" || me.classCode !== classCode || me.cvDeletionPending) throw new Error("Student account not found.");
     if (me.jobId === jobId) throw new Error("You already work in this job.");
     const auto = approvalModeFor(cls, "job") === "auto";
     const amount = jobStudentLoanRequired(job, me);
@@ -1198,7 +1199,6 @@ async function applyForJob_data(classCode, jobId, studentUser, letter, cv, offer
   });
   // Tell the teacher only when there is something for them to approve (best-effort; the application is already saved).
   if (!result.auto) await t29NotifyTeacher(classCode, "job", "req", result.jobTitle);
-  if (result.loanEntry) await recordReportActivity(studentUser, result.loanEntry);
   return { auto: result.auto, borrowed: result.loanEntry?.amount || 0 };
 }
 
@@ -1547,10 +1547,12 @@ function openLogQuiz() {
   if (!LOG_CTX) return;
   const { me, cls } = LOG_CTX, job = (cls.jobs || []).find(j => j.id === me.jobId);
   if (!job) return;
-  const view = jobQuizView(job, CURRENT.username, nzDateKey());
+  const date = nzDateKey();
+  const view = jobQuizView(job, CURRENT.username, date);
   if (!view.length) return;
   const st = jobLogStatus(me, job, cls), s = jobLogSettings(job);
-  QUIZ = { view, answers: {}, wrong: [], msg: "", done: false, busy: false, triesLeft: Math.max(0, s.attempts - (st.today ? st.today.tries : 0)) };
+  const shown = { jobId: job.id, date, questions: JSON.stringify(jobQuizToday(job, CURRENT.username, date)) };
+  QUIZ = { view, shown, answers: Object.create(null), wrong: [], msg: "", done: false, busy: false, triesLeft: Math.max(0, s.attempts - (st.today ? st.today.tries : 0)) };
   document.getElementById("logQuizModal").classList.remove("hidden");
   renderLogQuiz();
 }
@@ -1567,9 +1569,9 @@ function renderLogQuiz() {
   const qs = q.view.map((item, n) => {
     const bad = q.wrong.includes(item.id), id = escapeJsAttr(item.id), cur = q.answers[item.id];
     const input = item.type === "text"
-      ? `<input type="text" maxlength="120" autocomplete="off" placeholder="Type your answer" value="${escapeHtml(cur || "")}" ${q.done ? "disabled" : ""} oninput="setQuizAnswer('${id}', this.value, this)">`
+      ? `<input type="text" maxlength="120" autocomplete="off" aria-label="Answer to question ${n + 1}" placeholder="Type your answer" value="${escapeHtml(cur || "")}" ${q.done || q.busy ? "disabled" : ""} oninput="setQuizAnswer('${id}', this.value, this)">`
       : item.options.map(o => { const on = cur !== undefined && String(cur) === String(o.i);
-          return `<label class="quiz-option${on ? " chosen" : ""}"><input type="radio" name="lq-${escapeHtml(item.id)}" ${on ? "checked" : ""} ${q.done ? "disabled" : ""} onchange="setQuizAnswer('${id}', ${o.i}, this)"><span>${escapeHtml(o.text)}</span></label>`; }).join("");
+          return `<label class="quiz-option${on ? " chosen" : ""}"><input type="radio" name="lq-${escapeHtml(item.id)}" ${on ? "checked" : ""} ${q.done || q.busy ? "disabled" : ""} onchange="setQuizAnswer('${id}', ${o.i}, this)"><span>${escapeHtml(o.text)}</span></label>`; }).join("");
     return `<div class="quiz-question${bad ? " jl-wrong" : ""}"><p class="qtext">${n + 1}. ${escapeHtml(item.prompt)}</p>${input}${bad ? `<p class="jl-q-note">Not quite. Have another look.</p>` : ""}</div>`;
   }).join("");
   body.innerHTML = `${q.done ? "" : `<p class="muted-small" style="margin:0 0 14px;">Answer every question correctly to count today. ${jlPlural(q.triesLeft, "attempt")} left.</p>`}${qs}${q.msg}
@@ -1582,9 +1584,10 @@ async function submitLogQuiz() {
     q.msg = `<div class="error-msg">Answer every question before you submit.</div>`; renderLogQuiz(); return;
   }
   q.busy = true; q.msg = ""; renderLogQuiz();
-  const res = await jobQuizSubmit(CURRENT.username, CLASS_CODE, q.answers);
+  const res = await jobQuizSubmit(CURRENT.username, CLASS_CODE, q.answers, q.shown).catch(() => ({ ok: false, error: "Couldn’t record your answers. Check your connection and try again." }));
   q.busy = false;
-  if (!res.ok) { q.msg = `<div class="error-msg">${escapeHtml(res.error)}</div>`; renderLogQuiz(); return; }
+  if (QUIZ !== q) { if (res.ok) await render(); return; }
+  if (!res.ok) { q.done = !!res.changed; q.msg = `<div class="error-msg">${escapeHtml(res.error)}</div>`; renderLogQuiz(); return; }
   q.wrong = res.wrong; q.triesLeft = res.triesLeft;
   if (res.passed) { q.done = true; q.msg = `<div class="success-msg">All ${res.total} correct. Today's log is counted.</div>`; }
   else {

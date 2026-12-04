@@ -14,6 +14,7 @@ function budToggleDays() {
 function budRenderEditArea(v) {
   const bar = budEl("budEditBar"), e = BUD_EDIT;
   budEl("budEditStart").hidden = !!e;
+  budEl("budEditStart").disabled = budgetResetPending;
   budEl("budDisclosure").disabled = !!e;
   if (!e) {
     const has = !!BUD_ME?.budget?.edits;
@@ -21,6 +22,7 @@ function budRenderEditArea(v) {
     bar.innerHTML = '<div class="days-read-note"><span>' + text + '</span>' +
       (has ? '<button class="days-link" onclick="budResetAsk(true)">Reset to automatic</button>' : '') + '</div>' +
       (BUD_RESET_OPEN ? '<div class="days-reset"><strong>Restore the automatic plan?</strong><p>Choose which weeks to reset.</p><button class="btn small" onclick="budReset(\'week\')">This week only</button> <button class="btn small" onclick="budReset(\'future\')">This and future weeks</button> <button class="days-link" onclick="budResetAsk(false)">Never mind</button></div>' : '') + BUD_FLASH;
+    if (budgetResetPending) bar.querySelectorAll("button").forEach(button => { button.disabled = true; });
     return;
   }
   bar.innerHTML = '<div class="days-tools"><div><div class="days-eyebrow">Weekly planner</div><h3>Arrange your days</h3><p>Select a card to edit it. Drag to move it, or drop it outside Day by day to remove it.</p></div>' +
@@ -32,37 +34,46 @@ function budRenderEditArea(v) {
   budEl("budDone").onclick = () => budFinish(false);
   budEl("budCancel").onclick = () => budFinish(true);
   budEl("budUndoRemoval").onclick = () => budUndoRemoval();
-  budEl("budRetry").onclick = () => e.conflict ? budReopenLatest() : e.cancelFailed ? budFinish(true) : budFlush(e);
+  budEl("budRetry").onclick = () => e.conflict ? budReopenLatest() : e.cancelFailed ? budFinish(true) : e.weekExpired ? budReopenLatest() : budFlush(e);
   budBoardPaint(); budStatus(e);
 }
 function budEditStart() {
-  if (BUD_EDIT || !BUDGET_VIEW) return;
+  if (BUD_EDIT || !BUDGET_VIEW || budgetResetPending) return;
   const v = BUDGET_VIEW, saved = budgetEditsFor(BUD_ME.budget, v.weekStartKey) || {};
   const original = budClone(budgetEditSnapshot(BUD_ME.budget, v.weekStartKey));
   BUD_EDIT = { week: v.weekStartKey, today: v.todayKey, base: v.baseItems, scope: "week", original, expected: original,
     draft: budClone({ removed: v.removedKeys, added: v.customAdded, changes: saved.changes || [], order: saved.order || [] }),
     rev: 0, saved: 0, state: "ready", message: "", timer: null, flight: null, fieldError: "", locked: false, removals: [] };
-  BUD_FLASH = ""; BUD_RESET_OPEN = false;
+  BUD_FLASH = ""; BUD_RESET_OPEN = null;
   budSetDaysOpen(true); budRenderEditArea(v);
   budEl("budDone").focus({ preventScroll: true });
 }
 function budStatus(e) {
-  const msg = e.message || ({ready: "Changes save automatically", pending: "Waiting to autosave…", saving: "Saving changes…", saved: "All changes saved", restoring: "Restoring your original plan…"})[e.state];
+  if (BUD_EDIT !== e) return;
+  const expired = e.weekExpired && !e.cancelling && !e.cancelFailed;
+  const msg = (expired && "A new week has started. Reopen the planner for this week or cancel your edits.") || e.message ||
+    ({ready: "Changes save automatically", pending: "Waiting to autosave…", saving: "Saving changes…", saved: "All changes saved", restoring: "Restoring your original plan…"})[e.state];
   for (const id of ["budSaveStatus", "budDialogStatus"]) {
     const el = budEl(id);
-    const field = id === "budDialogStatus" && e.fieldError;
+    const field = !expired && id === "budDialogStatus" && e.fieldError;
     el.textContent = field || msg;
-    el.dataset.state = field ? "error" : e.state;
+    el.dataset.state = field || expired ? "error" : e.state;
   }
-  budEl("budRetry").hidden = e.state !== "error" || (!e.conflict && !e.cancelFailed && e.rev === e.saved);
-  budEl("budRetry").textContent = e.conflict ? "Reopen latest plan" : "Retry";
-  budEl("budDone").disabled = e.locked || e.conflict;
+  budEl("budRetry").hidden = e.locked || (!expired && (e.state !== "error" || (!e.conflict && !e.cancelFailed && e.rev === e.saved)));
+  budEl("budRetry").textContent = e.conflict ? "Reopen latest plan" : expired ? "Reopen current week" : "Retry";
+  budEl("budDone").disabled = e.locked || e.conflict || e.weekExpired;
   budEl("budCancel").disabled = e.locked;
-  budEl("budScope").disabled = e.locked || e.conflict;
+  budEl("budScope").disabled = e.locked || e.conflict || e.weekExpired;
+}
+function budExpireEdit(e) {
+  e.weekExpired = true;
+  clearTimeout(e.timer);
+  budStatus(e);
+  return false;
 }
 function budChanged() {
   const e = BUD_EDIT;
-  if (e.locked || e.conflict) return;
+  if (e.locked || e.conflict || e.weekExpired) return;
   e.rev++; e.state = "pending"; e.message = ""; e.cancelFailed = false;
   clearTimeout(e.timer); e.timer = setTimeout(() => budFlush(e), 425);
   budStatus(e);
@@ -70,9 +81,10 @@ function budChanged() {
 async function budFlush(e) {
   clearTimeout(e.timer);
   if (e.flight) return e.flight;
+  if (e.weekExpired || e.week !== budgetWeekStartKey()) return budExpireEdit(e);
   if (e.saved === e.rev || e.cancelling || e.conflict) return e.saved === e.rev;
   e.flight = (async () => {
-    while (!e.cancelling && e.saved !== e.rev) {
+    while (!e.cancelling && !e.weekExpired && e.saved !== e.rev) {
       const rev = e.rev, scope = e.scope, draft = budClone(e.draft);
       const checked = budgetValidateEdits({...BUDGET_VIEW, baseItems: e.base, weekStartKey: e.week}, BUD_ME, draft, scope);
       e.state = "saving"; e.message = ""; budStatus(e);
@@ -81,6 +93,7 @@ async function budFlush(e) {
         res = checked.errors.length ? {ok:false, errors:checked.errors} : await saveBudgetEdits(CURRENT.username, scope, draft, e.week, e);
       } catch (_) { res = {ok:false, errors:["Couldn't save. Check your connection and retry."]}; }
       if (!res.ok) {
+        if (res.weekChanged) return budExpireEdit(e);
         e.conflict = !!res.conflict;
         if (!e.conflict && e.rev !== rev) continue;
         e.state = "error"; e.message = "Not saved. " + res.errors.join(" "); budStatus(e); return false;
@@ -88,6 +101,7 @@ async function budFlush(e) {
       e.saved = rev; e.expected = budgetEditSnapshot(res.budget, e.week); e.wrote = true;
       budShowCommit(res);
     }
+    if (e.weekExpired) return false;
     e.state = "saved"; e.message = ""; budStatus(e); return true;
   })();
   try { return await e.flight; } finally { e.flight = null; }
@@ -122,7 +136,7 @@ function budLaneLabel(day) {
 }
 function budRemoveCard(key) {
   const e = BUD_EDIT;
-  if (!e || e.locked || e.conflict) return;
+  if (!e || e.locked || e.conflict || e.weekExpired) return;
   const rows = budRows(), item = rows.find(row => budgetBoardKey(row) === key);
   if (!item) return;
   const siblings = rows.filter(row => budLane(row) === budLane(item)).map(budgetBoardKey);
@@ -141,7 +155,12 @@ function budRemoveCard(key) {
 }
 function budUndoRemoval(entry = BUD_EDIT?.removals.at(-1)) {
   const e = BUD_EDIT;
-  if (!entry || !e || e.locked || e.conflict || e.dragging) return;
+  if (!entry || !e || e.locked || e.conflict || e.weekExpired || e.dragging) return;
+  if (entry.custom && e.draft.added.length >= BUDGET_MAX_CUSTOM) {
+    e.message = "Remove another personal item before restoring this one.";
+    budStatus(e);
+    return;
+  }
   e.removals.splice(e.removals.indexOf(entry), 1);
   if (entry.custom) e.draft.added.splice(entry.index, 0, entry.custom);
   else e.draft.removed = e.draft.removed.filter(key => key !== entry.sourceKey);
@@ -159,7 +178,7 @@ function budUndoRemoval(entry = BUD_EDIT?.removals.at(-1)) {
 }
 document.addEventListener("keydown", ev => {
   if (!(ev.ctrlKey || ev.metaKey) || ev.altKey || ev.shiftKey || ev.key.toLowerCase() !== "z" || ev.defaultPrevented) return;
-  if (!BUD_EDIT?.removals.length || BUD_EDIT.locked || BUD_EDIT.conflict || BUD_EDIT.dragging || budEl("budItemDialog").open) return;
+  if (!BUD_EDIT?.removals.length || BUD_EDIT.locked || BUD_EDIT.conflict || BUD_EDIT.weekExpired || BUD_EDIT.dragging || budEl("budItemDialog").open) return;
   if (ev.target.isContentEditable || ev.target.closest?.("input, textarea, select, [role=textbox]")) return;
   ev.preventDefault();
   budUndoRemoval();
@@ -187,7 +206,7 @@ function budBoardPaint() {
   if (gone.length) board.insertAdjacentHTML("beforeend", '<div class="days-removed"><strong>Removed from plan</strong>' + gone.map(i =>
     '<button class="days-link" data-restore="' + budEsc(i.key) + '">Restore ' + budEsc(i.label) + '</button>').join('') + '</div>');
   board.onclick = ev => {
-    if (!BUD_EDIT || e.locked || e.conflict || e.ignoreClick) return;
+    if (!BUD_EDIT || e.locked || e.conflict || e.weekExpired || e.ignoreClick) return;
     const b = ev.target.closest("button"); if (!b) return;
     if (b.dataset.remove) budRemoveCard(b.dataset.remove);
     else if (b.dataset.restore) {
@@ -223,7 +242,7 @@ function budMove(key, day, before) {
 }
 function budDragStart(ev) {
   const card = ev.target.closest(".days-card"), e = BUD_EDIT;
-  if (!card || !e || e.locked || e.conflict || e.dragging || !ev.isPrimary || ev.button !== 0 || (ev.pointerType === "touch" && !ev.target.closest(".days-grip"))) return;
+  if (!card || !e || e.locked || e.conflict || e.weekExpired || e.dragging || !ev.isPrimary || ev.button !== 0 || (ev.pointerType === "touch" && !ev.target.closest(".days-grip"))) return;
   const key = card.dataset.key, from = Number(card.closest(".days-lane").dataset.day), sx = ev.clientX, sy = ev.clientY;
   const wrap = card.closest(".days-card-wrap"), rect = wrap.getBoundingClientRect();
   const grabX = sx - rect.left, grabY = sy - rect.top;
@@ -274,7 +293,7 @@ function budDragStart(ev) {
     // Touch initially captures the grip. Its capture loss bubbles when the card takes over.
     if (v.type === "lostpointercapture" && v.target !== card) return;
     if (v.type === "keydown" && v.key !== "Escape") return;
-    const dropped = active && v.type === "pointerup" && BUD_EDIT === e && !e.locked && !e.conflict;
+    const dropped = active && v.type === "pointerup" && BUD_EDIT === e && !e.locked && !e.conflict && !e.weekExpired;
     if (dropped) { x = v.clientX; y = v.clientY; target(); }
     document.removeEventListener("pointermove",move); document.removeEventListener("pointerup",end); document.removeEventListener("pointercancel",end);
     document.removeEventListener("keydown",end); window.removeEventListener("blur",end); card.removeEventListener("lostpointercapture",end);
@@ -325,7 +344,7 @@ function budOpenItem(key, day) {
   const remove = budEl("budRemoveItem");
   remove.hidden = fresh;
   function sync(ev) {
-    if (e.locked || e.conflict) return false;
+    if (e.locked || e.conflict || e.weekExpired) return false;
     if (ev?.target === days) positions(false);
     const label = name.value.trim(), value = amount.valueAsNumber, category = form.elements.budCat.value;
     if (!label || !amount.validity.valid) {

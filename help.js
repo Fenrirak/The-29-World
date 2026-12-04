@@ -33,6 +33,15 @@
   }
 
   query.addEventListener("input", filterHelp);
+  document.getElementById("helpArticles").addEventListener("click", event => {
+    if (event.defaultPrevented || event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const link = event.target.closest('a[href^="#"]');
+    const section = link && document.getElementById(link.hash.slice(1));
+    if (!section?.hidden) return;
+    // Reveal the destination before the browser follows its fragment link.
+    query.value = "";
+    filterHelp();
+  });
   search.hidden = false;
   filterHelp();
 })();

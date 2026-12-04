@@ -1,13 +1,14 @@
 let CURRENT, ALL_CLASSES = [], NC_MODE = "new", SHARE_CODE = null;
+let CLASS_GRID_READ = 0, SHARE_READ = 0, OPENING_CLASS = false;
 
 function fmtDate(ts) {
   if (!ts) return "Unknown date";
-  return new Date(ts).toLocaleDateString("en-NZ", { day: "numeric", month: "short", year: "numeric" });
+  return new Date(ts).toLocaleDateString("en-NZ", { timeZone: "Pacific/Auckland", day: "numeric", month: "short", year: "numeric" });
 }
 
 function showMsg(text, ok) {
   document.getElementById("msg").innerHTML = text
-    ? `<div class="${ok ? "success-msg" : "error-msg"}">${text}</div>` : "";
+    ? `<div class="${ok ? "success-msg" : "error-msg"}">${escapeHtml(text)}</div>` : "";
 }
 
 async function init() {
@@ -42,7 +43,10 @@ async function loanInterestForMyClasses() {
 }
 
 async function render() {
-  ALL_CLASSES = await getTeacherClasses(CURRENT.username);
+  const read = ++CLASS_GRID_READ;
+  const classes = await getTeacherClasses(CURRENT.username);
+  if (read !== CLASS_GRID_READ) return;
+  ALL_CLASSES = classes;
   paintClassGrid();
   // PERF: archive any class nobody has used for 3 months (there's no server, so this is
   // where it happens) AFTER the classes are on screen, not before. The grid is only
@@ -108,11 +112,18 @@ function paintClassGrid() {
 }
 
 async function openClass(code) {
+  if (OPENING_CLASS) return;
+  OPENING_CLASS = true;
   showMsg("");
-  const res = await switchActiveClass(CURRENT.username, code);
-  if (!res.ok) { showMsg(res.error, false); return; }
-  sessionStorage.setItem("t29-class-opened", "1");
-  window.location.href = "teacher.html";
+  try {
+    const res = await switchActiveClass(CURRENT.username, code);
+    if (!res.ok) { showMsg(res.error, false); return; }
+    try { sessionStorage.setItem("t29-class-opened", "1"); } catch { /* the class was already switched */ }
+    window.location.href = "teacher.html";
+  } catch (err) {
+    console.warn("Could not open class", err);
+    showMsg("Couldn't open the class. Check your connection and try again.", false);
+  } finally { OPENING_CLASS = false; }
 }
 
 async function joinCoTeachClick() {
@@ -156,8 +167,14 @@ async function toggleArchive(code, currentlyArchived, name) {
     ? `Reopen "${name}"? Students will be able to use it again right away.`
     : `Archive "${name}"? Students won't be able to do anything in this class until it's reopened. They'll be able to view it read-only if you let them, but nothing will be lost. You can reopen it any time.`;
   if (!await t29Confirm(question)) return;
-  await setClassArchived(code, !currentlyArchived);
-  await render();
+  try {
+    const result = await setClassArchived(code, !currentlyArchived);
+    if (!result.ok) { showMsg(result.error, false); return; }
+    await render();
+  } catch (err) {
+    console.warn("Could not change class archive state", err);
+    showMsg("Couldn't refresh the class archive status. Check your connection and reload this page.", false);
+  }
 }
 
 async function deleteClassClick(code, name) {
@@ -175,6 +192,7 @@ async function deleteClassClick(code, name) {
 }
 
 async function openShareModal(code, name) {
+  const read = ++SHARE_READ;
   SHARE_CODE = code;
   document.getElementById("shareModalClassName").textContent = name;
   document.getElementById("shareLinkArea").classList.add("hidden");
@@ -184,8 +202,9 @@ async function openShareModal(code, name) {
 
   try {
     const res = await getOrCreateTemplateShare(code, CURRENT.username);
+    if (read !== SHARE_READ) return;
     if (!res.ok) {
-      document.getElementById("shareModalMsg").innerHTML = `<div class="error-msg">${res.error}</div>`;
+      document.getElementById("shareModalMsg").innerHTML = `<div class="error-msg">${escapeHtml(res.error)}</div>`;
       return;
     }
     const link = new URL("import-template.html?token=" + encodeURIComponent(res.token), window.location.href).href;
@@ -194,12 +213,14 @@ async function openShareModal(code, name) {
     document.getElementById("shareModalMsg").innerHTML = "";
   } catch (err) {
     console.error("getOrCreateTemplateShare failed:", err);
+    if (read !== SHARE_READ) return;
     document.getElementById("shareModalMsg").innerHTML =
-      `<div class="error-msg">Couldn't generate a share link right now (${err && err.message ? err.message : "unknown error"}). Please try again.</div>`;
+      `<div class="error-msg">Couldn't generate a share link right now. Please try again.</div>`;
   }
 }
 
 function closeShareModal() {
+  SHARE_READ++;
   document.getElementById("shareTemplateModal").classList.add("hidden");
   SHARE_CODE = null;
 }
@@ -222,10 +243,19 @@ async function copyShareLink() {
 }
 
 async function stopSharing() {
-  if (!SHARE_CODE) return;
+  const code = SHARE_CODE, read = SHARE_READ;
+  if (!code) return;
   if (!await t29Confirm("Stop sharing this class? The current link will stop working. You can share it again anytime, which creates a brand new link.")) return;
-  await revokeTemplateShare(SHARE_CODE, CURRENT.username);
-  closeShareModal();
+  if (read !== SHARE_READ) return;
+  try {
+    const result = await revokeTemplateShare(code, CURRENT.username);
+    if (read !== SHARE_READ) return;
+    if (result.ok) closeShareModal();
+    else document.getElementById("shareModalMsg").innerHTML = `<div class="error-msg">${escapeHtml(result.error)}</div>`;
+  } catch (err) {
+    console.warn("Could not revoke template share", err);
+    if (read === SHARE_READ) document.getElementById("shareModalMsg").innerHTML = `<div class="error-msg">Couldn't turn off sharing. Check your connection and try again.</div>`;
+  }
 }
 
 function updateNewClassBaseSetup() {
@@ -277,6 +307,7 @@ function closeNewClassModal() {
 async function submitNewClass(e) {
   e.preventDefault();
   const btn = document.getElementById("ncSubmitBtn");
+  if (btn.disabled) return false;
   const name = document.getElementById("ncName").value.trim();
   btn.disabled = true;
   try {
@@ -287,11 +318,11 @@ async function submitNewClass(e) {
         ? await createClassFromBaseTemplate(CURRENT.username, name, document.getElementById("ncTerms").value)
         : await createClassForTeacher(CURRENT.username, name);
     if (!res.ok) {
-      document.getElementById("ncMsg").innerHTML = `<div class="error-msg">${res.error}</div>`;
+      document.getElementById("ncMsg").innerHTML = `<div class="error-msg">${escapeHtml(res.error)}</div>`;
       btn.disabled = false;
       return false;
     }
-    sessionStorage.setItem("t29-class-opened", "1");
+    try { sessionStorage.setItem("t29-class-opened", "1"); } catch { /* the class was already created */ }
     window.location.href = "teacher.html?welcome=1";
   } catch (err) {
     document.getElementById("ncMsg").innerHTML = `<div class="error-msg">Something went wrong. Please try again.</div>`;
@@ -335,7 +366,7 @@ async function submitDeleteAccount(e) {
   msg.innerHTML = `<p class="muted-small">Deleting… please keep this page open.</p>`;
   try {
     const res = await t29DeleteTeacherAccount(CURRENT.username, password);
-    if (!res.ok) { msg.innerHTML = `<div class="error-msg">${res.error}</div>`; btn.disabled = false; return false; }
+    if (!res.ok) { msg.innerHTML = `<div class="error-msg">${escapeHtml(res.error)}</div>`; btn.disabled = false; return false; }
     if (res.warning) alert(res.warning);
     window.location.href = "login.html";
   } catch (err) {

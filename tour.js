@@ -56,7 +56,7 @@ const T29_TOURS = {
     { target: ["#hStudents"], card: true, title: "Students",
       text: "Everyone who's joined. Give each student a job here, tick off their job task each week, and open a student to see their full profile." },
     { target: ["#payDayBtn"], title: "Pay day",
-      text: "Wages are paid automatically on your class's pay day, to students whose job task you've ticked. This button runs it now." },
+      text: "Opening the class on its scheduled pay day processes wages for students whose job task you've ticked. This button runs pay day now." },
     { target: ["#hAdjust"], card: true, title: "Quick transactions",
       text: "Give a bonus or a fine to one student, with a reason they'll see." },
     { target: ["#hSettings"], card: true, title: "Class settings",
@@ -74,7 +74,7 @@ const T29_TOURS = {
   ]
 };
 
-let T29_TOUR = null; // { id, steps, index, username } while a tour is open
+let T29_TOUR = null;
 
 function _t29TourKey(tourId, username) {
   return "t29_tour_" + tourId + "_" + (username || "anon");
@@ -100,7 +100,8 @@ function t29MaybeStartTour(tourId, user) {
   window.T29_TOUR_USER = user.username;
   if (_t29TourSeen(tourId, user.username)) return;
   const isNewAccount = new URLSearchParams(window.location.search).get("welcome") === "1";
-  if (isNewAccount) {
+  const activeModal = document.activeElement?.closest('dialog[open], [role="dialog"][aria-modal="true"]');
+  if (isNewAccount && !activeModal) {
     t29StartTour(tourId);
   } else {
     _t29OfferTour(tourId);
@@ -137,12 +138,13 @@ function t29StartTour(tourId) {
   if (!allSteps) return;
   // Steps marked keyboard:true only make sense on a computer with a keyboard.
   const steps = allSteps.filter(st => !st.keyboard || (typeof t29HasKeyboard === "function" && t29HasKeyboard()));
+  const returnFocus = T29_TOUR?.returnFocus || document.activeElement;
   t29EndTour(false);
   const offer = document.getElementById("t29TourOffer");
   if (offer) offer.remove();
   if (typeof sbSetDrawerOpen === "function") sbSetDrawerOpen(false);
   T29_TOUR = {
-    id: tourId, steps, index: 0,
+    id: tourId, steps, index: 0, returnFocus,
     username: window.T29_TOUR_USER || (typeof T29_SESSION_USERNAME !== "undefined" ? T29_SESSION_USERNAME : null)
   };
 
@@ -169,8 +171,8 @@ function t29StartTour(tourId) {
     else if (act === "back") _t29TourGo(T29_TOUR.index - 1);
     else if (act === "next") _t29TourGo(T29_TOUR.index + 1);
   });
+  layer.addEventListener("keydown", _t29TourKeys);
   document.body.appendChild(layer);
-  document.addEventListener("keydown", _t29TourKeys, true);
   window.addEventListener("resize", _t29TourReposition);
   window.addEventListener("scroll", _t29TourReposition, { passive: true });
   _t29TourGo(0);
@@ -178,19 +180,36 @@ function t29StartTour(tourId) {
 
 function t29EndTour(markSeen) {
   const layer = document.getElementById("t29Tour");
+  const restoreFocus = markSeen && layer?.contains(document.activeElement);
+  const returnFocus = T29_TOUR?.returnFocus;
   if (layer) layer.remove();
-  document.removeEventListener("keydown", _t29TourKeys, true);
   window.removeEventListener("resize", _t29TourReposition);
   window.removeEventListener("scroll", _t29TourReposition);
   if (T29_TOUR && markSeen) _t29TourMarkSeen(T29_TOUR.id, T29_TOUR.username);
   T29_TOUR = null;
+  if (restoreFocus) {
+    const candidate = [returnFocus, document.getElementById("settingsBtn"), document.querySelector(".sb-hamburger")]
+      .find(el => el && el !== document.body && !el.closest("[inert]") && _t29TourVisible(el));
+    candidate?.focus({ preventScroll: true });
+  }
 }
 
 function _t29TourKeys(e) {
   if (!T29_TOUR) return;
-  if (e.key === "Escape") { e.preventDefault(); t29EndTour(true); }
-  else if (e.key === "ArrowRight") { e.preventDefault(); _t29TourGo(T29_TOUR.index + 1); }
-  else if (e.key === "ArrowLeft") { e.preventDefault(); _t29TourGo(T29_TOUR.index - 1); }
+  if (e.key === "Tab") {
+    const controls = [...e.currentTarget.querySelectorAll("button")].filter(el => el.getClientRects().length);
+    const edge = e.shiftKey ? controls[0] : controls.at(-1);
+    if (document.activeElement === edge) {
+      e.preventDefault();
+      (e.shiftKey ? controls.at(-1) : controls[0])?.focus();
+    }
+    return;
+  }
+  if (e.metaKey || e.ctrlKey || e.altKey || !["Escape", "ArrowRight", "ArrowLeft"].includes(e.key)) return;
+  e.preventDefault();
+  e.stopPropagation();
+  if (e.key === "Escape") t29EndTour(true);
+  else _t29TourGo(T29_TOUR.index + (e.key === "ArrowRight" ? 1 : -1));
 }
 
 // Is this element actually on screen right now (not hidden, not zero-size,
@@ -225,16 +244,6 @@ function _t29TourGo(i) {
   if (!T29_TOUR) return;
   if (i < 0) return;
   if (i >= T29_TOUR.steps.length) { t29EndTour(true); return; }
-  // Skip a step whose element simply isn't on this page (e.g. no bell for
-  // a teacher), unless it's meant to be a centred card anyway.
-  const dir = i >= T29_TOUR.index ? 1 : -1;
-  while (i >= 0 && i < T29_TOUR.steps.length) {
-    const s = T29_TOUR.steps[i];
-    if (!s.target || _t29TourTarget(s)) break;
-    i += dir;
-  }
-  if (i < 0) i = 0;
-  if (i >= T29_TOUR.steps.length) { t29EndTour(true); return; }
   T29_TOUR.index = i;
   const step = T29_TOUR.steps[i];
   const layer = document.getElementById("t29Tour");
@@ -268,21 +277,22 @@ function _t29TourReposition() {
   const card = layer.querySelector(".t29-tour-card");
   const el = step.target ? _t29TourTarget(step) : null;
   const vw = document.documentElement.clientWidth, vh = window.innerHeight, pad = 8, gap = 12;
+  const r = el?.getBoundingClientRect();
 
-  if (!el) {
+  if (!r || r.bottom <= 0 || r.top >= vh) {
     spot.classList.add("hidden");
     shade.classList.remove("hidden");
     card.classList.add("centered");
     card.style.left = card.style.top = "";
     return;
   }
-  const r = el.getBoundingClientRect();
   shade.classList.add("hidden"); // the spotlight's own shadow darkens the rest of the page
   spot.classList.remove("hidden");
-  spot.style.left = Math.max(4, r.left - pad) + "px";
-  spot.style.top = Math.max(4, r.top - pad) + "px";
-  spot.style.width = Math.min(vw - 8, r.width + pad * 2) + "px";
-  spot.style.height = Math.min(vh - 8, r.height + pad * 2) + "px";
+  const spotLeft = Math.max(4, r.left - pad), spotTop = Math.max(4, r.top - pad);
+  spot.style.left = spotLeft + "px";
+  spot.style.top = spotTop + "px";
+  spot.style.width = Math.max(0, Math.min(vw - 4, r.right + pad) - spotLeft) + "px";
+  spot.style.height = Math.max(0, Math.min(vh - 4, r.bottom + pad) - spotTop) + "px";
 
   card.classList.remove("centered");
   const cw = card.offsetWidth, ch = card.offsetHeight;

@@ -3,6 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="referrer" content="no-referrer">
 <meta name="robots" content="noindex">
 <script>
 (function(){
@@ -39,7 +40,7 @@
 <link rel="manifest" href="manifest.json">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <meta name="theme-color" content="#1f2b44">
-<link rel="stylesheet" href="style.css?v=0cd32fef">
+<link rel="stylesheet" href="style.css?v=a4186f55">
 <link rel="preconnect" href="https://www.gstatic.com" crossorigin>
 <link rel="dns-prefetch" href="https://www.gstatic.com">
 <link rel="preconnect" href="https://firestore.googleapis.com" crossorigin>
@@ -86,6 +87,8 @@ if(k.indexOf('role-teacher')>-1){var l=nav.querySelector('a[data-module="budget"
 <main>
   <div class="card" style="max-width:520px;margin:40px auto;">
 
+    <p id="stateLoading" class="muted-small" role="status">Opening the class template…</p>
+
     <div id="stateError" class="hidden" style="text-align:center;">
       <div style="font-size:var(--fs-6xl);margin-bottom:8px;" id="errorIcon"></div>
       <h1>Can't open this link</h1>
@@ -112,7 +115,7 @@ if(k.indexOf('role-teacher')>-1){var l=nav.querySelector('a[data-module="budget"
         <p class="muted-small">Jobs, properties, side hustles, the store, random events, tax rates and every other class setting from the shared class will be copied over. It won't affect the class it came from, and no students or activity history come with it.</p>
         <button class="btn gold" style="width:100%;justify-content:center;margin-top:6px;" type="submit" id="importSubmitBtn">Create my class</button>
       </form>
-      <div id="importMsg"></div>
+      <div id="importMsg" role="status"></div>
     </div>
 
   </div>
@@ -132,15 +135,15 @@ if(k.indexOf('role-teacher')>-1){var l=nav.querySelector('a[data-module="budget"
 </footer>
 
 <script type="module" src="firebase-init.js?v=d7bdcd49"></script>
-<script defer src="icons.js?v=434561ec"></script>
-<script defer src="offline.js?v=22128dca"></script>
-<script defer src="data-core.js?v=bff2a7e0"></script>
-<script defer src="data-money.js?v=3dbcc41d"></script>
-<script defer src="data-life.js?v=b1c57345"></script>
-<script defer src="data-property.js?v=0c1a0c05"></script>
-<script defer src="data-markets.js?v=dd8b9459"></script>
-<script defer src="import-template.js?v=09fc00cf"></script>
-<script defer src="policy-config.js?v=c8b41560"></script>
-<script defer src="policy-notice.js?v=f766cfb0"></script>
+<script defer src="icons.js?v=38daf39d"></script>
+<script defer src="offline.js?v=5c36136d"></script>
+<script defer src="data-core.js?v=b7822cbf"></script>
+<script defer src="data-money.js?v=e241aa70"></script>
+<script defer src="data-life.js?v=3f28972a"></script>
+<script defer src="data-property.js?v=51432f77"></script>
+<script defer src="data-markets.js?v=13f13428"></script>
+<script defer src="import-template.js?v=36824f43"></script>
+<script defer src="policy-config.js?v=14f39683"></script>
+<script defer src="policy-notice.js?v=5c2ec6c8"></script>
 </body>
 </html>

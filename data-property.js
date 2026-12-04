@@ -18,6 +18,14 @@
    own group of 1 (see groupIdOf below), so nothing breaks for them. */
 function groupIdOf(prop) { return prop.groupId || prop.id; }
 
+function propertyBalanceAfter(balance, change) {
+  const current = Math.round(Number(balance ?? 0) * 100);
+  const delta = Math.round(Number(change) * 100);
+  const total = current + delta;
+  if (![current, delta, total].every(Number.isSafeInteger)) throw new Error("INVALID_BALANCE");
+  return total / 100;
+}
+
 async function addProperty(classCode, prop) {
   const classRef = classesCol().doc(classCode);
   const qty = Math.max(1, Math.floor(Number(prop.quantity)) || 1);
@@ -132,7 +140,7 @@ async function updateProperty(classCode, propId, updates) {
     const day = DAY_NAMES.includes(updates.rentDay) ? updates.rentDay : "Fri";
     const rentChanges = units.filter(p => p.occupancy === "rented" && (rent !== p.rentPerWeek || day !== p.rentDay));
     // Settle accrued rent at its old rate before the new terms take effect.
-    changed.payouts = [];
+    const entries = [];
     const credits = new Map();
     for (const prop of rentChanges) {
       const due = !cls.archived && pendingPropertyRent(prop, editDateKey);
@@ -140,7 +148,7 @@ async function updateProperty(classCode, propId, updates) {
       if (!due) continue;
       prop.rentLastWeekPaid = due.week;
       prop.rentLastPaidDate = due.dueDate;
-      changed.payouts.push({ owner: prop.owner, name: prop.name, amount: due.amount, weeks: due.weeks });
+      entries.push(propertyRentEntry(prop, due));
       credits.set(prop.owner, (credits.get(prop.owner) || 0) + due.amount);
     }
     const owners = await Promise.all([...credits.keys()].map(async owner => {
@@ -150,7 +158,8 @@ async function updateProperty(classCode, propId, updates) {
       return { owner, ref, user: snapshot.data() };
     }));
     for (const { owner, ref, user } of owners) {
-      if (user.role !== "teacher") t.update(ref, { balance: Math.round((user.balance + credits.get(owner)) * 100) / 100 });
+      if (user.role !== "teacher") t.update(ref, { balance: propertyBalanceAfter(user.balance, credits.get(owner)),
+        ...reportFieldsForLedger(user, owner, cls.txns, entries.filter(entry => entry.to === owner)) });
     }
     units.forEach(prop => {
       prop.groupId = gid;
@@ -205,14 +214,14 @@ async function updateProperty(classCode, propId, updates) {
         cls.properties = cls.properties.filter(p => !removeIds.has(p.id));
       }
     }
-    t.update(classRef, { properties: cls.properties });
+    t.update(classRef, { properties: cls.properties,
+      ...(entries.length ? { txns: appendBudgetLedger(t, classRef, cls, entries) } : {}) });
     if (changed) {
       changed.after = { name: target.name, price: target.price, rentPerWeek: target.rentPerWeek, rentDay: target.rentDay,
                         comfort: target.comfort, livingBonusStars: target.livingBonusStars || 0 };
     }
   });
   if (changed && changed.after && changed.owners.length) {
-    for (const paid of changed.payouts) await logPropertyRent(classCode, paid);
     const b = changed.before, a = changed.after, parts = [];
     if (a.name !== b.name) parts.push(`renamed to ${a.name}`);
     if (a.price !== b.price) parts.push(`value ${fmtMoney(b.price)} → ${fmtMoney(a.price)}`);
@@ -470,6 +479,15 @@ async function t29NotifyPropertyRun(classCode, m) {
 // only — see kiwiSaverFirstHomeInfo in data-money.js). It pays as much of
 // the deposit (or the whole price, buying outright) as it can, and their
 // cash pays the rest.
+function propertyPurchaseQuote(cls, prop) {
+  const price = Number(prop.price);
+  const taxedPrice = applyTaxToExpense(cls, "property", price).total;
+  return { price, taxedPrice, mortgageWeeks: Number(prop.mortgageWeeks) || 0,
+    fixedRate: Number(prop.mortgageInterestRate) || 0, variableRate: Number(prop.variableRate) || 0,
+    variableMin: Number(prop.variableRateMin) || 0, variableMax: Number(prop.variableRateMax) || 0,
+    breakFee: Math.max(0, Number(cls.propertyBreakFee) || 0), mortgageDay: cls.mortgageDay || "Fri" };
+}
+
 async function buyProperty(username, classCode, propId, financed, depositAmount, opts) {
   const useKiwiSaver = !!(opts && opts.useKiwiSaver);
   const userRef = usersCol().doc(username);
@@ -484,12 +502,16 @@ async function buyProperty(username, classCode, propId, financed, depositAmount,
       if (!userSnap.exists || !classSnap.exists) throw new Error("NOT_FOUND");
       const user = userSnap.data();
       const cls = withNewModuleDefaults(classSnap.data());
+      if (cls.archived || cls.cvDeletionPending) throw new Error("READ_ONLY");
       // Make sure this week's variable rate is in place before it's locked
       // into (or read for) anyone's mortgage — it's written with the rest.
       advanceVariableRates(cls, false);
       const prop = cls.properties.find(p => p.id === propId);
       if (!prop) throw new Error("NOT_FOUND");
       if (prop.owner) throw new Error("TAKEN");
+      const liveQuote = propertyPurchaseQuote(cls, prop);
+      if (opts?.expectedQuote && Object.keys(opts.expectedQuote).some(key => opts.expectedQuote[key] !== liveQuote[key])) throw new Error("STALE_QUOTE");
+      if (!(liveQuote.price >= 0) || !Number.isSafeInteger(Math.round(liveQuote.taxedPrice * 100))) throw new Error("INVALID_PRICE");
       propName = prop.name;
       const lifeVid = user.role === "teacher" ? "" : ((opts && opts.lifeVoucherId) || "");
       if (lifeVid && !lifeFindVoucher(user, "property", lifeVid)) throw new Error("LIFEV");
@@ -499,6 +521,7 @@ async function buyProperty(username, classCode, propId, financed, depositAmount,
       const { total: taxedPrice, taxAmount: tax } = applyTaxToExpense(cls, "property", discountedPropPrice);
       taxAmount = tax;
       const isTeacher = user.role === "teacher";
+      let userUpdate;
       // How much KiwiSaver can put in, and the student's KiwiSaver after it
       // has (written below, in this same transaction, only if it's used).
       let kiwiAvailable = 0, ksAfter = null;
@@ -522,8 +545,11 @@ async function buyProperty(username, classCode, propId, financed, depositAmount,
       // bought it" gain/loss against later, once the price keeps drifting
       // day to day. See propertyGainSinceBought in property.js.
       prop.purchasePrice = Math.round(taxedPrice * 100) / 100;
+      prop.rentSinceDate = null;
+      prop.rentLastPaidDate = null;
+      const requestedDeposit = Math.round(Number(depositAmount) * 100) / 100;
       // A deposit (including any voucher) can cover the entire purchase.
-      if (financed && prop.mortgageWeeks > 0 && taxedPrice > 0 && !(Number(depositAmount) >= taxedPrice)) {
+      if (financed && prop.mortgageWeeks > 0 && taxedPrice > 0 && !(requestedDeposit >= taxedPrice)) {
         if (wantVariable && !variableRateOffered(prop)) throw new Error("NO_VARIABLE");
         // Deposit is now student-chosen in dollars, not a fixed 10% — but
         // 10% of the taxed price is still the floor, and the full price is
@@ -531,7 +557,7 @@ async function buyProperty(username, classCode, propId, financed, depositAmount,
         // Clamped here, not just in the UI, so a missing/bad/too-low value
         // from the client can never produce a mortgage under the minimum.
         const minDeposit = Math.round(taxedPrice * 0.1 * 100) / 100;
-        let depositAmt = Number(depositAmount);
+        let depositAmt = requestedDeposit;
         if (!Number.isFinite(depositAmt)) depositAmt = minDeposit;
         depositAmt = Math.min(taxedPrice, Math.max(minDeposit, depositAmt));
         deposit = Math.round(depositAmt * 100) / 100;
@@ -562,7 +588,7 @@ async function buyProperty(username, classCode, propId, financed, depositAmount,
         prop.occupancy = null; prop.rentLastWeekPaid = null;
         prop.sublet = null; // a new owner never inherits someone else's tenant or rental listing
         mortgaged = true;
-        if (!isTeacher) t.update(userRef, Object.assign({ balance: Math.round((user.balance - (deposit - fromKiwi)) * 100) / 100 }, kiwiUpdate, lifeUpd));
+        userUpdate = { balance: Math.round((user.balance - (deposit - fromKiwi)) * 100) / 100, ...kiwiUpdate, ...lifeUpd };
       } else {
         const kiwiUpdate = takeFromKiwi(taxedPrice);
         if (!isTeacher && user.balance < taxedPrice - fromKiwi) throw new Error("BROKE");
@@ -571,23 +597,28 @@ async function buyProperty(username, classCode, propId, financed, depositAmount,
         prop.occupancy = null; prop.rentLastWeekPaid = null;
         prop.sublet = null; // a new owner never inherits someone else's tenant or rental listing
         cashPaid = Math.round((taxedPrice - fromKiwi) * 100) / 100;
-        if (!isTeacher) t.update(userRef, Object.assign({ balance: Math.round((user.balance - cashPaid) * 100) / 100 }, kiwiUpdate, lifeUpd));
+        userUpdate = { balance: Math.round((user.balance - cashPaid) * 100) / 100, ...kiwiUpdate, ...lifeUpd };
       }
-      t.update(classRef, { properties: cls.properties });
+      const kiwiNote = fromKiwi > 0 ? ` (${fmtMoney(fromKiwi)} from KiwiSaver)` : "";
+      const note = mortgaged ? `Bought (mortgaged${boughtVariable ? ", variable rate" : ""}): ${propName}: ${fmtMoney(deposit)} deposit${kiwiNote}`
+        : `Bought outright: ${propName}${kiwiNote}`;
+      const entry = buildLedgerEntry({ type: "property-buy", from: username, fromKiwi,
+        amount: mortgaged ? Math.round((deposit - fromKiwi) * 100) / 100 : cashPaid,
+        note: note + (taxAmount > 0 ? ` (incl. ${fmtMoney(taxAmount)} tax)` : "") });
+      if (!isTeacher) t.update(userRef, { ...userUpdate, ...reportFieldsForLedger(user, username, cls.txns, [entry]) });
+      t.update(classRef, { properties: cls.properties, txns: appendBudgetLedger(t, classRef, cls, [entry]) });
     });
   } catch (e) {
     if (e.message === "TAKEN") return { ok: false, error: "Someone already bought that property." };
+    if (e.message === "STALE_QUOTE") return { ok: false, stale: true, error: "The purchase details changed. Review the updated property terms before choosing again." };
+    if (e.message === "READ_ONLY") return { ok: false, error: "This class is read-only." };
+    if (e.message === "INVALID_PRICE") return { ok: false, error: "The property price is invalid. Ask your teacher to check the listing." };
     if (e.message === "BROKE") return { ok: false, error: useKiwiSaver ? "You don't have enough money for that, even with your KiwiSaver." : "You don't have enough money for that." };
     if (e.message === "NO_KIWI") return { ok: false, error: "You can't use your KiwiSaver for this property." };
     if (e.message === "NO_VARIABLE") return { ok: false, error: "A variable-rate mortgage isn't offered on this property any more. Please pick again." };
     if (e.message === "LIFEV") return { ok: false, error: "That life voucher isn't available any more (already used this week?). Pick another or none." };
     return { ok: false, error: "Something went wrong. Please try again." };
   }
-  // `mortgaged`, not `financed`: asking for a mortgage on a listing that
-  // doesn't offer one buys it outright, and is logged as that. The amount
-  // is the CASH that left their account; KiwiSaver's part is in the note.
-  const kiwiNote = fromKiwi > 0 ? ` (${fmtMoney(fromKiwi)} from KiwiSaver)` : "";
-  await logTxn(classCode, { type: "property-buy", from: username, fromKiwi, amount: mortgaged ? Math.round((deposit - fromKiwi) * 100) / 100 : cashPaid, note: (mortgaged ? `Bought (mortgaged${boughtVariable ? ", variable rate" : ""}): ${propName}: ${fmtMoney(deposit)} deposit${kiwiNote}` : `Bought outright: ${propName}${kiwiNote}`) + (taxAmount > 0 ? ` (incl. ${fmtMoney(taxAmount)} tax)` : "") });
   return { ok: true, fromKiwi, mortgaged, deposit, mortgageType: boughtVariable ? "variable" : "fixed" };
 }
 // Sells a property back to the class. The owner is paid whatever the
@@ -602,57 +633,74 @@ async function buyProperty(username, classCode, propId, financed, depositAmount,
 // negative if the debts being cleared exceed the market price; that's
 // simply taken out of the owner's balance rather than blocked, so a
 // student can always get out from under a mortgage they can no longer
-// afford. Returns the full breakdown so property.js's confirmation popup
-// (see openSellModal) can show a student or teacher exactly what a sale
-// will do *before* it's confirmed — the popup previews these same numbers
-// itself, but this is the one place that actually charges anyone.
-async function sellProperty(classCode, propId) {
+// afford. The confirmation and the transaction use the same quote.
+function propertySaleQuote(cls, prop, today = nzDateKey()) {
+  const marketPrice = Number(prop.price);
+  const mortgagePayoff = prop.mortgage ? mortgageWeekAmount(prop.mortgage).balanceBefore : 0;
+  const classFee = Math.max(0, Number(cls.propertyBreakFee) || 0);
+  const variable = isVariableMortgage(prop.mortgage);
+  const breakFee = prop.mortgage && !variable ? classFee : 0;
+  const payout = Math.round((marketPrice - mortgagePayoff - breakFee) * 100) / 100;
+  const due = cls.archived ? null : pendingPropertyRent(prop, today);
+  return {
+    marketPrice, mortgagePayoff, breakFee, payout, rentCredit: due?.amount || 0,
+    hasMortgage: !!prop.mortgage, breakFeeWaived: variable && classFee > 0,
+    tenant: prop.sublet?.tenant || null
+  };
+}
+
+async function sellProperty(classCode, propId, expectedOwner, expectedQuote) {
   const classRef = classesCol().doc(classCode);
-  let owner = null, propName = "", marketPrice = 0, mortgagePayoff = 0, breakFee = 0, payout = 0, blocked = false;
-  await fdb.runTransaction(async (t) => {
-    owner = null; blocked = false;
+  return fdb.runTransaction(async (t) => {
     const snap = await t.get(classRef);
-    if (!snap.exists) return;
+    if (!snap.exists) return { ok: false, error: "The class could not be found." };
     const cls = withNewModuleDefaults(snap.data());
+    if (cls.archived || cls.cvDeletionPending) return { ok: false, error: "This class is read-only." };
     const prop = cls.properties.find(p => p.id === propId);
-    if (!prop || !prop.owner) return;
+    const student = t29SessionStudent();
+    if (!prop?.owner || (expectedOwner && expectedOwner !== prop.owner) || (student && student !== prop.owner))
+      return { ok: false, error: "The owner of this property has changed. Review the listing before trying again." };
     // A teacher repossessing it is never blocked — only the student
     // selling their own while a big event has it at risk.
-    if (t29SessionStudent() === prop.owner && pendingBigEventFor(cls, prop.owner, "property", prop.id)) { blocked = true; return; }
-    const ownerRef = usersCol().doc(prop.owner);
-    const ownerSnap = await t.get(ownerRef);
-    if (!ownerSnap.exists) throw new Error("OWNER_NOT_FOUND");
-    const ownerData = ownerSnap.data();
-    owner = prop.owner;
-    propName = prop.name;
-    marketPrice = prop.price;
-    if (prop.mortgage) {
-      mortgagePayoff = mortgageWeekAmount(prop.mortgage).balanceBefore;
-      // Break fees are the price of leaving a FIXED rate early; a variable
-      // mortgage can be cleared any time without one.
-      breakFee = isVariableMortgage(prop.mortgage) ? 0 : Math.max(0, Number(cls.propertyBreakFee) || 0);
+    if (student === prop.owner && pendingBigEventFor(cls, prop.owner, "property", prop.id)) return { ok: false, error: BIG_EVENT_BLOCK_MESSAGE };
+    const today = nzDateKey();
+    const quote = propertySaleQuote(cls, prop, today);
+    const { marketPrice, mortgagePayoff, breakFee, payout, rentCredit } = quote;
+    if (![marketPrice, mortgagePayoff, breakFee, payout, rentCredit].every(val => Number.isSafeInteger(Math.round(val * 100))))
+      return { ok: false, error: "The property payout is invalid." };
+    if (expectedQuote && Object.keys(quote).some(key => quote[key] !== expectedQuote[key])) {
+      return { ok: false, stale: true, error: "The sale details changed. Review the updated amounts and confirm again." };
     }
-    payout = Math.round((marketPrice - mortgagePayoff - breakFee) * 100) / 100;
+    const owner = prop.owner;
+    const ownerRef = usersCol().doc(owner);
+    const ownerSnap = await t.get(ownerRef);
+    if (!ownerSnap.exists) return { ok: false, error: "The property owner's account could not be found." };
+    const ownerData = ownerSnap.data();
+    if (ownerData.cvDeletionPending || (ownerData.role === "student" && ownerData.classCode && ownerData.classCode !== classCode))
+      return { ok: false, error: "The owner's account is no longer available in this class." };
+    const breakdown = mortgagePayoff > 0
+      ? ` (market price ${fmtMoney(marketPrice)} minus ${fmtMoney(mortgagePayoff)} mortgage payoff${breakFee > 0 ? ` and ${fmtMoney(breakFee)} break fee` : ""})`
+      : "";
+    const due = pendingPropertyRent(prop, today);
+    const entries = [buildLedgerEntry({ type: "property-sell", to: owner, amount: payout, note: `Sold back: ${prop.name}${breakdown}` })];
+    if (due) entries.push(propertyRentEntry(prop, due));
     prop.owner = null;
     prop.mortgage = null;
     prop.occupancy = null;
     prop.rentLastWeekPaid = null;
+    prop.rentSinceDate = null;
+    prop.rentLastPaidDate = null;
     prop.purchasePrice = null;
     // Repossession/sell-back also ends any classmate rental in progress —
     // there's no owner left for the tenant to be renting from.
     prop.sublet = null;
     if (ownerData.role !== "teacher" || payout > 0) {
-      t.update(ownerRef, { balance: Math.round(((Number(ownerData.balance) || 0) + payout) * 100) / 100 });
+      t.update(ownerRef, { balance: propertyBalanceAfter(ownerData.balance, payout + rentCredit),
+        ...reportFieldsForLedger(ownerData, owner, cls.txns, entries) });
     }
-    t.update(classRef, { properties: cls.properties });
+    t.update(classRef, { properties: cls.properties, txns: appendBudgetLedger(t, classRef, cls, entries) });
+    return { ok: true, ...quote };
   });
-  if (blocked) return { ok: false, error: BIG_EVENT_BLOCK_MESSAGE };
-  if (!owner) return { ok: false };
-  const breakdown = mortgagePayoff > 0
-    ? ` (market price ${fmtMoney(marketPrice)} minus ${fmtMoney(mortgagePayoff)} mortgage payoff${breakFee > 0 ? ` and ${fmtMoney(breakFee)} break fee` : ""})`
-    : "";
-  await logTxn(classCode, { type: "property-sell", to: owner, amount: payout, note: `Sold back: ${propName}${breakdown}` });
-  return { ok: true, marketPrice, mortgagePayoff, breakFee, payout };
 }
 // The one and only way a mortgage installment is ever paid: the student
 // pays this week's installment themselves. Nothing in this app ever
@@ -729,13 +777,16 @@ async function payMortgage(username, classCode, propId, useCard) {
       const weekAmt = mortgageWeekAmount(prop.mortgage);
       amt = weekAmt.total;
       payRes = cardPayInTxn(user, cls, amt, { useCard: false }); // cash only (throws BROKE)
-      t.update(userRef, Object.assign({ balance: Math.round((user.balance - payRes.cash) * 100) / 100 }, payRes.card > 0 ? { creditCard: user.creditCard } : {}));
       prop.mortgage.principalRemaining = Math.max(0, Math.round((weekAmt.balanceBefore - weekAmt.principal) * 100) / 100);
       prop.mortgage.weeksLeft -= 1;
       prop.mortgage.lastWeekPaid = weekKey;
       remainingAfter = prop.mortgage.principalRemaining > 0 ? prop.mortgage.weeksLeft : 0;
       if (remainingAfter <= 0) prop.mortgage = null;
-      t.update(classRef, { properties: cls.properties });
+      const entry = buildLedgerEntry({ type: "mortgage", from: username, amount: amt,
+        note: `Mortgage payment: ${propName}` + (remainingAfter <= 0 ? ". Paid off!" : "") });
+      t.update(userRef, { balance: Math.round((user.balance - payRes.cash) * 100) / 100,
+        ...reportFieldsForLedger(user, username, cls.txns, [entry]) });
+      t.update(classRef, { properties: cls.properties, txns: appendBudgetLedger(t, classRef, cls, [entry]) });
     });
   } catch (e) {
     if (e.message === "WRONG_DAY") return { ok: false, error: "You can pay your mortgage from its due day until the end of that week." };
@@ -746,7 +797,6 @@ async function payMortgage(username, classCode, propId, useCard) {
     if (e.message === "NOT_FOUND") return { ok: false, error: "That mortgage couldn't be found." };
     return { ok: false, error: "Something went wrong. Please try again." };
   }
-  await logTxn(classCode, { type: "mortgage", from: username, amount: amt, note: `Mortgage payment: ${propName}` + (payRes.card > 0 ? " (credit card)" : "") + (remainingAfter <= 0 ? ". Paid off!" : "") });
   return { ok: true, amount: amt, fullyPaid: remainingAfter <= 0 };
 }
 
@@ -945,7 +995,6 @@ async function payExtraMortgage(username, classCode, propId, amount, payOff) {
       if (amt > owed + 0.005) throw new Error("TOO_MUCH");
       amt = Math.min(amt, owed);
       const payRes = cardPayInTxn(user, cls, amt, { useCard: false }); // cash only (throws BROKE)
-      t.update(userRef, Object.assign({ balance: Math.round((user.balance - payRes.cash) * 100) / 100 }, payRes.card > 0 ? { creditCard: user.creditCard } : {}));
       paid = amt;
       const left = Math.round((owed - amt) * 100) / 100;
       if (left <= 0) {
@@ -962,7 +1011,11 @@ async function payExtraMortgage(username, classCode, propId, amount, payOff) {
         balanceAfter = left;
         weeksLeftAfter = m.weeksLeft;
       }
-      t.update(classRef, { properties: cls.properties });
+      const entry = buildLedgerEntry({ type: "mortgage-extra", from: username, amount: paid,
+        note: `Extra mortgage repayment (variable): ${propName}` + (cleared ? ". Paid off!" : "") });
+      t.update(userRef, { balance: Math.round((user.balance - payRes.cash) * 100) / 100,
+        ...reportFieldsForLedger(user, username, cls.txns, [entry]) });
+      t.update(classRef, { properties: cls.properties, txns: appendBudgetLedger(t, classRef, cls, [entry]) });
     });
   } catch (e) {
     if (e.message === "NOT_VARIABLE") return { ok: false, error: "Extra repayments are only available on variable-rate mortgages." };
@@ -973,7 +1026,6 @@ async function payExtraMortgage(username, classCode, propId, amount, payOff) {
     if (e.message === "NOT_FOUND") return { ok: false, error: "That mortgage couldn't be found." };
     return { ok: false, error: "Something went wrong. Please try again." };
   }
-  await logTxn(classCode, { type: "mortgage-extra", from: username, amount: paid, note: `Extra mortgage repayment (variable): ${propName}` + (cleared ? ". Paid off!" : "") });
   return { ok: true, amount: paid, fullyPaid: cleared, balanceAfter, weeksLeft: weeksLeftAfter };
 }
 
@@ -981,8 +1033,10 @@ async function payExtraMortgage(username, classCode, propId, amount, payOff) {
 // the same way chronologically (2026-W9 < 2026-W10), which a plain string
 // comparison gets wrong ("2026-W9" > "2026-W10" lexically).
 function weekKeyOrder(key) {
-  const [y, w] = key.split("-W").map(Number);
-  return y * 100 + w;
+  const match = typeof key === "string" && /^(\d{4})-W(\d{1,2})$/.exec(key);
+  const week = Number(match?.[2]);
+  // An undated legacy record can show the current cycle, but cannot establish a missed prior one.
+  return week > 0 && week <= 53 ? Number(match[1]) * 100 + week : Infinity;
 }
 
 // Which ISO week the most recently-passed mortgage due day falls in —
@@ -1071,6 +1125,7 @@ async function resolveMortgageOverdue(classCode, propId) {
       const classSnap = await t.get(classRef);
       if (!classSnap.exists) throw new Error("NOT_FOUND");
       const cls = withNewModuleDefaults(classSnap.data());
+      if (cls.archived || cls.cvDeletionPending) throw new Error("READ_ONLY");
       const prop = cls.properties.find(p => p.id === propId);
       if (!prop || !prop.mortgage || prop.mortgage.weeksLeft <= 0) throw new Error("NOT_FOUND");
       const overdueWeekKey = overdueMortgageWeekKey(prop, cls);
@@ -1078,19 +1133,21 @@ async function resolveMortgageOverdue(classCode, propId) {
       propName = prop.name;
       ownerUsername = prop.owner;
       const weekAmt = mortgageWeekAmount(prop.mortgage);
-      prop.mortgage.principalRemaining = Math.max(0, Math.round((weekAmt.balanceBefore - prop.mortgage.weeklyPayment) * 100) / 100);
+      prop.mortgage.principalRemaining = propertyBalanceAfter(weekAmt.balanceBefore, -weekAmt.principal);
       prop.mortgage.weeksLeft -= 1;
       prop.mortgage.lastWeekPaid = overdueWeekKey;
-      remainingAfter = prop.mortgage.weeksLeft;
+      remainingAfter = prop.mortgage.principalRemaining > 0 ? prop.mortgage.weeksLeft : 0;
       if (remainingAfter <= 0) prop.mortgage = null;
-      t.update(classRef, { properties: cls.properties });
+      const entry = buildLedgerEntry({ type: "mortgage", from: ownerUsername,
+        note: `Mortgage payment marked as resolved by teacher, no charge: ${propName}` + (remainingAfter <= 0 ? ". Paid off!" : "") });
+      t.update(classRef, { properties: cls.properties, txns: appendBudgetLedger(t, classRef, cls, [entry]) });
     });
   } catch (e) {
     if (e.message === "NOT_OVERDUE") return { ok: false, error: "This mortgage isn't currently overdue." };
     if (e.message === "NOT_FOUND") return { ok: false, error: "That mortgage couldn't be found." };
+    if (e.message === "READ_ONLY") return { ok: false, error: "This class is read-only." };
     return { ok: false, error: "Something went wrong. Please try again." };
   }
-  await logTxn(classCode, { type: "mortgage", from: ownerUsername, note: `Mortgage payment marked as resolved by teacher, no charge: ${propName}` + (remainingAfter <= 0 ? ". Paid off!" : "") });
   await t29NotifyStudents(classCode, { to: ownerUsername, icon: "house", tone: "mint",
     title: `Your teacher cleared your overdue mortgage payment for ${propName}`,
     body: remainingAfter <= 0 ? "No money was taken, and your mortgage is now fully paid off." : "No money was taken from you for that payment.", href: "property.html" });
@@ -1142,34 +1199,42 @@ async function setPropertyOccupancy(username, classCode, propId, occupancy) {
   }
   const classRef = classesCol().doc(classCode);
   const userRef = usersCol().doc(username);
-  let propName = "", moveCost = 0, unchanged = false;
   try {
     await fdb.runTransaction(async (t) => {
       const snap = await t.get(classRef);
       const userSnap = await t.get(userRef);
       if (!snap.exists || !userSnap.exists) throw new Error("NOT_FOUND");
       const cls = withNewModuleDefaults(snap.data());
+      if (cls.archived || cls.cvDeletionPending) throw new Error("READ_ONLY");
       const user = userSnap.data();
       const prop = cls.properties.find(p => p.id === propId);
       if (!prop) throw new Error("NOT_FOUND");
       if (prop.owner !== username) throw new Error("NOT_OWNER");
-      propName = prop.name;
-      moveCost = 0;
-      unchanged = prop.occupancy === occupancy;
-      if (unchanged) return;
+      if (prop.occupancy === occupancy) return;
       if (prop.sublet) throw new Error("SUBLET");
       // Choosing to live here is only an actual "move" if they weren't
       // already living here (re-confirming the same choice is a no-op, and
       // costs nothing). Choosing "rented" is never a move-in — it's the
       // owner opting out of living somewhere, never opting into it — so it
       // never touches the one-home guard, the daily cooldown, or the cost.
-      if (occupancy === "living" && prop.occupancy !== "living") {
-        moveCost = chargeMoveOrThrow(t, userRef, username, user, cls, propId);
+      const move = occupancy === "living" ? propertyMoveOrThrow(username, user, cls, propId) : null;
+      const moveCost = move?.cost || 0;
+      const due = pendingPropertyRent(prop, nzDateKey());
+      if (due) prop.rentLastPaidDate = due.dueDate;
+      const entries = [];
+      if (!t29SvActive()) {
+        if (due) entries.push(propertyRentEntry(prop, due));
+        entries.push(buildLedgerEntry({ type: "property-occupancy", from: username, amount: moveCost,
+          note: occupancy === "living" ? `Moved into: ${prop.name}` + (moveCost > 0 ? ` (paid ${fmtMoney(moveCost)} moving cost)` : "")
+            : `Started renting out: ${prop.name}` }));
       }
+      if (move?.update) t.update(userRef, { ...move.update,
+        balance: propertyBalanceAfter(move.update.balance, due?.amount || 0),
+        ...reportFieldsForLedger(user, username, cls.txns, entries) });
       prop.occupancy = occupancy;
       if (occupancy === "rented") prop.rentSinceDate = nzDateKey();
       prop.rentLastWeekPaid = null;
-      t.update(classRef, { properties: cls.properties });
+      t.update(classRef, { properties: cls.properties, txns: appendBudgetLedger(t, classRef, cls, entries) });
     });
   } catch (e) {
     if (e.message === "NOT_OWNER") return { ok: false, error: "You don't own that property." };
@@ -1177,16 +1242,9 @@ async function setPropertyOccupancy(username, classCode, propId, occupancy) {
     if (e.message === "ALREADY_HOUSED") return { ok: false, error: "You're already living somewhere else. Move out of that first." };
     if (e.message === "MOVED_TODAY") return { ok: false, error: "You've already moved house today. Try again tomorrow." };
     if (e.message === "BROKE_MOVE") return { ok: false, error: "You can't afford the moving cost right now." };
+    if (e.message === "READ_ONLY") return { ok: false, error: "This class is read-only." };
     return { ok: false, error: "Something went wrong. Please try again." };
   }
-  if (unchanged) return { ok: true };
-  await logTxn(classCode, {
-    type: "property-occupancy", from: username,
-    amount: occupancy === "living" ? moveCost : 0,
-    note: occupancy === "living"
-      ? `Moved into: ${propName}` + (moveCost > 0 ? ` (paid ${fmtMoney(moveCost)} moving cost)` : "")
-      : `Started renting out: ${propName}`
-  });
   return { ok: true };
 }
 
@@ -1194,26 +1252,31 @@ async function setPropertyOccupancy(username, classCode, propId, occupancy) {
 // never skips a rent day. Older listings with no start or payment record
 // can establish their first payment only in the current week.
 function pendingPropertyRent(prop, todayKey) {
-  if (!prop.owner || prop.occupancy !== "rented" || !(prop.rentPerWeek > 0)) return null;
+  const rate = Number(prop.rentPerWeek);
+  if (!prop.owner || prop.occupancy !== "rented" || !(rate > 0) || !Number.isFinite(rate)) return null;
+  const validDate = key => typeof key === "string" && /^\d{4}-\d{2}-\d{2}$/.test(key)
+    && new Date(dateKeyToUTC(key)).toISOString().slice(0, 10) === key;
+  const rentSince = validDate(prop.rentSinceDate) ? prop.rentSinceDate : null;
   const today = new Date(dateKeyToUTC(todayKey));
   const dueDay = DAY_NAMES.indexOf(prop.rentDay || "Fri");
   if (dueDay < 0) return null;
   const dueDate = dateKeyPlusDays(todayKey, -((today.getUTCDay() - dueDay + 7) % 7));
   const week = isoWeekKey(new Date(dateKeyToUTC(dueDate)));
   const previousGap = isoWeeksBetween(prop.rentLastWeekPaid, week);
-  let weeks = previousGap ?? (prop.rentSinceDate ? Infinity : Number(week === isoWeekKey(today)));
-  if (prop.rentSinceDate) weeks = Math.min(weeks, 1 + Math.floor(daysBetweenKeys(prop.rentSinceDate, dueDate) / 7));
-  if (prop.rentLastPaidDate) {
+  let weeks = previousGap ?? (rentSince ? Infinity : Number(week === isoWeekKey(today)));
+  if (rentSince) weeks = Math.min(weeks, 1 + Math.floor(daysBetweenKeys(rentSince, dueDate) / 7));
+  if (validDate(prop.rentLastPaidDate)) {
     // This stamp survives occupancy switches, including a same-day re-let.
     const paidWeek = isoWeekKey(new Date(dateKeyToUTC(prop.rentLastPaidDate)));
     weeks = Math.min(weeks, isoWeeksBetween(paidWeek, week));
   }
-  return weeks > 0 ? { weeks, week, dueDate, amount: Math.round(weeks * prop.rentPerWeek * 100) / 100 } : null;
+  const cents = Math.round(weeks * rate * 100);
+  return weeks > 0 && cents > 0 && Number.isSafeInteger(cents) ? { weeks, week, dueDate, amount: cents / 100 } : null;
 }
 
-function logPropertyRent(classCode, paid) {
-  return logTxn(classCode, { type: "property-rent", to: paid.owner, amount: paid.amount,
-    note: `Weekly rent received: ${paid.name}${paid.weeks > 1 ? ` (${paid.weeks} weeks)` : ""}` });
+function propertyRentEntry(prop, due) {
+  return buildLedgerEntry({ type: "property-rent", to: prop.owner, amount: due.amount,
+    note: `Weekly rent received: ${prop.name}${due.weeks > 1 ? ` (${due.weeks} weeks)` : ""}` });
 }
 
 async function processPropertyRent(classCode) {
@@ -1252,17 +1315,16 @@ async function processPropertyRent(classCode) {
         const amt = due.amount;
         liveProp.rentLastWeekPaid = due.week;
         liveProp.rentLastPaidDate = due.dueDate;
-        t.update(classRef, { properties: liveCls.properties });
+        const entry = propertyRentEntry(liveProp, due);
+        t.update(classRef, { properties: liveCls.properties, txns: appendBudgetLedger(t, classRef, liveCls, [entry], time) });
         if (ownerData.role !== "teacher") {
-          t.update(ownerRef, { balance: Math.round((ownerData.balance + amt) * 100) / 100 });
+          t.update(ownerRef, { balance: propertyBalanceAfter(ownerData.balance, amt),
+            ...reportFieldsForLedger(ownerData, liveProp.owner, liveCls.txns, [entry]) });
         }
-        return { amount: amt, owner: liveProp.owner, weeks: due.weeks, name: liveProp.name };
+        return true;
       });
     } catch (e) { paid = null; /* refused or contended: nothing moved, so nothing is logged; tries again next load */ }
-    if (paid) {
-      await logPropertyRent(classCode, paid);
-      ran++;
-    }
+    if (paid) ran++;
   }
   return ran;
 }
@@ -1429,26 +1491,22 @@ async function setPropertyBreakFee(classCode, fee) {
 //   - ALREADY_HOUSED: the student is currently living somewhere else
 //   - MOVED_TODAY: the student already moved house once today
 //   - BROKE_MOVE: the student can't afford the moving cost
-// On success, queues (via t.update) the balance debit and today's move
-// date onto the student's own doc, and returns the amount charged (for
-// the caller's transaction log message) — teachers are exempt from both
-// the cooldown and the cost, same as they're exempt from other costs.
-function chargeMoveOrThrow(t, userRef, username, user, cls, excludePropId) {
-  if (user.role === "teacher") return 0;
+// On success, returns the account change for the caller to commit with the
+// move and its receipt. Teachers are exempt from the cooldown and cost.
+function propertyMoveOrThrow(username, user, cls, excludePropId) {
+  if (user.role === "teacher") return { cost: 0, update: null };
   const home = currentHomeOf(cls, username);
   // Callers pass the property id being moved into so a no-op re-selection
   // of the home they're already living in isn't treated as a fresh move.
   if (home && !(excludePropId && home.prop.id === excludePropId)) {
     throw new Error("ALREADY_HOUSED");
   }
-  if (user.lastMoveDate === nzDateKey()) throw new Error("MOVED_TODAY");
+  const lastMoveDate = nzDateKey();
+  if (user.lastMoveDate === lastMoveDate) throw new Error("MOVED_TODAY");
   const cost = Math.max(0, Number(cls.movingCost) || 0);
-  if (cost > 0 && (user.balance || 0) < cost) throw new Error("BROKE_MOVE");
-  t.update(userRef, {
-    lastMoveDate: nzDateKey(),
-    balance: Math.round(((user.balance || 0) - cost) * 100) / 100
-  });
-  return cost;
+  const balance = propertyBalanceAfter(user.balance, -cost);
+  if (cost > 0 && balance < 0) throw new Error("BROKE_MOVE");
+  return { cost, update: { lastMoveDate, balance } };
 }
 
 // Whether a tenanted sublet has run long enough to satisfy the minimum
@@ -1457,9 +1515,10 @@ function chargeMoveOrThrow(t, userRef, username, user, cls, excludePropId) {
 // can, via teacherEndSublet). Measured in real elapsed time from move-in
 // rather than calendar weeks, same idea as a real lease term.
 function leaseMinWeeksElapsed(sublet) {
-  if (!sublet || !sublet.tenant || !sublet.leaseStartTs) return true;
-  const elapsedMs = Date.now() - sublet.leaseStartTs;
-  return elapsedMs >= (sublet.minWeeks || 0) * 7 * 24 * 60 * 60 * 1000;
+  if (!sublet || !sublet.tenant) return true;
+  const start = Number(sublet.leaseStartTs), weeks = Number(sublet.minWeeks);
+  if (!(start > 0) || !Number.isFinite(start) || !(weeks > 0) || !Number.isFinite(weeks)) return true;
+  return trustedNow().getTime() - start >= weeks * 7 * 24 * 60 * 60 * 1000;
 }
 
 // Owner: lists an owned, tenant-free property up for rent to classmates,
@@ -1567,13 +1626,13 @@ async function cancelSublet(username, classCode, propId) {
 async function claimSublet(username, classCode, propId) {
   const classRef = classesCol().doc(classCode);
   const userRef = usersCol().doc(username);
-  let propName = "", ownerUsername = "", moveCost = 0;
   try {
     await fdb.runTransaction(async (t) => {
       const snap = await t.get(classRef);
       const userSnap = await t.get(userRef);
       if (!snap.exists || !userSnap.exists) throw new Error("NOT_FOUND");
       const cls = withNewModuleDefaults(snap.data());
+      if (cls.archived || cls.cvDeletionPending) throw new Error("READ_ONLY");
       const user = userSnap.data();
       const pr = cls.propertyRentals;
       if (!pr.enabled) throw new Error("OFF");
@@ -1585,14 +1644,16 @@ async function claimSublet(username, classCode, propId) {
       // Claiming a sublet is always a move into somewhere new — there's no
       // "re-confirm the place I'm already in" case here (that's tenantMoveOut
       // then a fresh claim), so no excludePropId.
-      moveCost = chargeMoveOrThrow(t, userRef, username, user, cls, null);
-      propName = prop.name;
-      ownerUsername = prop.owner;
+      const move = propertyMoveOrThrow(username, user, cls, null);
+      const entries = t29SvActive() ? [] : [buildLedgerEntry({ type: "property-occupancy", from: username, amount: move.cost,
+        note: `Moved in as a tenant: ${prop.name} (renting from ${prop.owner})` + (move.cost > 0 ? `. Paid ${fmtMoney(move.cost)} moving cost` : "") })];
       prop.sublet.tenant = username;
-      prop.sublet.leaseStartTs = Date.now();
-      prop.sublet.leaseStartWeekKey = isoWeekKey();
+      const now = trustedNow();
+      prop.sublet.leaseStartTs = now.getTime();
+      prop.sublet.leaseStartWeekKey = isoWeekKey(now);
       prop.sublet.rentLastWeekPaid = null;
-      t.update(classRef, { properties: cls.properties });
+      if (move.update) t.update(userRef, { ...move.update, ...reportFieldsForLedger(user, username, cls.txns, entries) });
+      t.update(classRef, { properties: cls.properties, txns: appendBudgetLedger(t, classRef, cls, entries) });
     });
   } catch (e) {
     if (e.message === "OFF") return { ok: false, error: "Renting to classmates is switched off for your class right now." };
@@ -1603,9 +1664,9 @@ async function claimSublet(username, classCode, propId) {
     if (e.message === "MOVED_TODAY") return { ok: false, error: "You've already moved house today. Try again tomorrow." };
     if (e.message === "BROKE_MOVE") return { ok: false, error: "You can't afford the moving cost right now." };
     if (e.message === "NOT_FOUND") return { ok: false, error: "That listing couldn't be found." };
+    if (e.message === "READ_ONLY") return { ok: false, error: "This class is read-only." };
     return { ok: false, error: "Something went wrong. Please try again." };
   }
-  await logTxn(classCode, { type: "property-occupancy", to: username, amount: moveCost, note: `Moved in as a tenant: ${propName} (renting from ${ownerUsername})` + (moveCost > 0 ? `. Paid ${fmtMoney(moveCost)} moving cost` : "") });
   return { ok: true };
 }
 
@@ -1710,6 +1771,12 @@ function lastDueWeekKeyForDay(dayName) {
   return isoWeekKey(new Date(dateKeyToUTC(lastDueDateKey)));
 }
 
+function propertyLeaseStartWeek(lease) {
+  if (Number.isFinite(weekKeyOrder(lease.leaseStartWeekKey))) return lease.leaseStartWeekKey;
+  const start = new Date(Number(lease.leaseStartTs));
+  return start.getTime() > 0 ? isoWeekKey(start) : null;
+}
+
 // The ISO week key of this sublet's currently-unpaid rent cycle, or null if
 // there isn't one right now — same "look back to the most recently-passed
 // due day" logic as overdueMortgageWeekKey, just keyed to the property's
@@ -1720,14 +1787,15 @@ function overdueSubletRentWeekKey(prop, cls) {
   const weekKey = isoWeekKey();
   // The move-in week is free (payTenantRent refuses it), so a tenant who
   // moved in after this week's due day doesn't owe it — same as school rentals.
-  if (sublet.leaseStartWeekKey === weekKey) return null;
+  const startWeek = propertyLeaseStartWeek(sublet);
+  if (startWeek === weekKey) return null;
   if (sublet.rentLastWeekPaid === weekKey) return null; // already paid this week
   const lastDueWeekKey = lastDueWeekKeyForDay(prop.rentDay || "Fri");
   if (lastDueWeekKey === weekKey) return weekKey;
   if (sublet.rentLastWeekPaid === lastDueWeekKey) return null;
   // `<=` for the same reason as overdueMortgageWeekKey: a due day that fell
   // in the (free) move-in week was never owed.
-  if (weekKeyOrder(lastDueWeekKey) <= weekKeyOrder(sublet.leaseStartWeekKey)) return null;
+  if (weekKeyOrder(lastDueWeekKey) <= weekKeyOrder(startWeek)) return null;
   return lastDueWeekKey;
 }
 
@@ -1753,9 +1821,9 @@ async function payTenantRent(username, classCode, propId, useCard) {
   if (useCard) return { ok: false, error: "A credit card can't pay rent to a classmate. Pay it from your cash." };
   const classRef = classesCol().doc(classCode);
   const tenantRef = usersCol().doc(username);
-  let amt = 0, propName = "", ownerUsername = "", ownerRef = null, payRes = { card: 0, cash: 0 };
+  let amt;
   try {
-    await fdb.runTransaction(async (t) => {
+    amt = await fdb.runTransaction(async (t) => {
       const classSnap = await t.get(classRef);
       const tenantSnap = await t.get(tenantRef);
       if (!classSnap.exists || !tenantSnap.exists) throw new Error("NOT_FOUND");
@@ -1765,28 +1833,35 @@ async function payTenantRent(username, classCode, propId, useCard) {
       if (!prop || !prop.sublet || prop.sublet.tenant !== username) throw new Error("NOT_FOUND");
       const weekKey = isoWeekKey();
       if ((prop.rentDay || "Fri") !== nzDayName()) throw new Error("WRONG_DAY");
-      if (prop.sublet.leaseStartWeekKey === weekKey) throw new Error("MOVE_IN_WEEK");
+      if (propertyLeaseStartWeek(prop.sublet) === weekKey) throw new Error("MOVE_IN_WEEK");
       if (prop.sublet.rentLastWeekPaid === weekKey) throw new Error("ALREADY_PAID");
-      amt = prop.sublet.price;
-      payRes = cardPayInTxn(tenant, cls, amt, { useCard: !!useCard }); // throws BROKE / LIMIT / NOCARD
-      ownerUsername = prop.owner;
-      propName = prop.name;
+      const amount = Number(prop.sublet.price);
+      if (!(amount > 0) || !Number.isSafeInteger(Math.round(amount * 100))) throw new Error("INVALID_RENT");
+      cardPayInTxn(tenant, cls, amount, { useCard: false });
+      const ownerUsername = prop.owner;
       // Read the owner inside the same transaction (Firestore transactions
       // require all reads before any writes) so their credit commits or
       // fails together with the tenant's debit — never one without the
       // other.
-      ownerRef = usersCol().doc(ownerUsername);
+      const ownerRef = usersCol().doc(ownerUsername);
       const ownerSnap = await t.get(ownerRef);
       if (!ownerSnap.exists) throw new Error("OWNER_NOT_FOUND");
       const owner = ownerSnap.data();
-      t.update(tenantRef, Object.assign({ balance: Math.round((tenant.balance - payRes.cash) * 100) / 100 }, payRes.card > 0 ? { creditCard: tenant.creditCard } : {}));
+      if (owner.cvDeletionPending || (owner.role === "student" && owner.classCode && owner.classCode !== classCode)) throw new Error("OWNER_NOT_FOUND");
+      const payerEntry = buildLedgerEntry({ type: "property-rent-pay", from: username, to: ownerUsername, amount,
+        note: `Paid weekly rent: ${prop.name}` });
+      const ownerEntry = buildLedgerEntry({ type: "property-rent-receive", to: ownerUsername, from: username, amount,
+        note: `Weekly rent received from a classmate: ${prop.name}` });
+      t.update(tenantRef, { balance: propertyBalanceAfter(tenant.balance, -amount),
+        ...reportFieldsForLedger(tenant, username, cls.txns, [payerEntry]) });
       if (!(owner.role === "teacher")) {
         // Teachers have unlimited funds and don't track a real balance,
         // same convention adjustBalance uses.
-        t.update(ownerRef, { balance: Math.round((owner.balance + amt) * 100) / 100 });
+        t.update(ownerRef, { balance: propertyBalanceAfter(owner.balance, amount) });
       }
       prop.sublet.rentLastWeekPaid = weekKey;
-      t.update(classRef, { properties: cls.properties });
+      t.update(classRef, { properties: cls.properties, txns: appendBudgetLedger(t, classRef, cls, [ownerEntry, payerEntry]) });
+      return amount;
     });
   } catch (e) {
     if (e.message === "WRONG_DAY") return { ok: false, error: "You can only pay rent on its due day." };
@@ -1796,10 +1871,9 @@ async function payTenantRent(username, classCode, propId, useCard) {
     if (e.message === "BROKE") return { ok: false, error: "You don't have enough cash for this week's rent." };
     if (e.message === "NOT_FOUND") return { ok: false, error: "That rental couldn't be found." };
     if (e.message === "OWNER_NOT_FOUND") return { ok: false, error: "The property owner's account couldn't be found. Ask your teacher for help." };
+    if (e.message === "INVALID_RENT") return { ok: false, error: "The rent amount is invalid. Ask your teacher to check the listing." };
     return { ok: false, error: "Something went wrong. Please try again." };
   }
-  await logTxn(classCode, { type: "property-rent-pay", from: username, to: ownerUsername, amount: amt, note: `Paid weekly rent: ${propName}` + (payRes.card > 0 ? " (credit card)" : "") });
-  await logTxn(classCode, { type: "property-rent-receive", to: ownerUsername, from: username, amount: amt, note: `Weekly rent received from a classmate: ${propName}` });
   return { ok: true, amount: amt };
 }
 
@@ -1976,30 +2050,33 @@ async function removeNpcProperty(classCode, unitId) {
 // term — rent, minimum lease, lifestyle bonus — is whatever the teacher
 // already set on the listing, so there's no price/lease negotiation the
 // way createSublet has. Blocked if the student is already living
-// somewhere else (currentHomeOf, via chargeMoveOrThrow, now checks NPC
+// somewhere else (currentHomeOf, via propertyMoveOrThrow, now checks NPC
 // tenancy too) — one home at a time, same as every other move.
 async function rentNpcProperty(username, classCode, unitId) {
   const classRef = classesCol().doc(classCode);
   const userRef = usersCol().doc(username);
-  let propName = "", moveCost = 0;
   try {
     await fdb.runTransaction(async (t) => {
       const snap = await t.get(classRef);
       const userSnap = await t.get(userRef);
       if (!snap.exists || !userSnap.exists) throw new Error("NOT_FOUND");
       const cls = withNewModuleDefaults(snap.data());
+      if (cls.archived || cls.cvDeletionPending) throw new Error("READ_ONLY");
       const user = userSnap.data();
       const unit = cls.npcProperties.find(p => p.id === unitId);
       if (!unit) throw new Error("NOT_FOUND");
       if (unit.tenant) throw new Error("TAKEN");
-      moveCost = chargeMoveOrThrow(t, userRef, username, user, cls, null);
-      propName = unit.name;
+      const move = propertyMoveOrThrow(username, user, cls, null);
+      const entries = t29SvActive() ? [] : [buildLedgerEntry({ type: "property-occupancy", from: username, amount: move.cost,
+        note: `Moved in as a tenant: ${unit.name} (renting from the school)` + (move.cost > 0 ? `. Paid ${fmtMoney(move.cost)} moving cost` : "") })];
       unit.tenant = username;
-      unit.leaseStartTs = Date.now();
-      unit.leaseStartWeekKey = isoWeekKey();
+      const now = trustedNow();
+      unit.leaseStartTs = now.getTime();
+      unit.leaseStartWeekKey = isoWeekKey(now);
       unit.rentLastWeekPaid = null;
       unit.rentLastPaidDate = null;
-      t.update(classRef, { npcProperties: cls.npcProperties });
+      if (move.update) t.update(userRef, { ...move.update, ...reportFieldsForLedger(user, username, cls.txns, entries) });
+      t.update(classRef, { npcProperties: cls.npcProperties, txns: appendBudgetLedger(t, classRef, cls, entries) });
     });
   } catch (e) {
     if (e.message === "TAKEN") return { ok: false, error: "Someone already moved in." };
@@ -2007,9 +2084,9 @@ async function rentNpcProperty(username, classCode, unitId) {
     if (e.message === "MOVED_TODAY") return { ok: false, error: "You've already moved house today. Try again tomorrow." };
     if (e.message === "BROKE_MOVE") return { ok: false, error: "You can't afford the moving cost right now." };
     if (e.message === "NOT_FOUND") return { ok: false, error: "That listing couldn't be found." };
+    if (e.message === "READ_ONLY") return { ok: false, error: "This class is read-only." };
     return { ok: false, error: "Something went wrong. Please try again." };
   }
-  await logTxn(classCode, { type: "property-occupancy", to: username, amount: moveCost, note: `Moved in as a tenant: ${propName} (renting from the school)` + (moveCost > 0 ? `. Paid ${fmtMoney(moveCost)} moving cost` : "") });
   return { ok: true };
 }
 
@@ -2086,14 +2163,15 @@ async function teacherEndNpcTenancy(classCode, unitId) {
 function overdueNpcRentWeekKey(unit) {
   if (!unit || !unit.tenant) return null;
   const weekKey = isoWeekKey();
-  if (unit.leaseStartWeekKey === weekKey) return null; // move-in week is free
+  const startWeek = propertyLeaseStartWeek(unit);
+  if (startWeek === weekKey) return null; // move-in week is free
   if (unit.rentLastWeekPaid === weekKey) return null; // already paid this week
   const lastDueWeekKey = lastDueWeekKeyForDay(unit.rentDay || "Fri");
   if (lastDueWeekKey === weekKey) return weekKey;
   if (unit.rentLastWeekPaid === lastDueWeekKey) return null;
   // `<=`: a due day in the (free) move-in week was never owed — see
   // overdueMortgageWeekKey.
-  if (weekKeyOrder(lastDueWeekKey) <= weekKeyOrder(unit.leaseStartWeekKey)) return null;
+  if (weekKeyOrder(lastDueWeekKey) <= weekKeyOrder(startWeek)) return null;
   return lastDueWeekKey;
 }
 // Whether a tenant currently has a missed weekly rent payment — powers the
@@ -2110,9 +2188,9 @@ function isNpcRentOverdue(unit) {
 async function payNpcRent(username, classCode, unitId, useCard) {
   const classRef = classesCol().doc(classCode);
   const tenantRef = usersCol().doc(username);
-  let amt = 0, propName = "", payRes = { card: 0, cash: 0 };
+  let amt;
   try {
-    await fdb.runTransaction(async (t) => {
+    amt = await fdb.runTransaction(async (t) => {
       const classSnap = await t.get(classRef);
       const tenantSnap = await t.get(tenantRef);
       if (!classSnap.exists || !tenantSnap.exists) throw new Error("NOT_FOUND");
@@ -2122,15 +2200,20 @@ async function payNpcRent(username, classCode, unitId, useCard) {
       if (!unit || unit.tenant !== username) throw new Error("NOT_FOUND");
       const weekKey = isoWeekKey();
       if ((unit.rentDay || "Fri") !== nzDayName()) throw new Error("WRONG_DAY");
-      if (unit.leaseStartWeekKey === weekKey) throw new Error("MOVE_IN_WEEK");
+      if (propertyLeaseStartWeek(unit) === weekKey) throw new Error("MOVE_IN_WEEK");
       if (unit.rentLastWeekPaid === weekKey) throw new Error("ALREADY_PAID");
-      amt = unit.rentPerWeek;
-      payRes = cardPayInTxn(tenant, cls, amt, { useCard: !!useCard }); // throws BROKE / LIMIT / NOCARD
-      propName = unit.name;
-      t.update(tenantRef, Object.assign({ balance: Math.round((tenant.balance - payRes.cash) * 100) / 100 }, payRes.card > 0 ? { creditCard: tenant.creditCard } : {}));
+      const amount = Number(unit.rentPerWeek);
+      if (!(amount >= 0) || !Number.isSafeInteger(Math.round(amount * 100))) throw new Error("INVALID_RENT");
+      const payRes = cardPayInTxn(tenant, cls, amount, { useCard: !!useCard });
+      const entries = purchaseTxnParts(username, payRes, "Housing", { type: "property-rent-pay", scheduled: true,
+        note: `Paid weekly rent: ${unit.name} (school rental)` }).map(buildLedgerEntry);
+      t.update(tenantRef, { balance: Math.round((tenant.balance - payRes.cash) * 100) / 100,
+        ...(payRes.card > 0 ? { creditCard: tenant.creditCard } : {}),
+        ...reportFieldsForLedger(tenant, username, cls.txns, entries) });
       unit.rentLastWeekPaid = weekKey;
       unit.rentLastPaidDate = nzDateKey();
-      t.update(classRef, { npcProperties: cls.npcProperties });
+      t.update(classRef, { npcProperties: cls.npcProperties, txns: appendBudgetLedger(t, classRef, cls, entries) });
+      return amount;
     });
   } catch (e) {
     if (e.message === "WRONG_DAY") return { ok: false, error: "You can only pay rent on its due day." };
@@ -2139,9 +2222,9 @@ async function payNpcRent(username, classCode, unitId, useCard) {
     { const ce = cardPayError(e); if (ce) return { ok: false, error: ce }; }
     if (e.message === "BROKE") return { ok: false, error: "You don't have enough cash for this week's rent." };
     if (e.message === "NOT_FOUND") return { ok: false, error: "That rental couldn't be found." };
+    if (e.message === "INVALID_RENT") return { ok: false, error: "The rent amount is invalid. Ask your teacher to check the listing." };
     return { ok: false, error: "Something went wrong. Please try again." };
   }
-  await logTxn(classCode, { type: "property-rent-pay", from: username, amount: amt, note: `Paid weekly rent: ${propName} (school rental)` });
   return { ok: true, amount: amt };
 }
 

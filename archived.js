@@ -14,8 +14,19 @@ async function init() {
   document.getElementById("lockIcon").innerHTML = icon("lock", 40);
   document.getElementById("whoami").textContent = u.name;
 
-  CLASS = await getClassCached(u.classCode);
-  if (!CLASS || !CLASS.archived) {
+  try { CLASS = await getClassCached(u.classCode); }
+  catch (err) {
+    if (t29IsConnectionError(err)) { t29ShowConnectionProblem(); return; }
+    console.warn("Could not load archive status", err);
+  }
+  if (!CLASS || CLASS.cvDeletionPending) {
+    document.getElementById("pageTitle").textContent = CLASS ? `"${CLASS.name}" is being deleted` : "This class is unavailable";
+    document.getElementById("explainText").textContent = "Contact your teacher if you need help accessing your class.";
+    document.getElementById("memoryLaneBtn").hidden = true;
+    t29PageReady();
+    return;
+  }
+  if (!CLASS.archived) {
     // Reopened (or somehow not archived) while this tab was open — no
     // reason to keep the student stuck here.
     window.location.href = "student.html";
@@ -34,6 +45,7 @@ async function init() {
 }
 
 function strollDownMemoryLane() {
+  if (!CLASS?.archived || CLASS.cvDeletionPending) return;
   enterMemoryLane(CURRENT.classCode);
   window.location.href = "student.html";
 }

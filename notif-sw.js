@@ -18,6 +18,7 @@ const OFFLINE_URL = "offline.html";
 const CORE_PAGES = ["index.html", "login.html", "student.html", "teacher-home.html", "teacher.html", "help.html", OFFLINE_URL,
   "bank.html", "market.html", "loan.html", "transport.html", "property.html", "store.html", "marketplace.html"];
 const NAV_TIMEOUT_MS = 4000;
+const UNCACHED_NAV_TIMEOUT_MS = 12000;
 
 self.addEventListener("install", e => {
   e.waitUntil(precache().catch(() => {}));
@@ -33,9 +34,9 @@ self.addEventListener("activate", e => e.waitUntil((async () => {
       const current = await caches.open(CACHE);
       const keys = await legacy.keys();
       for (const key of keys.filter(k => k.url.startsWith(self.registration.scope))) {
-        if (!(await current.match(key))) {
+        if (!(await cachedResponse(current, key))) {
           const response = await legacy.match(key);
-          if (response) await current.put(key, response);
+          if (canCache(response, key)) await current.put(key, response);
         }
         await legacy.delete(key);
       }
@@ -52,11 +53,33 @@ function pageKey(u) {
   if (p.endsWith("/")) p += "index.html";
   return url.origin + p;
 }
-function canCache(res) {
-  return res?.ok && (res.type === "basic" || res.type === "cors");
+function isSdkUrl(url) {
+  return url.origin === "https://www.gstatic.com" && url.pathname.startsWith("/firebasejs/");
+}
+function inScope(url) {
+  return url.origin === self.location.origin && url.href.startsWith(self.registration.scope);
+}
+function canCache(res, key) {
+  if (!res?.ok || res.status === 206 || (res.type !== "basic" && res.type !== "cors")) return false;
+  if (res.redirected) {
+    const redirected = new URL(res.url);
+    if (!inScope(redirected) && !isSdkUrl(redirected)) return false;
+  }
+  const path = new URL(key.url || key, self.registration.scope).pathname.toLowerCase();
+  const type = (res.headers.get("Content-Type") || "").split(";", 1)[0].trim().toLowerCase();
+  if (path.endsWith(".js")) return /^(application|text)\/(x-)?(java|ecma)script(1\.[0-5])?$/.test(type);
+  if (path.endsWith(".css")) return type === "text/css";
+  if (path.endsWith(".html")) return type === "text/html" || type === "application/xhtml+xml";
+  if (path.endsWith(".json")) return type === "application/json" || type === "application/manifest+json";
+  if (path.endsWith(".woff2")) return type === "font/woff2" || /^(application\/)(x-)?font-woff2?$/.test(type) || type === "application/octet-stream";
+  return /\.(png|ico|jpe?g|webp)$/.test(path) && type.startsWith("image/");
+}
+async function cachedResponse(cache, key, options) {
+  const hit = await cache.match(key, options);
+  return canCache(hit, key) ? hit : null;
 }
 async function putOk(cache, key, res) {
-  if (canCache(res)) await cache.put(key, res.clone());
+  if (canCache(res, key)) await cache.put(key, res.clone());
 }
 async function precache() {
   const cache = await caches.open(CACHE);
@@ -65,7 +88,7 @@ async function precache() {
   await Promise.all(CORE_PAGES.map(async page => {
     try {
       const res = await fetch(page, { cache: "no-cache", priority: "low" });
-      if (!res.ok) return;
+      if (!canCache(res, page)) return;
       const html = await res.clone().text();
       await putOk(cache, pageKey(page), res);
       const re = /(?:src|href)\s*=\s*["']([^"'#]+)["']/gi;
@@ -75,7 +98,7 @@ async function precache() {
         if (/^(mailto:|tel:|data:|javascript:)/i.test(ref)) continue;
         let u;
         try { u = new URL(ref, new URL(page, self.registration.scope)); } catch (err) { continue; }
-        if (u.origin !== self.location.origin) continue;
+        if (!inScope(u)) continue;
         if (/\.(js|css|json)$/i.test(u.pathname) || u.pathname.endsWith("/icon-512.png")) assets.add(u.href);
       }
     } catch (err) { /* offline during install: runtime caching still works later */ }
@@ -83,12 +106,12 @@ async function precache() {
   await Promise.all(Array.from(assets).map(async a => {
     try {
       const url = new URL(a);
-      let res = url.searchParams.has("v") ? await cache.match(a, { ignoreVary: true }) : null;
+      let res = url.searchParams.has("v") ? await cachedResponse(cache, a, { ignoreVary: true }) : null;
       if (!res) {
         res = await fetch(a, { priority: "low" });
         await saveAsset(cache, a, res).catch(() => {});
       }
-      if (res.ok && url.pathname.endsWith("/firebase-init.js")) {
+      if (canCache(res, a) && url.pathname.endsWith("/firebase-init.js")) {
         // Reuse this response when finding the pinned Firebase SDK imports.
         const txt = await res.text();
         (txt.match(/https:\/\/www\.gstatic\.com\/firebasejs\/[^"'`\s]+\.js/g) || []).forEach(u => sdk.add(u));
@@ -99,15 +122,15 @@ async function precache() {
   async function crawl(urls, depth) {
     const next = new Set();
     await Promise.all(urls.map(async u => {
-      if (seen.has(u)) return;
+      if (seen.has(u) || !isSdkUrl(new URL(u))) return;
       seen.add(u);
       try {
-        let res = await cache.match(u, { ignoreVary: true });
+        let res = await cachedResponse(cache, u, { ignoreVary: true });
         if (!res) {
           res = await fetch(u, { mode: "cors", priority: "low" });
           await putOk(cache, u, res).catch(() => {});
         }
-        if (!res.ok) return;
+        if (!canCache(res, u)) return;
         if (depth < 2) {
           const txt = await res.text();
           const re = /["'](\.{1,2}\/[^"']+\.js|https:\/\/www\.gstatic\.com\/firebasejs\/[^"']+\.js)["']/g;
@@ -125,17 +148,17 @@ async function precache() {
 async function cacheFirst(e, req) {
   const cache = await caches.open(CACHE).catch(() => null);
   if (!cache) return fetch(req);
-  const hit = await cache.match(req, { ignoreVary: true }).catch(() => null);
+  const hit = await cachedResponse(cache, req, { ignoreVary: true }).catch(() => null);
   if (hit) return hit;
   const res = await fetch(req);
-  if (canCache(res)) {
+  if (canCache(res, req)) {
     // Let the browser use the network response while the worker saves its copy.
     e.waitUntil(saveAsset(cache, req, res).catch(() => {}));
   }
   return res;
 }
 async function saveAsset(cache, req, res) {
-  if (!canCache(res)) return;
+  if (!canCache(res, req)) return;
   await cache.put(req, res.clone());
   const url = new URL(req.url || req);
   if (url.origin !== self.location.origin || !url.searchParams.has("v")) return;
@@ -147,7 +170,7 @@ async function saveAsset(cache, req, res) {
 async function staleWhileRevalidate(e, req) {
   const cache = await caches.open(CACHE).catch(() => null);
   if (!cache) return fetch(req);
-  const hit = await cache.match(req, { ignoreVary: true }).catch(() => null);
+  const hit = await cachedResponse(cache, req, { ignoreVary: true }).catch(() => null);
   const update = fetch(req).then(res => {
     e.waitUntil(putOk(cache, req, res).catch(() => {}));
     return res;
@@ -155,15 +178,27 @@ async function staleWhileRevalidate(e, req) {
   if (hit) { e.waitUntil(update.catch(() => {})); return hit; }
   return update;
 }
+function offlineResponse() {
+  // CacheStorage can be unavailable, including on a worker's first run.
+  return new Response(`<!doctype html><html lang="en"><head><meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">
+    <title>You're offline | 29 World™</title></head><body><main>
+    <h1>You're offline</h1><p>Reconnect to the internet to open 29 World™.</p><a href="">Try again</a>
+    </main><script>addEventListener('online', () => location.reload(), {once:true});</script></body></html>`,
+  { status: 503, headers: { "Content-Type": "text/html; charset=utf-8" } });
+}
 function pageFirstNetwork(e) {
   const req = e.request;
   const key = pageKey(req.url);
   const net = fetch(req);
   const cache = caches.open(CACHE).catch(() => null);
-  const cached = cache.then(store => store?.match(key)).catch(() => null);
+  const cached = cache.then(store => store && cachedResponse(store, key)).catch(() => null);
+  let offlineCopy;
+  const offlinePage = cache.then(store => store && cachedResponse(store, pageKey(OFFLINE_URL))).catch(() => null)
+    .then(hit => { offlineCopy = hit; return hit; });
   // Keep the worker alive to refresh the saved copy even after serving it.
   e.waitUntil(net.then(async res => {
-    if (!canCache(res)) return;
+    if (!canCache(res, key)) return;
     const copy = res.clone();
     await (await cache)?.put(key, copy);
   }).catch(() => {}));
@@ -171,17 +206,19 @@ function pageFirstNetwork(e) {
   const response = net.then(async res => res.status >= 500 ? (await cached) || res : res, async () => {
     const hit = await cached;
     if (hit) return hit;
-    const store = await cache;
-    return (await store?.match(pageKey(OFFLINE_URL)).catch(() => null)) || Response.error();
+    return (await offlinePage) || offlineResponse();
   });
   // Have a saved copy: use the network if it answers quickly, otherwise the saved copy.
-  let timer;
+  let cachedTimer, offlineTimer;
   return Promise.race([
     response,
     new Promise(resolve => {
-      timer = setTimeout(() => resolve(cached.then(hit => hit || response)), NAV_TIMEOUT_MS);
+      cachedTimer = setTimeout(() => resolve(cached.then(hit => hit || response)), NAV_TIMEOUT_MS);
+    }),
+    new Promise(resolve => {
+      offlineTimer = setTimeout(() => resolve(offlineCopy || offlineResponse()), UNCACHED_NAV_TIMEOUT_MS);
     })
-  ]).finally(() => clearTimeout(timer));
+  ]).finally(() => { clearTimeout(cachedTimer); clearTimeout(offlineTimer); });
 }
 
 self.addEventListener("fetch", e => {
@@ -189,8 +226,8 @@ self.addEventListener("fetch", e => {
   if (req.method !== "GET" || req.headers.has("range")) return;
   const url = new URL(req.url);
   const sameOrigin = url.origin === self.location.origin;
-  const isSdk = url.origin === "https://www.gstatic.com" && url.pathname.startsWith("/firebasejs/");
-  if (!isSdk && (!sameOrigin || !url.href.startsWith(self.registration.scope))) return;
+  const isSdk = isSdkUrl(url);
+  if (!isSdk && !inScope(url)) return;
   if (sameOrigin && /\/notif-sw\.js$/.test(url.pathname)) return;
   if (req.mode === "navigate") {
     if (url.pathname.endsWith("/") || /\.html$/i.test(url.pathname)) {

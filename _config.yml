@@ -11,7 +11,10 @@ exclude:
   - stock-sync
   - AGENTS.md
   - BROWSER-TESTING.md
+  - website-audit.html
+  - file-checklist.json
   - browser-test-accounts.md
+  - gha-creds-*.json
   - firestore.rules
   - update-versions.py
   - Grand Lotto Random.py

@@ -39,7 +39,7 @@
 <link rel="manifest" href="manifest.json">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <meta name="theme-color" content="#1f2b44">
-<link rel="stylesheet" href="style.css?v=0cd32fef">
+<link rel="stylesheet" href="style.css?v=a4186f55">
 <link rel="stylesheet" href="budget-days.css?v=fd99aee8">
 <link rel="preconnect" href="https://www.gstatic.com" crossorigin>
 <link rel="dns-prefetch" href="https://www.gstatic.com">
@@ -108,6 +108,7 @@ if(k.indexOf('role-teacher')>-1){var l=nav.querySelector('a[data-module="budget"
 <main>
   <h1 id="pageTitle">Budget</h1>
 
+  <p class="card hidden" id="budgetUnavailable" role="status">This class’s budget is unavailable. Reopen the class from your dashboard to refresh it.</p>
   <div class="card hidden" id="budgetCrisis"><h2>Classroom prices this week</h2><div id="budgetCrisisList"></div></div>
 
   <!-- ---------------- Budgeting overview (teacher) ---------------- -->
@@ -117,6 +118,7 @@ if(k.indexOf('role-teacher')>-1){var l=nav.querySelector('a[data-module="budget"
       <span class="bud-week" id="budWeekTeacher"></span>
     </div>
     <p class="bud-intro">Compare weekly plans with money available today. Students who may need help appear first.</p>
+    <p class="muted-small hidden" id="noBudTeacher" role="status"></p>
     <div class="grid grid-3" id="budTeacherStats"></div>
     <div class="table-scroll">
       <table class="bud-teacher-table stack-table">
@@ -124,7 +126,6 @@ if(k.indexOf('role-teacher')>-1){var l=nav.querySelector('a[data-module="budget"
         <tbody id="budTeacherTable"></tbody>
       </table>
     </div>
-    <p class="muted-small" id="noBudTeacher">No students in this class yet.</p>
   </div>
 
   <!-- ---------------- My budget (student) — the sums are in data-money.js ---------------- -->
@@ -150,7 +151,7 @@ if(k.indexOf('role-teacher')>-1){var l=nav.querySelector('a[data-module="budget"
         <div class="bud-save-row">
           <div class="bud-money-field">
             <span class="bud-currency">$</span>
-            <input id="budSave" type="number" min="0" step="0.01" inputmode="decimal" oninput="budgetRecalc(true)">
+            <input id="budSave" type="number" required min="0" max="1000000" step="0.01" inputmode="decimal" oninput="budgetRecalc(true)">
           </div>
           <div class="bud-chips" id="budChips" role="group" aria-label="Quick amounts"></div>
         </div>
@@ -214,21 +215,21 @@ if(k.indexOf('role-teacher')>-1){var l=nav.querySelector('a[data-module="budget"
 </footer>
 
 <script type="module" src="firebase-init.js?v=d7bdcd49"></script>
-<script defer src="icons.js?v=434561ec"></script>
-<script defer src="settings-menu.js?v=84b7744f"></script>
-<script defer src="shortcuts.js?v=280acadf"></script>
-<script defer src="offline.js?v=22128dca"></script>
-<script defer src="data-core.js?v=bff2a7e0"></script>
-<script defer src="data-money.js?v=3dbcc41d"></script>
-<script defer src="data-life.js?v=b1c57345"></script>
-<script defer src="data-property.js?v=0c1a0c05"></script>
-<script defer src="data-markets.js?v=dd8b9459"></script>
-<script defer src="events-ui.js?v=d7f0e69b"></script>
-<script defer src="quiz-gate.js?v=c9b537d0"></script>
-<script defer src="notifications.js?v=23f78e00"></script>
-<script defer src="budget-days.js?v=73619c05"></script>
-<script defer src="budget.js?v=3de83770"></script>
-<script defer src="policy-config.js?v=c8b41560"></script>
-<script defer src="policy-notice.js?v=f766cfb0"></script>
+<script defer src="icons.js?v=38daf39d"></script>
+<script defer src="settings-menu.js?v=fa0b65ac"></script>
+<script defer src="shortcuts.js?v=ba835309"></script>
+<script defer src="offline.js?v=5c36136d"></script>
+<script defer src="data-core.js?v=b7822cbf"></script>
+<script defer src="data-money.js?v=e241aa70"></script>
+<script defer src="data-life.js?v=3f28972a"></script>
+<script defer src="data-property.js?v=51432f77"></script>
+<script defer src="data-markets.js?v=13f13428"></script>
+<script defer src="events-ui.js?v=3e32c6d1"></script>
+<script defer src="quiz-gate.js?v=4bfc2f32"></script>
+<script defer src="notifications.js?v=e180e1cb"></script>
+<script defer src="budget-days.js?v=df5df211"></script>
+<script defer src="budget.js?v=eec7f4c1"></script>
+<script defer src="policy-config.js?v=14f39683"></script>
+<script defer src="policy-notice.js?v=5c2ec6c8"></script>
 </body>
 </html>

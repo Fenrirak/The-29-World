@@ -39,7 +39,7 @@
 <link rel="manifest" href="manifest.json">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <meta name="theme-color" content="#1f2b44">
-<link rel="stylesheet" href="style.css?v=0cd32fef">
+<link rel="stylesheet" href="style.css?v=a4186f55">
 <link rel="preconnect" href="https://www.gstatic.com" crossorigin>
 <link rel="dns-prefetch" href="https://www.gstatic.com">
 <link rel="preconnect" href="https://firestore.googleapis.com" crossorigin>
@@ -108,20 +108,21 @@ if(k.indexOf('role-teacher')>-1){var l=nav.querySelector('a[data-module="budget"
   <h1 id="pageTitle">Tax</h1>
   <p>Set a tax rate on different parts of the class economy. Purchases get taxed on top of the price; income gets taxed by withholding a percentage. Store prices and insurance premiums have no extra tax, so the price shown is what students pay. Students see each rate where it applies: wage tax on Jobs, property and transport tax on those pages, savings interest tax on Bank and winnings tax on Gambling (a rate of 0% is never shown to them).</p>
 
-  <div id="teacherPanel" class="card hidden">
+  <form id="teacherPanel" class="card hidden" onsubmit="saveRates(event)">
     <h2 id="hRates">Tax rates</h2>
     <div class="grid grid-3" id="taxGrid"></div>
 
     <h2 id="hWageBrackets" style="margin-top:28px;">Wage tax brackets</h2>
     <p>Set different income tax rates for different wage levels, like real tax brackets. Each bracket only taxes the portion of a wage that falls within it. Earning more never lowers what you keep from the money you already earned.</p>
     <div id="wageBracketRows"></div>
-    <button type="button" class="btn" onclick="addBracket()">+ Add bracket</button>
+    <button type="button" class="btn" onclick="addBracket()" id="addTaxBracket" disabled>Add bracket</button>
 
     <div style="margin-top:16px;">
-      <button class="btn gold" onclick="saveRates()" id="saveBtn">Save tax rates</button>
+      <button class="btn gold" type="submit" id="saveBtn" disabled>Save tax rates</button>
+      <button class="btn secondary hidden" type="button" onclick="reloadTaxSettings()" id="reloadTaxBtn">Load current settings</button>
     </div>
-    <div id="saveMsg" role="status" aria-live="polite"></div>
-  </div>
+    <div id="saveMsg" role="status" aria-live="polite">Loading tax settings…</div>
+  </form>
 
 </main>
 
@@ -139,20 +140,20 @@ if(k.indexOf('role-teacher')>-1){var l=nav.querySelector('a[data-module="budget"
 </footer>
 
 <script type="module" src="firebase-init.js?v=d7bdcd49"></script>
-<script defer src="icons.js?v=434561ec"></script>
-<script defer src="settings-menu.js?v=84b7744f"></script>
-<script defer src="shortcuts.js?v=280acadf"></script>
-<script defer src="offline.js?v=22128dca"></script>
-<script defer src="data-core.js?v=bff2a7e0"></script>
-<script defer src="data-money.js?v=3dbcc41d"></script>
-<script defer src="data-life.js?v=b1c57345"></script>
-<script defer src="data-property.js?v=0c1a0c05"></script>
-<script defer src="data-markets.js?v=dd8b9459"></script>
-<script defer src="events-ui.js?v=d7f0e69b"></script>
-<script defer src="quiz-gate.js?v=c9b537d0"></script>
-<script defer src="notifications.js?v=23f78e00"></script>
-<script defer src="tax.js?v=bdf1fd26"></script>
-<script defer src="policy-config.js?v=c8b41560"></script>
-<script defer src="policy-notice.js?v=f766cfb0"></script>
+<script defer src="icons.js?v=38daf39d"></script>
+<script defer src="settings-menu.js?v=fa0b65ac"></script>
+<script defer src="shortcuts.js?v=ba835309"></script>
+<script defer src="offline.js?v=5c36136d"></script>
+<script defer src="data-core.js?v=b7822cbf"></script>
+<script defer src="data-money.js?v=e241aa70"></script>
+<script defer src="data-life.js?v=3f28972a"></script>
+<script defer src="data-property.js?v=51432f77"></script>
+<script defer src="data-markets.js?v=13f13428"></script>
+<script defer src="events-ui.js?v=3e32c6d1"></script>
+<script defer src="quiz-gate.js?v=4bfc2f32"></script>
+<script defer src="notifications.js?v=e180e1cb"></script>
+<script defer src="tax.js?v=f6be771f"></script>
+<script defer src="policy-config.js?v=14f39683"></script>
+<script defer src="policy-notice.js?v=5c2ec6c8"></script>
 </body>
 </html>

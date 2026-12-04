@@ -318,14 +318,13 @@ async function t29NotifyMarketRun(classCode, m) {
 
 async function closeCompany(classCode, companyId) {
   const classRef = classesCol().doc(classCode);
-  let payouts = [];
-  await fdb.runTransaction(async (t) => {
-    payouts = []; // reset every attempt — a retried callback would otherwise pay everyone twice
+  const payouts = await fdb.runTransaction(async (t) => {
     const snap = await t.get(classRef);
-    if (!snap.exists) return;
+    if (!snap.exists) return [];
     const cls = snap.data();
     const co = cls.companies.find(c => c.id === companyId);
-    if (!co) return;
+    if (!co) return [];
+    if (!Number.isFinite(co.price) || co.price <= 0) throw new Error("This company's price must be corrected before it can be closed.");
     const dividendUpdate = {};
     const plan = cls.dividendPlans?.[co.id];
     if (plan) {
@@ -339,17 +338,22 @@ async function closeCompany(classCode, companyId) {
     const holders = Object.keys(co.holders || {}).filter(uname => co.holders[uname] > 0);
     const ownerRefs = holders.map(uname => usersCol().doc(uname));
     const ownerSnaps = await Promise.all(ownerRefs.map(ref => t.get(ref)));
+    const payouts = [], entries = [];
     holders.forEach((uname, i) => {
       if (!ownerSnaps[i].exists) return;
       const owner = ownerSnaps[i].data();
       const shares = co.holders[uname];
       const payout = Math.round(shares * co.price * 100) / 100;
-      const basis = (co.costBasis && co.costBasis[uname]) || null;
-      const costBasisSold = basis && basis.shares > 0 && Number.isFinite(basis.totalCost)
-        ? Math.round((basis.totalCost / basis.shares) * shares * 100) / 100 : payout;
-      payouts.push({ uname, payout, coName: co.name, companyId: co.id, shares, pricePerShare: co.price, costBasisSold });
+      if (!Number.isSafeInteger(Math.round(payout * 100))) throw new Error("One of the share payouts is too large to record accurately.");
+      const basis = financialStockBasis(co.costBasis?.[uname], shares);
+      payouts.push({ uname, payout, coName: co.name, shares, pricePerShare: co.price });
+      const entry = buildLedgerEntry({ type: "stock-close", to: uname, amount: payout,
+        note: co.name + " delisted. Shares cashed out", companyId: co.id, shares, pricePerShare: co.price,
+        ...realisedStockAmounts(payout, basis, shares, 1) });
+      entries.push(entry);
       if (owner.role !== "teacher" || payout > 0) {
-        t.update(ownerRefs[i], { balance: Math.round(((Number(owner.balance) || 0) + payout) * 100) / 100 });
+        t.update(ownerRefs[i], { balance: Math.round(((Number(owner.balance) || 0) + payout) * 100) / 100,
+          ...reportFieldsForLedger(owner, uname, cls.txns, [entry]) });
       }
     });
     journalIssuerTrade(t, classCode, cls, co);
@@ -358,7 +362,9 @@ async function closeCompany(classCode, companyId) {
       dividendUpdate.issuerBook = cls.issuerBook;
     }
     cls.companies = cls.companies.filter(c => c.id !== companyId);
-    t.update(classRef, { companies: cls.companies, ...dividendUpdate });
+    t.update(classRef, { companies: cls.companies, ...dividendUpdate,
+      txns: appendBudgetLedger(t, classRef, cls, entries) });
+    return payouts;
   });
   await t29NotifyStudents(classCode, payouts.map(p => ({
     to: p.uname, icon: "chart", tone: "gold",
@@ -366,13 +372,6 @@ async function closeCompany(classCode, companyId) {
     body: `${p.shares} ${p.shares === 1 ? "share" : "shares"} at ${fmtMoney(p.pricePerShare)} each: ${fmtMoney(p.payout)} was added to your balance.`,
     href: "market.html"
   })));
-  for (const p of payouts) {
-    await logTxn(classCode, {
-      type: "stock-close", to: p.uname, amount: p.payout, note: p.coName + " delisted. Shares cashed out",
-      companyId: p.companyId, shares: p.shares, pricePerShare: p.pricePerShare,
-      costBasisSold: p.costBasisSold, realizedGain: Math.round((p.payout - p.costBasisSold) * 100) / 100
-    });
-  }
 }
 
 // Keep the register immediately before a real trade. Its server timestamp
@@ -391,6 +390,27 @@ function dividendRegisterUpdate(cls, co) {
     dividendRegisters: { ...cls.dividendRegisters, [co.id]: { ...co.holders } } };
 }
 
+// Dashboard resets change the display baseline. Financial reports retain the
+// recorded purchase cost separately, including when only part of a holding is known.
+function financialStockBasis(raw, owned) {
+  const basis = raw?.financialBasis ?? (raw?.resetAt == null ? raw : null);
+  if (!(basis?.shares > 0) || basis.shares > owned + 1e-8 || !Number.isFinite(basis.totalCost) || basis.totalCost < 0)
+    return { shares: 0, totalCost: 0 };
+  return { shares: Math.abs(basis.shares - owned) <= 1e-8 ? owned : basis.shares, totalCost: basis.totalCost };
+}
+
+function realisedStockAmounts(proceeds, basis, owned, soldFraction) {
+  if (basis.shares !== owned) return {};
+  const costBasisSold = Math.round(basis.totalCost * soldFraction * 100) / 100;
+  return { costBasisSold, realizedGain: Math.round((proceeds - costBasisSold) * 100) / 100 };
+}
+
+function remainingStockBasis(basis, fractionSold, heldAfter) {
+  const removedCost = Math.round(basis.totalCost * fractionSold * 100) / 100;
+  const shares = Math.min(heldAfter, Math.max(0, basis.shares * (1 - fractionSold)));
+  return { shares, totalCost: Math.round((basis.totalCost - removedCost) * 100) / 100 };
+}
+
 async function buyShares(username, classCode, companyId, shares) {
   if (await isModuleLockedForStudent(username, classCode, "market")) {
     return { ok: false, error: await moduleLockedError(username, classCode, "market", "The Stock Market") };
@@ -399,7 +419,6 @@ async function buyShares(username, classCode, companyId, shares) {
   if (!Number.isSafeInteger(shares) || shares < 1) return { ok: false, error: "Enter a whole number of shares." };
   const userRef = usersCol().doc(username);
   const classRef = classesCol().doc(classCode);
-  let cost = 0, coName = "";
   try {
     await fdb.runTransaction(async (t) => {
       const userSnap = await t.get(userRef);
@@ -409,16 +428,17 @@ async function buyShares(username, classCode, companyId, shares) {
       const cls = classSnap.data();
       const co = cls.companies.find(c => c.id === companyId);
       if (!co) throw new Error("NOT_FOUND");
-      if (!Number.isFinite(co.price)) throw new Error("BAD_PRICE");
+      if (!Number.isFinite(co.price) || co.price <= 0) throw new Error("BAD_PRICE");
       if (shares > co.availableShares) throw new Error("NO_SHARES");
-      cost = Math.round(shares * co.price * 100) / 100;
+      const cost = Math.round(shares * co.price * 100) / 100;
+      if (!Number.isSafeInteger(Math.round(cost * 100))) throw new Error("BAD_PRICE");
       if (user.balance < cost) throw new Error("BROKE");
 
       const register = dividendRegisterUpdate(cls, co);
       journalIssuerTrade(t, classCode, cls, co);
       co.availableShares -= shares;
-      co.holders[username] = (co.holders[username] || 0) + shares;
-      coName = co.name;
+      const owned = co.holders[username] || 0;
+      co.holders[username] = owned + shares;
 
       // shares/totalCost tracks the weighted-average purchase cost of the
       // shares CURRENTLY HELD. Sales reduce this pool; the Market snapshot
@@ -435,6 +455,7 @@ async function buyShares(username, classCode, companyId, shares) {
       // transaction fails). Coerce every field to a finite number now so
       // neither of those can happen again.
       const rawBasis = co.costBasis[username];
+      const financial = financialStockBasis(rawBasis, owned);
       const basis = {
         shares: Number.isFinite(rawBasis && rawBasis.shares) ? rawBasis.shares : 0,
         totalCost: Number.isFinite(rawBasis && rawBasis.totalCost) ? rawBasis.totalCost : 0,
@@ -444,12 +465,17 @@ async function buyShares(username, classCode, companyId, shares) {
         shares: basis.shares + shares,
         totalCost: Math.round((basis.totalCost + cost) * 100) / 100,
         totalBought: Math.round((basis.totalBought + cost) * 100) / 100,
+        financialBasis: { shares: financial.shares + shares, totalCost: Math.round((financial.totalCost + cost) * 100) / 100 },
         // Keep the "snapshot was reset at" marker (see resetStockSnapshot) through later buys.
         ...(Number.isFinite(rawBasis && rawBasis.resetAt) ? { resetAt: rawBasis.resetAt } : {})
       };
 
-      t.update(userRef, { balance: Math.round((user.balance - cost) * 100) / 100 });
-      t.update(classRef, { companies: cls.companies, ...register });
+      const entry = buildLedgerEntry({ type: "stock-buy", from: username, amount: cost,
+        note: `Bought ${shares} share${shares === 1 ? "" : "s"} of ${co.name}`,
+        companyId, shares, pricePerShare: Math.round((cost / shares) * 100) / 100 });
+      t.update(userRef, { balance: Math.round((user.balance - cost) * 100) / 100,
+        ...reportFieldsForLedger(user, username, cls.txns, [entry]) });
+      t.update(classRef, { companies: cls.companies, ...register, txns: appendBudgetLedger(t, classRef, cls, [entry]) });
     });
   } catch (e) {
     if (e.message === "NOT_FOUND") return { ok: false, error: "Not found." };
@@ -459,10 +485,6 @@ async function buyShares(username, classCode, companyId, shares) {
     console.error("buyShares failed:", e);
     return { ok: false, error: "Something went wrong. Please try again. (" + (e.code || e.message || "unknown") + ")" };
   }
-  await logTxn(classCode, {
-    type: "stock-buy", from: username, amount: cost, note: `Bought ${shares} share${shares === 1 ? "" : "s"} of ${coName}`,
-    companyId, shares, pricePerShare: Math.round((cost / shares) * 100) / 100
-  });
   return { ok: true };
 }
 
@@ -474,7 +496,6 @@ async function sellShares(username, classCode, companyId, shares) {
   if (!Number.isSafeInteger(shares) || shares < 1) return { ok: false, error: "Enter a whole number of shares." };
   const userRef = usersCol().doc(username);
   const classRef = classesCol().doc(classCode);
-  let proceeds = 0, coName = "", costBasisSold = 0;
   try {
     await fdb.runTransaction(async (t) => {
       const userSnap = await t.get(userRef);
@@ -484,17 +505,17 @@ async function sellShares(username, classCode, companyId, shares) {
       const cls = classSnap.data();
       const co = cls.companies.find(c => c.id === companyId);
       if (!co) throw new Error("NOT_FOUND");
-      if (!Number.isFinite(co.price)) throw new Error("BAD_PRICE");
+      if (!Number.isFinite(co.price) || co.price <= 0) throw new Error("BAD_PRICE");
       const owned = co.holders[username] || 0;
       if (shares > owned) throw new Error("TOO_MANY");
 
-      proceeds = Math.round(shares * co.price * 100) / 100;
+      const proceeds = Math.round(shares * co.price * 100) / 100;
+      if (!Number.isSafeInteger(Math.round(proceeds * 100))) throw new Error("BAD_PRICE");
       const register = dividendRegisterUpdate(cls, co);
       journalIssuerTrade(t, classCode, cls, co);
       co.availableShares += shares;
       co.holders[username] = owned - shares;
       if (co.holders[username] === 0) delete co.holders[username];
-      coName = co.name;
 
       // Pull this sale's shares out of the average-cost pool: the cost
       // that "leaves" is shares-sold × the average price paid across
@@ -517,6 +538,7 @@ async function sellShares(username, classCode, companyId, shares) {
       // "Unsupported field value: undefined", which is exactly what was
       // locking students out of selling.
       const rawBasis = co.costBasis[username];
+      const financial = financialStockBasis(rawBasis, owned);
       const basis = {
         shares: Number.isFinite(rawBasis && rawBasis.shares) ? rawBasis.shares : owned,
         totalCost: Number.isFinite(rawBasis && rawBasis.totalCost) ? rawBasis.totalCost : proceeds,
@@ -524,18 +546,23 @@ async function sellShares(username, classCode, companyId, shares) {
       };
       const avgCost = basis.shares > 0 ? basis.totalCost / basis.shares : co.price;
       const costOfSold = Math.round(avgCost * shares * 100) / 100;
-      costBasisSold = costOfSold;
       const remainingShares = Math.max(0, basis.shares - shares);
       co.costBasis[username] = {
         shares: remainingShares,
         totalCost: Math.max(0, Math.round((basis.totalCost - costOfSold) * 100) / 100),
         totalBought: basis.totalBought, // cumulative — a sale never reduces this
+        financialBasis: remainingStockBasis(financial, shares / owned, owned - shares),
         // Keep the "snapshot was reset at" marker (see resetStockSnapshot) through later sales.
         ...(Number.isFinite(rawBasis && rawBasis.resetAt) ? { resetAt: rawBasis.resetAt } : {})
       };
 
-      t.update(userRef, { balance: Math.round((user.balance + proceeds) * 100) / 100 });
-      t.update(classRef, { companies: cls.companies, ...register });
+      const entry = buildLedgerEntry({ type: "stock-sell", to: username, amount: proceeds,
+        note: `Sold ${shares} share${shares === 1 ? "" : "s"} of ${co.name}`,
+        companyId, shares, pricePerShare: Math.round((proceeds / shares) * 100) / 100,
+        ...realisedStockAmounts(proceeds, financial, owned, shares / owned) });
+      t.update(userRef, { balance: Math.round((user.balance + proceeds) * 100) / 100,
+        ...reportFieldsForLedger(user, username, cls.txns, [entry]) });
+      t.update(classRef, { companies: cls.companies, ...register, txns: appendBudgetLedger(t, classRef, cls, [entry]) });
     });
   } catch (e) {
     if (e.message === "NOT_FOUND") return { ok: false, error: "Not found." };
@@ -544,11 +571,6 @@ async function sellShares(username, classCode, companyId, shares) {
     console.error("sellShares failed:", e);
     return { ok: false, error: "Something went wrong. Please try again. (" + (e.code || e.message || "unknown") + ")" };
   }
-  await logTxn(classCode, {
-    type: "stock-sell", to: username, amount: proceeds, note: `Sold ${shares} share${shares === 1 ? "" : "s"} of ${coName}`,
-    companyId, shares, pricePerShare: Math.round((proceeds / shares) * 100) / 100,
-    costBasisSold, realizedGain: Math.round((proceeds - costBasisSold) * 100) / 100
-  });
   return { ok: true };
 }
 
@@ -564,7 +586,7 @@ async function sellShares(username, classCode, companyId, shares) {
    so it needs no new fields (and no rule changes). */
 async function resetStockSnapshot(username, classCode) {
   const classRef = classesCol().doc(classCode);
-  const at = Date.now();
+  const at = trustedNow().getTime();
   let companies = 0, shareCount = 0, value = 0;
   try {
     await fdb.runTransaction(async (t) => {
@@ -581,7 +603,8 @@ async function resetStockSnapshot(username, classCode) {
         const shares = (co.holders && co.holders[username]) || 0;
         const cost = shares > 0 ? Math.round(shares * co.price * 100) / 100 : 0;
         co.costBasis = co.costBasis || {};
-        co.costBasis[username] = { shares: shares > 0 ? shares : 0, totalCost: cost, totalBought: cost, resetAt: at };
+        const financialBasis = financialStockBasis(co.costBasis[username], shares);
+        co.costBasis[username] = { shares: shares > 0 ? shares : 0, totalCost: cost, totalBought: cost, resetAt: at, financialBasis };
         if (shares > 0) { companies++; shareCount += shares; value += cost; }
       });
       t.update(classRef, { companies: list });
@@ -604,7 +627,7 @@ async function resetStockSnapshot(username, classCode) {
        and "today's move" don't show a fake crash or jump;
      - the money each student paid (cost basis) stays exactly the same, spread over the new share count,
        so gains and losses are untouched;
-     - a reverse split can leave a student a fraction of a share. That part-share is paid out in cash at
+   - a split can leave a student a fraction of a share. That part-share is paid out in cash at
        the new price (the same "cash in lieu" real companies use) and logged as a share sale.
    Everything is saved on the company: co.splits = [{ id, ts, dateKey, to, from, priceBefore, priceAfter,
    ago, moves }]. "to-for-from" reads like "2-for-1": for every `from` shares held, a holder ends up with
@@ -642,6 +665,7 @@ function t29PlanShareSplit(co, toIn, fromIn) {
   if (!Number.isFinite(price) || price <= 0) return { ok: false, error: "This company's price is invalid. Set a new price first." };
   const label = t29SplitLabel(to, from);
   const newPrice = t29SplitRound((price * from) / to, 6);
+  if (!Number.isFinite(newPrice)) return { ok: false, error: "The new share price is too large." };
   if (newPrice < 0.01) return { ok: false, error: `A ${label} split would take the share price below 1 cent. Pick a smaller split.` };
 
   const holdersIn = co.holders || {};
@@ -655,8 +679,9 @@ function t29PlanShareSplit(co, toIn, fromIn) {
     const rem = scaled % from;                 // left over, in 1/from of a new share (always 0 for a normal split)
     const after = (scaled - rem) / from;       // whole new shares
     const cash = rem > 0 ? Math.round(((rem * price) / to) * 100) / 100 : 0; // value of the part-share, at the new price
-    let basis = null, costOut = null;
+    let basis = null;
     const raw = co.costBasis && co.costBasis[u];
+    const financial = financialStockBasis(raw, h);
     if (raw && typeof raw === "object") {
       const bs = Number.isFinite(raw.shares) ? raw.shares : 0;
       const tc = Number.isFinite(raw.totalCost) ? raw.totalCost : 0;
@@ -665,15 +690,16 @@ function t29PlanShareSplit(co, toIn, fromIn) {
       basis = {
         shares: t29SplitRound(from === 1 ? bs * to : (bs * after) / h, 6),
         totalCost: rem > 0 ? Math.max(0, Math.round((tc - removed) * 100) / 100) : tc,
-        totalBought: tb
+        totalBought: tb,
+        financialBasis: { shares: financial.shares === h ? after : financial.shares * after / h,
+          totalCost: remainingStockBasis(financial, rem / scaled, after).totalCost }
       };
       if (Number.isFinite(raw.resetAt)) basis.resetAt = raw.resetAt; // keep the "snapshot was reset at" marker
-      costOut = bs > 0 ? removed : null;
     }
     sumBefore += h; sumAfter += after; cashTotal += cash;
     rows.push({
       username: u, before: h, after, rem, cash, basis,
-      costBasisSold: cash > 0 ? (costOut != null ? costOut : cash) : 0,
+      ...realisedStockAmounts(cash, financial, h, rem / scaled),
       valueBefore: Math.round(h * price * 100) / 100,
       valueAfter: Math.round((after * newPrice + cash) * 100) / 100
     });
@@ -684,6 +710,9 @@ function t29PlanShareSplit(co, toIn, fromIn) {
   const totalAfter = availAfter + sumAfter;
   if (totalAfter < 1) return { ok: false, error: "That split would leave the company with no shares." };
   if (totalAfter > T29_SPLIT_MAX_SHARES) return { ok: false, error: `That split would give the company more than ${T29_SPLIT_MAX_SHARES.toLocaleString("en-NZ")} shares. Pick a smaller split.` };
+  if (![(avail + sumBefore) * price, totalAfter * newPrice + cashTotal].every(value => Number.isSafeInteger(Math.round(value * 100)))) {
+    return { ok: false, error: "The share value is too large to split safely. Set a lower price first." };
+  }
   return {
     ok: true, to, from, label, forward: to > from,
     priceBefore: price, priceAfter: newPrice,
@@ -695,10 +724,16 @@ function t29PlanShareSplit(co, toIn, fromIn) {
   };
 }
 
-// Teacher: split (to > from) or combine (to < from) one company's shares. `expectedPrice` (optional) is the
-// price the teacher was looking at: if it has changed since, nothing happens and the page can refresh.
-async function splitCompany(classCode, companyId, to, from, expectedPrice) {
+function t29ShareSplitPreviewKey(plan) {
+  const holders = plan.holders.map(row => [row.username, row.before, row.after, row.cash]).sort(([a], [b]) => a.localeCompare(b));
+  return JSON.stringify([plan.label, plan.priceBefore, plan.totalBefore, plan.availBefore, holders]);
+}
+
+// The studio supplies the confirmed preview and a split ID to recover from a lost response.
+// A numeric expectation still lets existing callers check the quoted price.
+async function splitCompany(classCode, companyId, to, from, expected) {
   const classRef = classesCol().doc(classCode);
+  const splitId = expected?.splitId || uid("sp");
   let done = null;
   try {
     await fdb.runTransaction(async (t) => {
@@ -708,18 +743,30 @@ async function splitCompany(classCode, companyId, to, from, expectedPrice) {
       const cls = snap.data();
       const co = (cls.companies || []).find(c => c.id === companyId);
       if (!co) throw new Error("NO_COMPANY");
+      const splits = Array.isArray(co.splits) ? co.splits.filter(split => split && typeof split === "object") : [];
+      if (splits.some(split => split.id === splitId)) throw new Error("RECORDED");
       const plan = t29PlanShareSplit(co, to, from);
       if (!plan.ok) { const err = new Error("BAD_PLAN"); err.userMessage = plan.error; throw err; }
-      if (expectedPrice !== undefined && expectedPrice !== null && Math.abs(Number(expectedPrice) - plan.priceBefore) > 1e-9) throw new Error("STALE");
+      if (expected?.preview != null && expected.preview !== t29ShareSplitPreviewKey(plan)) throw new Error("STALE");
+      if (expected != null && typeof expected !== "object" && Math.abs(Number(expected) - plan.priceBefore) > 1e-9) throw new Error("STALE");
       // Firestore wants every read before any write: look up the students who are owed cash first.
       const payees = plan.holders.filter(r => r.cash > 0);
       const refs = payees.map(r => usersCol().doc(r.username));
       const snaps = await Promise.all(refs.map(ref => t.get(ref)));
-      const paid = {};
+      const paid = {}, entries = [];
       payees.forEach((r, i) => {
-        if (!snaps[i].exists) return; // a deleted student can't be paid: their part-share simply goes
+        const user = snaps[i].exists ? snaps[i].data() : null;
+        if (!user || user.classCode !== classCode || user.cvDeletionPending) throw new Error("MISSING_PAYEE");
+        const nextBalance = Math.round(Number(user.balance || 0) * 100) + Math.round(r.cash * 100);
+        if (!Number.isSafeInteger(nextBalance)) throw new Error("BAD_BALANCE");
         paid[r.username] = true;
-        t.update(refs[i], { balance: Math.round(((Number(snaps[i].data().balance) || 0) + r.cash) * 100) / 100 });
+        const entry = buildLedgerEntry({ type: "stock-sell", to: r.username, amount: r.cash,
+          note: `${co.name} ${plan.label} ${plan.forward ? "split" : "reverse split"}: part-share paid out in cash`,
+          companyId: co.id, shares: t29SplitRound(r.rem / plan.from, 4), pricePerShare: plan.priceAfter,
+          ...(r.costBasisSold !== undefined ? { costBasisSold: r.costBasisSold, realizedGain: r.realizedGain } : {}) });
+        entries.push(entry);
+        t.update(refs[i], { balance: nextBalance / 100,
+          ...reportFieldsForLedger(user, r.username, cls.txns, [entry]) });
       });
       const ratio = plan.from / plan.to;
       const dividend = cls.dividendPlans?.[co.id];
@@ -742,39 +789,30 @@ async function splitCompany(classCode, companyId, to, from, expectedPrice) {
         moves[r.username] = [r.before, r.after, paid[r.username] ? r.cash : 0];
       });
       const stamp = (typeof trustedNow === "function" ? trustedNow().getTime() : Date.now());
-      const splits = Array.isArray(co.splits) ? co.splits : [];
       splits.push({
-        id: uid("sp"), ts: stamp, dateKey: nzDateKey(), to: plan.to, from: plan.from,
+        id: splitId, ts: stamp, dateKey: nzDateKey(), to: plan.to, from: plan.from,
         priceBefore: plan.priceBefore, priceAfter: plan.priceAfter, ago: 0, moves
       });
       if (splits.length > T29_SPLIT_KEEP) splits.splice(0, splits.length - T29_SPLIT_KEEP);
       splits.forEach((s, i) => { if (i < splits.length - T29_SPLIT_KEEP_MOVES) delete s.moves; });
       co.splits = splits;
-      t.update(classRef, { companies: cls.companies, ...dividendUpdate });
-      done = { plan, paid, name: co.name, companyId: co.id, students: (cls.students || []).slice(), splitId: splits[splits.length - 1].id };
+      t.update(classRef, { companies: cls.companies, ...dividendUpdate,
+        ...(entries.length ? { txns: appendBudgetLedger(t, classRef, cls, entries) } : {}) });
+      done = { plan, paid, name: co.name, companyId: co.id, students: (cls.students || []).slice(), splitId };
     });
   } catch (e) {
     if (e.message === "NO_CLASS") return { ok: false, error: "Class not found." };
     if (e.message === "NO_COMPANY") return { ok: false, error: "That company isn't listed any more. Refresh the page.", stale: true };
     if (e.message === "BAD_PLAN") return { ok: false, error: e.userMessage || "That split can't be done." };
-    if (e.message === "STALE") return { ok: false, error: "The share price changed while you were looking. Check the new numbers and try again.", stale: true };
+    if (e.message === "STALE") return { ok: false, error: "The split details changed while you were looking. Check the new numbers and confirm again.", stale: true };
+    if (e.message === "RECORDED") return { ok: false, error: "This split is already recorded." };
+    if (e.message === "MISSING_PAYEE") return { ok: false, error: "A shareholder's account is unavailable. Check the class roster before splitting." };
+    if (e.message === "BAD_BALANCE") return { ok: false, error: "A shareholder's cash balance can't safely receive the payout." };
     console.error("splitCompany failed:", e);
     return { ok: false, error: "Something went wrong, so the split may not have saved. Check the company before trying again. (" + (e.code || e.message || "unknown") + ")" };
   }
-  // The split is saved by now. Anything that goes wrong below must NOT make this look like a failure,
-  // or a teacher would retry and split twice. Alerts and the activity log are best-effort.
+  // The split and any payouts are saved now. Alert delivery can retry independently.
   try { await t29NotifySplit(classCode, done); } catch (e) { console.warn("Split alerts failed:", e); }
-  for (const r of done.plan.holders) {
-    if (!(r.cash > 0) || !done.paid[r.username]) continue;
-    try {
-      await logTxn(classCode, {
-        type: "stock-sell", to: r.username, amount: r.cash,
-        note: `${done.name} ${done.plan.label} reverse split: part-share paid out in cash`,
-        companyId: done.companyId, shares: t29SplitRound(r.rem / done.plan.from, 4), pricePerShare: done.plan.priceAfter,
-        costBasisSold: r.costBasisSold, realizedGain: Math.round((r.cash - r.costBasisSold) * 100) / 100
-      });
-    } catch (e) { console.warn("Couldn't log a part-share payout:", e); }
-  }
   return {
     ok: true, label: done.plan.label, forward: done.plan.forward, splitId: done.splitId,
     priceBefore: done.plan.priceBefore, priceAfter: done.plan.priceAfter,
@@ -1800,7 +1838,23 @@ async function cashOutGamblingAccount(username, classCode, amount) {
 }
 
 // Each round uses the same entry for the class ledger and its report totals.
-function buildLedgerEntry(txn) { return Object.assign({ id: uid("t"), date: nowStr(), ts: Date.now() }, txn); }
+function buildLedgerEntry(txn) { return Object.assign({ id: uid("t"), date: nowStr(), ts: trustedNow().getTime() }, txn); }
+
+// Called after the transaction has read both the account and the class ledger.
+function reportFieldsForLedger(user, username, recent, entries) {
+  if (user.role !== "student" || !entries.some(entry => reportClassifications(entry, username).length)) return {};
+  try {
+    const accounting = reportAccountingView({ ...user, username }, recent);
+    for (const entry of entries) reportAccountingApply(accounting, entry, username);
+    accounting.seen = accounting.seen.slice(-(MAX_STORED_TXNS + 20));
+    accounting.corrected = accounting.corrected.filter(id => accounting.seen.includes(id));
+    return { reportAccounting: accounting };
+  } catch (e) {
+    // The committed receipt remains available for report reconciliation.
+    console.warn("Could not update report totals with the receipt", e);
+    return {};
+  }
+}
 
 // recordReportActivity()'s maths, for a user doc the caller has ALREADY read inside its own transaction. Returns the
 // reportAccounting field to add to that transaction's update, or null when there is nothing to
@@ -2215,11 +2269,11 @@ async function startBlackjackRound(username, classCode, betAmount) {
   if (!cls.gambling.enabled) return { ok: false, error: "Your teacher has temporarily turned off gambling for this class." };
   const bj = cls.blackjack;
   if (!bj.enabled) return { ok: false, error: "Your teacher has temporarily turned off Blackjack for this class." };
+  if (!user) return { ok: false, error: "User not found." };
+  if (user.blackjackRound) return bjExistingRoundResult(user.blackjackRound);
   if (!(betAmount > 0)) return { ok: false, error: "Enter a bet amount greater than zero." };
   if (betAmount < bj.minBet || betAmount > bj.maxBet) return { ok: false, error: `Bets must be between ${fmtMoney(bj.minBet)} and ${fmtMoney(bj.maxBet)}.` };
 
-  if (!user) return { ok: false, error: "User not found." };
-  if (user.blackjackRound) return { ok: false, error: "You already have a Blackjack round in progress." };
   if (user.role !== "teacher") {
     const acc0 = gamblingAccountToday(user);
     if (acc0.winLimitHit) return { ok: false, error: escapeHtml(cls.gambling.winLimitMessage || "") || "You've hit today's winning limit and can't gamble again until tomorrow." };
@@ -2355,6 +2409,7 @@ async function bjCommitRound(username, classCode, round, expected, stake) {
   try {
     const result = await fdb.runTransaction(async t => {
       const user = (await t.get(userRef)).data();
+      if (expected === null && user?.blackjackRound) return bjExistingRoundResult(user.blackjackRound);
       if (!user || bjVersion(user.blackjackRound) !== expected) throw new Error("ROUND_CHANGED");
       const account = gamblingAccountToday(user);
       if (!expected && user.role !== "teacher" && account.winLimitHit) throw new Error("WIN_LIMIT");
@@ -2513,6 +2568,10 @@ function bjClientView(round) {
     hitWinLimit: !!round.hitWinLimit,
     winLimitMessage: round.winLimitMessage || null
   };
+}
+
+function bjExistingRoundResult(round) {
+  return { ok: false, existingRound: bjClientView(round), error: "You already have a Blackjack round in progress." };
 }
 
 // Lets the student resume/see their in-progress round (e.g. after a page
