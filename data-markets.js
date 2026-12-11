@@ -2260,7 +2260,11 @@ async function startBlackjackRound(username, classCode, betAmount) {
   // guaranteed-fresh fetch of a doc that, on a gambling-heavy class, is
   // also the single busiest document in the whole app.
   betAmount = cleanAmount(betAmount); // whole cents
-  const [clsRaw, user] = await Promise.all([getClassCached(classCode), getUser(username)]);
+  // The student's own doc is read straight from the server ({ fresh: true }), never through the
+  // SDK's default read. The default read can hand back the copy held by a live listener, and that
+  // copy can still contain the round the student has just finished. The "you already have a round
+  // in progress" check below would then resume that finished round instead of dealing a new one.
+  const [clsRaw, user] = await Promise.all([getClassCached(classCode), getUser(username, { fresh: true })]);
   const cls = withNewModuleDefaults(clsRaw);
   if (!cls) return { ok: false, error: "Class not found." };
   if (isModuleLockedForStudentFromData(cls, user, username, "gambling")) {
@@ -2341,7 +2345,7 @@ function bjVersion(round) {
 }
 
 async function blackjackInsurance(username, classCode, takeInsurance, shownVersion) {
-  const user = await getUser(username);
+  const user = await getUser(username, { fresh: true }); // round state always comes from the server
   const round = user?.blackjackRound;
   if (!round || round.phase !== "insurance") return { ok: false, error: "Insurance is no longer available. Refresh the table." };
   const expected = bjVersion(round);
@@ -2355,7 +2359,7 @@ async function blackjackInsurance(username, classCode, takeInsurance, shownVersi
 }
 
 async function blackjackAction(username, classCode, action, shownVersion) {
-  const user = await getUser(username);
+  const user = await getUser(username, { fresh: true }); // round state always comes from the server
   const round = user?.blackjackRound;
   if (!round || round.phase !== "playing") return { ok: false, error: "This round has changed. Refresh the table." };
   const expected = bjVersion(round);
@@ -2577,7 +2581,7 @@ function bjExistingRoundResult(round) {
 // Lets the student resume/see their in-progress round (e.g. after a page
 // refresh) without losing the already-escrowed bet.
 async function getBlackjackRound(username) {
-  const user = await getUser(username);
+  const user = await getUser(username, { fresh: true }); // a stale copy would resume a finished round
   if (!user || !user.blackjackRound) return null;
   return bjClientView(user.blackjackRound);
 }

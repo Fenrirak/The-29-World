@@ -228,7 +228,7 @@ async function render() {
           ${!fromN || !toN ? `<div class="muted-small">This can't run any more. Edit it to use another account, or remove it.</div>` : ""}
           ${a.lastRun ? `<div class="muted-small">Last ran: ${a.lastRun}</div>` : `<div class="muted-small">Not run yet</div>`}
         </div>
-        <button class="btn small secondary" onclick='startEditSavAuto(${JSON.stringify(a).replace(/'/g, "&#39;")})'>Edit</button>
+        <button class="btn small secondary" onclick="startEditSavAuto(${escapeHtml(JSON.stringify(a))})">Edit</button>
         <button class="btn small coral" onclick="removeAuto('${a.id}')">Remove</button>
       `;
       listBox.appendChild(row);
@@ -249,7 +249,7 @@ async function render() {
         ${a.note ? `<div class="muted-small">${escapeHtml(a.note)}</div>` : ""}
         ${a.lastRun ? `<div class="muted-small">Last paid: ${a.lastRun}</div>` : `<div class="muted-small">Not run yet</div>`}
       </div>
-      <button class="btn small secondary" onclick='startEditAuto(${JSON.stringify(a).replace(/'/g, "&#39;")})'>Edit</button>
+      <button class="btn small secondary" onclick="startEditAuto(${escapeHtml(JSON.stringify(a))})">Edit</button>
       <button class="btn small coral" onclick="removeAuto('${a.id}')">Remove</button>
     `;
     listBox.appendChild(row);

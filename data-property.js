@@ -634,16 +634,34 @@ async function buyProperty(username, classCode, propId, financed, depositAmount,
 // simply taken out of the owner's balance rather than blocked, so a
 // student can always get out from under a mortgage they can no longer
 // afford. The confirmation and the transaction use the same quote.
+// The agent's fee when a property is sold back to the class: a teacher-set percentage (0-100, to two
+// decimals) of the sale price. It is worked out in whole cents, so the amount taken off the proceeds is
+// always exactly the amount shown in the sale dialog and written to the ledger. 0 = no fee.
+function propertyAgentFeeRate(cls) {
+  const pct = Number(cls && cls.propertyAgentFeePct);
+  return Number.isFinite(pct) ? Math.min(100, Math.max(0, Math.round(pct * 100) / 100)) : 0;
+}
+function propertyAgentFeeAmount(marketPrice, pct) {
+  const cents = Math.round(Number(marketPrice) * 100);
+  const hundredths = Math.round(Number(pct) * 100); // the percentage, in hundredths of a percent
+  if (!(cents > 0) || !(hundredths > 0)) return 0;
+  const scaled = cents * hundredths;
+  if (!Number.isSafeInteger(scaled)) return NaN; // sellProperty refuses a quote that isn't a valid amount
+  return Math.round(scaled / 10000) / 100;
+}
+
 function propertySaleQuote(cls, prop, today = nzDateKey()) {
   const marketPrice = Number(prop.price);
   const mortgagePayoff = prop.mortgage ? mortgageWeekAmount(prop.mortgage).balanceBefore : 0;
   const classFee = Math.max(0, Number(cls.propertyBreakFee) || 0);
   const variable = isVariableMortgage(prop.mortgage);
   const breakFee = prop.mortgage && !variable ? classFee : 0;
-  const payout = Math.round((marketPrice - mortgagePayoff - breakFee) * 100) / 100;
+  const agentFeePct = propertyAgentFeeRate(cls);
+  const agentFee = propertyAgentFeeAmount(marketPrice, agentFeePct);
+  const payout = Math.round((marketPrice - mortgagePayoff - breakFee - agentFee) * 100) / 100;
   const due = cls.archived ? null : pendingPropertyRent(prop, today);
   return {
-    marketPrice, mortgagePayoff, breakFee, payout, rentCredit: due?.amount || 0,
+    marketPrice, mortgagePayoff, breakFee, agentFee, agentFeePct, payout, rentCredit: due?.amount || 0,
     hasMortgage: !!prop.mortgage, breakFeeWaived: variable && classFee > 0,
     tenant: prop.sublet?.tenant || null
   };
@@ -665,8 +683,8 @@ async function sellProperty(classCode, propId, expectedOwner, expectedQuote) {
     if (student === prop.owner && pendingBigEventFor(cls, prop.owner, "property", prop.id)) return { ok: false, error: BIG_EVENT_BLOCK_MESSAGE };
     const today = nzDateKey();
     const quote = propertySaleQuote(cls, prop, today);
-    const { marketPrice, mortgagePayoff, breakFee, payout, rentCredit } = quote;
-    if (![marketPrice, mortgagePayoff, breakFee, payout, rentCredit].every(val => Number.isSafeInteger(Math.round(val * 100))))
+    const { marketPrice, mortgagePayoff, breakFee, agentFee, agentFeePct, payout, rentCredit } = quote;
+    if (![marketPrice, mortgagePayoff, breakFee, agentFee, payout, rentCredit].every(val => Number.isSafeInteger(Math.round(val * 100))))
       return { ok: false, error: "The property payout is invalid." };
     if (expectedQuote && Object.keys(quote).some(key => quote[key] !== expectedQuote[key])) {
       return { ok: false, stale: true, error: "The sale details changed. Review the updated amounts and confirm again." };
@@ -678,11 +696,18 @@ async function sellProperty(classCode, propId, expectedOwner, expectedQuote) {
     const ownerData = ownerSnap.data();
     if (ownerData.cvDeletionPending || (ownerData.role === "student" && ownerData.classCode && ownerData.classCode !== classCode))
       return { ok: false, error: "The owner's account is no longer available in this class." };
-    const breakdown = mortgagePayoff > 0
-      ? ` (market price ${fmtMoney(marketPrice)} minus ${fmtMoney(mortgagePayoff)} mortgage payoff${breakFee > 0 ? ` and ${fmtMoney(breakFee)} break fee` : ""})`
+    // Everything taken off the market price, named on the receipt as "A, B and C".
+    const deductions = [];
+    if (mortgagePayoff > 0) deductions.push(`${fmtMoney(mortgagePayoff)} mortgage payoff`);
+    if (breakFee > 0) deductions.push(`${fmtMoney(breakFee)} break fee`);
+    if (agentFee > 0) deductions.push(`${fmtMoney(agentFee)} agent fee (${agentFeePct}%)`);
+    const breakdown = deductions.length
+      ? ` (market price ${fmtMoney(marketPrice)} minus ${deductions.length > 1 ? deductions.slice(0, -1).join(", ") + " and " + deductions[deductions.length - 1] : deductions[0]})`
       : "";
     const due = pendingPropertyRent(prop, today);
-    const entries = [buildLedgerEntry({ type: "property-sell", to: owner, amount: payout, note: `Sold back: ${prop.name}${breakdown}` })];
+    // agentFee/agentFeePct are only written when a fee was charged, so a sale without one is recorded exactly as before.
+    const entries = [buildLedgerEntry({ type: "property-sell", to: owner, amount: payout, note: `Sold back: ${prop.name}${breakdown}`,
+      ...(agentFee > 0 ? { agentFee, agentFeePct } : {}) })];
     if (due) entries.push(propertyRentEntry(prop, due));
     prop.owner = null;
     prop.mortgage = null;
@@ -1474,6 +1499,24 @@ async function setPropertyBreakFee(classCode, fee) {
     await t29NotifyStudents(classCode, { to: "all", icon: "house", tone: "gold",
       title: "Your teacher changed the fee for breaking a rental early",
       body: `The break fee is now ${fmtMoney(clean)} (was ${fmtMoney(Number(oldFee) || 0)}).`, href: "property.html" });
+  }
+  return clean;
+}
+
+// Teacher-only: sets the agent's fee, as a percentage of the sale price (0 = none), taken out of the
+// proceeds whenever a property is sold back to the class (including a teacher sale or repossession on a
+// student's behalf). Never charged on a purchase. See propertyAgentFeeRate / propertySaleQuote for how it
+// is worked out and sellProperty for where it is applied and recorded.
+async function setPropertyAgentFee(classCode, pct) {
+  const clean = Math.min(100, Math.max(0, Math.round((Number(pct) || 0) * 100) / 100));
+  const oldPct = propertyAgentFeeRate((await getClass(classCode).catch(() => null)) || {});
+  await classesCol().doc(classCode).update({ propertyAgentFeePct: clean });
+  if (oldPct !== clean) {
+    await t29NotifyStudents(classCode, { to: "all", icon: "house", tone: "gold",
+      title: "Your teacher changed the agent fee for selling property",
+      body: clean > 0
+        ? `Selling a property back to the class now costs an agent fee of ${clean}% of the sale price (was ${oldPct}%).`
+        : `Selling a property back to the class no longer costs an agent fee (it was ${oldPct}%).`, href: "property.html" });
   }
   return clean;
 }

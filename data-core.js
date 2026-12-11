@@ -117,6 +117,11 @@ function t29UsernameProblem(username) {
   if (!u) return "Enter a username.";
   if (/\s/.test(u)) return "Usernames can't have spaces. Try something like sam.lee";
   if (/[\/\\]/.test(u) || u === "." || u === ".." || /^__.*__$/.test(u)) return "Usernames can't have slashes. Try letters, numbers, dots or dashes, like sam.lee";
+  // Letters (accented ones such as macrons are fine), numbers, dots, dashes and underscores only.
+  // A username is shown all over the app and used inside page markup, so quotes, angle brackets,
+  // ampersands and similar characters are kept out at the source. This only applies to new
+  // accounts: existing usernames are never re-checked at sign-in.
+  if (!/^[\p{L}\p{M}\p{N}._-]+$/u.test(u)) return "Usernames can only use letters, numbers, dots, dashes and underscores. Try something like sam.lee";
   return "";
 }
 
@@ -1290,10 +1295,9 @@ async function requireLogin(opts) {
   let archivedReadOnly = false;
   // BUGFIX: getSessionUser() already catches its own read of the user's
   // OWN doc and gracefully logs out/redirects on failure — but that read
-  // can succeed (e.g. via the legacy-account bypass in firestore.rules)
-  // while the requester's underlying Firebase Auth identity is still
-  // stale or only partially migrated (see the T29_AUTH_READY fix in
-  // firebase-init.js). Everything below this point needs a fully-working
+  // can succeed while the requester's underlying Firebase Auth identity is
+  // still stale (e.g. a restored anonymous session; see the T29_AUTH_READY
+  // fix in firebase-init.js). Everything below this point needs a fully-working
   // identity (myUsername()/myUserDoc() in firestore.rules), so wrap it
   // the same way: any permission failure here means "not really logged
   // in", not a page crash.
@@ -1443,6 +1447,7 @@ function defaultClassData(code, className, teacherUsername) {
     truckLicence: { price: 0, description: "" },
     sellBackRates: { car: 0.8, truck: 0.85, bike: 0.75 },
     propertyBreakFee: 0,
+    propertyAgentFeePct: 0,
     sideHustles: [],
     lifestyleLock: { threshold: 0, modules: [] },
     dailyTimeLimitMinutes: null, // null/0 = no limit; minutes of active time per student per day
@@ -1876,6 +1881,7 @@ function _classDataFromTemplate(code, className, teacherUsername, template, opts
   cls.publicTransportFee = _cloneDoc(template.publicTransportFee || cls.publicTransportFee);
   cls.publicTransportFeeOverrides = _cloneDoc(template.publicTransportFeeOverrides || {});
   cls.propertyBreakFee = Math.max(0, Number(template.propertyBreakFee) || 0);
+  cls.propertyAgentFeePct = Math.min(100, Math.max(0, Math.round((Number(template.propertyAgentFeePct) || 0) * 100) / 100));
   cls.movingCost = Math.max(0, Number(template.movingCost) || 0);
   cls.propertyRentals = _cloneDoc(template.propertyRentals || {});
   if (template.homeContribution > 0) cls.homeContribution = template.homeContribution;
@@ -3009,21 +3015,10 @@ async function t29DeleteTeacherAccount(username, password) {
 }
 
 /* ---------------- Login ----------------
-   SECURITY FIX: password verification is now done entirely by Firebase
-   Auth (signInWithEmailAndPassword) instead of comparing a plaintext
-   Firestore field. Accounts created before this fix ("legacy" accounts —
-   no authUid on their /users doc yet) are migrated automatically, once,
-   the first time they successfully log in: this function falls back to
-   checking their still-present legacy `password` field, and if it
-   matches, creates their real Firebase Auth account right then using the
-   password they just typed, links it via /uidIndex, and deletes the
-   legacy plaintext field so it's gone for good.
-
-   The password check itself happens inside firestore.rules (see
-   t29TryMigrateLegacyLogin below) — the browser never reads the old
-   password, so nobody else can either. Until a legacy account logs in
-   once, its old password is still on its /users doc. Rules withhold that
-   document from the roster until the claim removes the password. */
+   Password verification is done entirely by Firebase Auth
+   (signInWithEmailAndPassword). A wrong password and an unknown username
+   return the same "Incorrect username or password." message, so a login
+   attempt can't be used to find out which usernames exist. */
 async function t29LoginCore(username, password, keepSignedIn) {
   try {
     await t29PrepareSignIn(false);
@@ -3031,22 +3026,7 @@ async function t29LoginCore(username, password, keepSignedIn) {
   } catch (e) {
     const interrupted = t29SignInStepFailure(e);
     if (interrupted) return interrupted;
-    // BUGFIX: newer Firebase projects have "email enumeration protection"
-    // on by default, which reports a nonexistent account as
-    // auth/invalid-credential (identical to a wrong password) rather than
-    // auth/user-not-found — checking only for the latter meant every
-    // not-yet-migrated account failed here and never reached the
-    // migration attempt below. Trying the migration on either code is
-    // safe: t29TryMigrateLegacyLogin() only succeeds for an account that
-    // both matches the legacy plaintext password AND has no authUid yet,
-    // so an already-migrated account with a genuinely wrong password
-    // still correctly falls through to "Incorrect username or password."
-    if (e.code === "auth/user-not-found" || e.code === "auth/invalid-credential") {
-      const migrated = await t29TryMigrateLegacyLogin(username, password);
-      if (!migrated.ok) return { ok: false, badCredentials: true, error: "Incorrect username or password." };
-    } else {
-      return { ok: false, badCredentials: true, error: "Incorrect username or password." };
-    }
+    return { ok: false, badCredentials: true, error: "Incorrect username or password." };
   }
 
   // BUGFIX: the sign-in email is lowercased (t29AuthEmail) but usernames
@@ -3054,93 +3034,22 @@ async function t29LoginCore(username, password, keepSignedIn) {
   // letter) signed in fine and then found no account. /uidIndex holds the
   // exact username this login belongs to, so use that when it's there.
   const signedInUser = firebase.auth().currentUser;
-  let hasLegacyProof = false;
   if (signedInUser) {
     const idx = await fdb.collection("uidIndex").doc(signedInUser.uid).get().catch(() => null);
     const realName = idx && idx.exists ? idx.data().username : null;
-    hasLegacyProof = typeof idx?.data()?.legacyProof === "string";
     if (typeof realName === "string" && realName && realName.toLowerCase() === username.toLowerCase()) {
       username = realName;
     }
   }
 
-  let result = await t29ReadLoginProfile(username, signedInUser, password);
-  if (!result.ok) return result;
-  if (!result.user) {
-    // A legacy migration that got its /uidIndex entry written but never
-    // finished stamping the /users doc can't read its own doc yet — finish
-    // it now (refused for anyone it doesn't belong to) and try once more.
-    const authUser = firebase.auth().currentUser;
-    if (authUser && await _t29FinishLegacyClaim(username, authUser.uid)) {
-      result = await t29ReadLoginProfile(username, authUser, password);
-    }
-  }
+  const result = await t29ReadLoginProfile(username, signedInUser, password);
   if (!result.ok) return result;
   const u = result.user;
   if (!u) {
     await firebase.auth().signOut().catch(() => {});
     return { ok: false, error: "Incorrect username or password." };
   }
-  if (hasLegacyProof) {
-    await fdb.collection("uidIndex").doc(signedInUser.uid).set({ username }).catch(() => {});
-  }
   return t29SaveLoginSession(u, keepSignedIn);
-}
-
-// One-time bridge for accounts created before this fix. See the comment
-// on login() above.
-//
-// SECURITY FIX: this used to sign in anonymously and READ the account's
-// old plaintext password to compare it here in the browser — which meant
-// firestore.rules had to let any visitor read any not-yet-migrated
-// account's password just by knowing the username. Now the browser never
-// reads it: the typed password goes along as `legacyProof` on this uid's
-// own /uidIndex entry, and firestore.rules itself compares it with the
-// stored one (see the /uidIndex create rule and isLegacyClaim()). A wrong
-// password is simply refused, and the Auth account made for the attempt
-// is deleted again.
-//
-// Still two separate writes, for the reason the old code gave: the /users
-// half is checked against /uidIndex, and rules only ever see committed
-// data, not another write staged in the same transaction.
-async function t29TryMigrateLegacyLogin(username, password) {
-  let cred;
-  try {
-    cred = await firebase.auth().createUserWithEmailAndPassword(t29AuthEmail(username), password);
-  } catch (e) {
-    return { ok: false };
-  }
-  try {
-    await fdb.collection("uidIndex").doc(cred.user.uid).set({ username, legacyProof: password });
-  } catch (e) {
-    // Wrong password (or not a legacy account) — undo the Auth account.
-    await cred.user.delete().catch(() => {});
-    await firebase.auth().signOut().catch(() => {});
-    return { ok: false };
-  }
-  // The mapping is now permanent (it can't be deleted), so from here on a
-  // failure is only "not finished yet" — login() retries this on the next
-  // sign-in via _t29FinishLegacyClaim rather than deleting anything.
-  await _t29FinishLegacyClaim(username, cred.user.uid);
-  return { ok: true };
-}
-
-// Second half of the migration: stamp the account with its new Auth uid
-// and drop the old plaintext password (allowed by isLegacyClaim() in
-// firestore.rules). Safe to call when it's already done — it just fails.
-async function _t29FinishLegacyClaim(username, uid) {
-  try {
-    const batch = fdb.batch();
-    batch.update(usersCol().doc(username), {
-      authUid: uid,
-      password: firebase.firestore.FieldValue.delete()
-    });
-    batch.set(fdb.collection("uidIndex").doc(uid), { username });
-    await batch.commit();
-    return true;
-  } catch (e) {
-    return false;
-  }
 }
 
 /* ---------------- Change password ----------------
@@ -4549,6 +4458,9 @@ function withNewModuleDefaults(cls) {
   // Never charged on a sale where there's no mortgage in progress. 0 by
   // default (no break fee). See setPropertyBreakFee, sellProperty.
   if (cls.propertyBreakFee === undefined) cls.propertyBreakFee = 0;
+  // Teacher-set agent fee: a percentage (0-100) of the sale price, taken out of the proceeds when a
+  // property is sold back to the class. 0 by default (no fee). See setPropertyAgentFee, propertySaleQuote.
+  if (cls.propertyAgentFeePct === undefined) cls.propertyAgentFeePct = 0;
   // Teacher manual override: an ISO week key (see isoWeekKey) for which the
   // teacher has declared mortgage payments due *right now*, regardless of
   // what day it actually is. Lets a teacher who missed the normal

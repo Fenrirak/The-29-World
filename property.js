@@ -378,6 +378,7 @@ function populateMortgageSettings(cls) {
   document.getElementById("mortgageStatusRow").innerHTML = mortgageStatusBadges(cls);
   document.getElementById("movingCostInput").value = cls.movingCost || 0;
   document.getElementById("mortgageBreakFeeInput").value = cls.propertyBreakFee || 0;
+  document.getElementById("propertyAgentFeeInput").value = cls.propertyAgentFeePct || 0;
 }
 
 async function saveMovingCostClick() {
@@ -408,6 +409,12 @@ async function changeVariableRatesNow() {
   } finally {
     if (btn) btn.disabled = false;
   }
+}
+async function savePropertyAgentFeeClick() {
+  const val = document.getElementById("propertyAgentFeeInput").value;
+  const saved = await setPropertyAgentFee(CURRENT.classCode, val);
+  setMsg("propertyAgentFeeMsg", `<div class="success-msg">${saved > 0 ? `Agent fee saved at ${saved}%. It'll be taken out of the proceeds` : `Agent fee switched off. Nothing will be taken out of the proceeds`} whenever a property is sold back to the class.</div>`);
+  await render();
 }
 async function saveMortgageBreakFeeClick() {
   const val = document.getElementById("mortgageBreakFeeInput").value;
@@ -537,7 +544,7 @@ async function openSellModal(id, isTeacherSelling, trigger, expectedOwner, revie
     return;
   }
   const quote = propertySaleQuote(cls, prop);
-  const { marketPrice, mortgagePayoff, breakFee, payout, breakFeeWaived, rentCredit, tenant } = quote;
+  const { marketPrice, mortgagePayoff, breakFee, agentFee, agentFeePct, payout, breakFeeWaived, rentCredit, tenant } = quote;
   const overlay = _sellBuildModal();
   if (overlay.classList.contains("hidden")) overlay.returnFocus = opener;
   document.getElementById("sellModalTitle").innerHTML = icon("house", 18) + ` Sell ${escapeHtml(prop.name)}`;
@@ -547,6 +554,7 @@ async function openSellModal(id, isTeacherSelling, trigger, expectedOwner, revie
     body += breakFee > 0 ? `, plus a <strong>${fmtMoney(breakFee)}</strong> break fee for selling with financing still owing.</p>` : `.</p>`;
     if (breakFeeWaived) body += `<p class="muted-small">No break fee. It's a variable-rate mortgage, which can be cleared at any time.</p>`;
   }
+  if (agentFee > 0) body += `<p>An agent fee of <strong>${fmtMoney(agentFee)}</strong> (${agentFeePct}% of the sale price) will be deducted from the sale.</p>`;
   const who = isTeacherSelling ? "The owner" : "You";
   body += payout < 0 ? `<p class="muted-small"><strong>${fmtMoney(-payout)}</strong> will come out of ${isTeacherSelling ? "the owner's" : "your"} balance because the amount owed is more than the sale price.</p>`
     : `<p class="muted-small">${who} will receive <strong>${fmtMoney(payout)}</strong> from the sale.</p>`;
@@ -1323,7 +1331,7 @@ function ownedHomeCard(p, cls, nameOf) {
       </div>
       ${p.mortgage ? mortgageSection(p, cls) : ""}
       ${studentOccupancySection(p, cls, nameOf)}
-      <div class="pcard-foot pcard-foot-end">${beLock.note}<button class="btn small secondary" onclick="sellMine(${escapeHtml(JSON.stringify(p.id))}, this)"${beLock.attr}>Sell back</button></div>
+      <div class="pcard-foot pcard-foot-end">${beLock.note}${propertyAgentFeeRate(cls) > 0 ? `<div class="muted-small">Selling costs a ${propertyAgentFeeRate(cls)}% agent fee</div>` : ""}<button class="btn small secondary" onclick="sellMine(${escapeHtml(JSON.stringify(p.id))}, this)"${beLock.attr}>Sell back</button></div>
     </article>`;
 }
 

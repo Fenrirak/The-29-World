@@ -1505,6 +1505,7 @@ async function profileRemoveProperty(propId) {
   const parts = [`Market price ${fmtMoney(quote.marketPrice)}`];
   if (quote.mortgagePayoff > 0) parts.push(`less ${fmtMoney(quote.mortgagePayoff)} mortgage payoff`);
   if (quote.breakFee > 0) parts.push(`less ${fmtMoney(quote.breakFee)} break fee`);
+  if (quote.agentFee > 0) parts.push(`less ${fmtMoney(quote.agentFee)} agent fee (${quote.agentFeePct}%)`);
   const proceeds = quote.payout < 0 ? `${fmtMoney(-quote.payout)} will come out of the student's balance.` : `The student will receive ${fmtMoney(quote.payout)}.`;
   const rent = quote.rentCredit > 0 ? ` Unpaid rent of ${fmtMoney(quote.rentCredit)} will also be credited.` : "";
   const tenancy = quote.tenant ? " The current classmate tenancy will end." : "";

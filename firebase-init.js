@@ -17,7 +17,7 @@
    through every *.js file): collection/query get and live snapshots, document
    get/set/update/delete, single-filter `.where()`, runTransaction, batch, FieldValue.serverTimestamp/
    increment/delete, and the handful of Auth methods used by login/signup/
-   the legacy-migration bridge/change-password. If a future page starts
+   change-password. If a future page starts
    using some other Firestore/Auth method, it needs a matching addition
    here — it will otherwise fail with "X is not a function", which is an
    easy, loud failure to spot (not a silent behavior change).
@@ -374,7 +374,7 @@ const fdb = _makeFdb(_db);
 
 /* ---------------- Compat-shaped Auth shim ----------------
    Wraps the handful of Auth methods data-core.js actually calls (login/signup/
-   legacy-migration bridge/change-password). A wrapped "user" object below
+   change-password). A wrapped "user" object below
    adds back the instance methods compat users had (.delete()/
    .reauthenticateWithCredential()/.updatePassword()) as thin calls to the
    modular top-level functions of the same name — modular moved these off
@@ -573,36 +573,15 @@ window.t29OpenSignupSession = function t29OpenSignupSession() {
 window.T29_AUTH_READY = _appCheckReady.then(() => new Promise(resolve => {
   const unsub = authShim.onAuthStateChanged(async (user) => {
     unsub();
-    // BUGFIX: before this security fix shipped, EVERY visitor was signed
-    // into Firebase Auth anonymously, and firestore.rules only checked
-    // "is someone signed in" — so an anonymous session was enough to read
-    // and write anything. Firebase Auth persists that anonymous session
-    // in the browser itself, so a browser that visited before this fix
-    // can still restore that old anonymous session here, even though
-    // this file no longer creates new ones ("There is deliberately no
-    // more unconditional signInAnonymously() call here", above).
+    // A browser that visited before real per-account sign-in was required can
+    // still restore an old ANONYMOUS session here. firestore.rules keys access
+    // off request.auth.uid matching a real /uidIndex entry
+    // (myUsername()/myUserDoc()), which an anonymous uid never has, so a stale
+    // anonymous session lets a page start loading and then fail everywhere with
+    // "Missing or insufficient permissions".
     //
-    // firestore.rules now keys almost everything off request.auth.uid
-    // matching a real /uidIndex entry (myUsername()/myUserDoc()) — an
-    // anonymous uid never has one. That means signedIn() reports true (a
-    // token IS present), so a legacy, not-yet-migrated account can still
-    // read its OWN /users doc (the explicit legacy bypass in
-    // firestore.rules covers that one case) and so requireLogin()
-    // succeeds and the page starts to load — but every other read that
-    // needs myUsername()/myUserDoc() (the class doc, classmates, jobs,
-    // anything) throws, which Firestore reports to the client as
-    // "Missing or insufficient permissions". That's what was showing up
-    // on student.html/teacher.html: the page gets partway in on a stale
-    // anonymous session, then fails everywhere else.
-    //
-    // Signing out a restored anonymous session here, before anything else
-    // in the app runs, forces that visitor through a real login() instead
-    // — which is exactly what runs the one-time legacy migration (see
-    // t29TryMigrateLegacyLogin() in data-core.js) and leaves them with a real,
-    // fully-working per-account identity instead of a half-working one.
-    // This never interferes with that migration's own brief, self-managed
-    // signInAnonymously() call — that one signs itself back out again
-    // before this promise is even created on the next page load.
+    // Signing a restored anonymous session out here, before anything else in
+    // the app runs, sends that visitor through a normal login() instead.
     if (user && user.isAnonymous) {
       await authShim.signOut().catch(() => {});
     }
@@ -614,39 +593,20 @@ window.T29_AUTH_READY = _appCheckReady.then(() => new Promise(resolve => {
 // derived from their username. Teachers switch to a verified sign-in email
 // during MFA setup, while their app username and Firebase UID stay the same.
 //
-// BUGFIX: usernames only ever went through Firebase's own email-format
-// check starting with the password-encryption security fix — the
-// post-fix signup flow (createTeacherAndClass()/createStudentAccount() in
-// the data-*.js files) calls createUserWithEmailAndPassword() immediately, which
-// rejects an invalid email like "nathan liu@t29.local" (a space isn't
-// legal in an email address) right at signup. Before that fix, signup
-// just wrote a plain Firestore doc with no such check, so a legacy
-// account could end up with any string as its "username" — including one
-// with spaces or other characters that don't survive into a valid email.
-// On login, that invalid email made Firebase's identitytoolkit API
-// reject the request outright (e.g. "auth/invalid-email"), which isn't
-// one of the codes login() in data-core.js treats as "try the legacy
-// migration fallback" — so a legacy account with a space in its username
-// was permanently stuck on "Incorrect username or password", regardless
-// of password.
+// Firebase Auth rejects emails that aren't well-formed, so a username that is
+// not already email-safe (letters, digits, dot, underscore, hyphen) is
+// sanitized here. Login, signup and change-password all go through this one
+// function, so they always agree on the email for a given username.
 //
-// Sanitizing here fixes it for every caller (login, signup, the
-// migration bridge, change-password) since they all funnel through this
-// one function. The `safe === raw` fast path deliberately returns the
-// EXACT SAME email as before for every username that was already
-// email-safe — i.e. every account that has ever successfully completed
-// createUserWithEmailAndPassword() up to now, since only an email-safe
-// username could have gotten that far. That means this change can only
-// ever change the email for an account that could NOT already be
-// migrated (a genuinely invalid email would have failed at creation
-// time), so it never breaks an existing working login.
+// The `safe === raw` fast path returns the SAME email as before for every
+// username that was already email-safe, so existing accounts keep working.
+// Do not change how an existing username maps to its email: it is the key
+// to that account's sign-in.
 //
-// For the (only-ever-legacy) usernames that do need sanitizing, a short
-// hash of the ORIGINAL raw username is appended so that two different
-// raw usernames which only differ by punctuation/whitespace (e.g.
-// "Nathan Liu" vs "Nathan-Liu") can't collide onto the same sanitized
-// email — collisions would otherwise let one such account block another
-// from ever migrating.
+// A username that does need sanitizing also gets a short hash of the ORIGINAL
+// raw username appended, so two different raw usernames that only differ by
+// punctuation or whitespace (e.g. "Nathan Liu" vs "Nathan-Liu") can't
+// collide onto the same sanitized email.
 window.t29AuthEmail = function t29AuthEmail(username) {
   const raw = String(username).trim().toLowerCase();
   const safe = raw

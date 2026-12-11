@@ -506,6 +506,18 @@ if(k.indexOf('role-teacher')>-1){var l=nav.querySelector('a[data-module="budget"
 
         <div class="set-row">
           <div class="set-text">
+            <strong>Agent fee</strong>
+            <span class="muted-small">A percentage of the sale price taken out of the proceeds whenever a property is sold back to the class, including when you sell or repossess it for a student. 0 = none. Buying is never charged.</span>
+          </div>
+          <div class="set-ctl">
+            <input id="propertyAgentFeeInput" type="number" min="0" max="100" step="0.01" aria-label="Agent fee as a percentage of the sale price" placeholder="%">
+            <button class="btn small secondary" onclick="savePropertyAgentFeeClick()" id="savePropertyAgentFeeBtn">Save</button>
+          </div>
+          <div id="propertyAgentFeeMsg" class="set-msg"></div>
+        </div>
+
+        <div class="set-row">
+          <div class="set-text">
             <strong>Variable rates</strong>
             <span class="muted-small">Each listing with a variable range has a floating rate that moves by itself once a week (the first page load of the week triggers it) and stays inside that range. Set the range in the listing's Financing section. Use this to move every rate one step right now, handy for showing the class what a rate change does to repayments.</span>
           </div>
@@ -742,20 +754,20 @@ if(k.indexOf('role-teacher')>-1){var l=nav.querySelector('a[data-module="budget"
   <div class="site-footer-copy">© 2026 29 World™. All rights reserved.</div>
 </footer>
 
-<script type="module" src="firebase-init.js?v=d7bdcd49"></script>
+<script type="module" src="firebase-init.js?v=ee4a7d1b"></script>
 <script defer src="icons.js?v=38daf39d"></script>
 <script defer src="settings-menu.js?v=fa0b65ac"></script>
 <script defer src="shortcuts.js?v=ba835309"></script>
 <script defer src="offline.js?v=5c36136d"></script>
-<script defer src="data-core.js?v=b7822cbf"></script>
+<script defer src="data-core.js?v=a542748f"></script>
 <script defer src="data-money.js?v=e241aa70"></script>
 <script defer src="data-life.js?v=3f28972a"></script>
-<script defer src="data-property.js?v=51432f77"></script>
-<script defer src="data-markets.js?v=13f13428"></script>
+<script defer src="data-property.js?v=1e5c8e49"></script>
+<script defer src="data-markets.js?v=a0516053"></script>
 <script defer src="events-ui.js?v=3e32c6d1"></script>
 <script defer src="quiz-gate.js?v=4bfc2f32"></script>
 <script defer src="notifications.js?v=e180e1cb"></script>
-<script defer src="property.js?v=41dfdabd"></script>
+<script defer src="property.js?v=c25453fa"></script>
 <script defer src="policy-config.js?v=14f39683"></script>
 <script defer src="policy-notice.js?v=5c2ec6c8"></script>
 </body>
