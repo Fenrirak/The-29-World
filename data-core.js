@@ -5125,6 +5125,24 @@ async function anwOpenBalancePicker(me, cls) {
     anwRefreshBalanceWidget();
   } catch (e) { console.warn("Balance picker failed:", e); }
 }
+/* Chips are brought up to date once per round: at the end. While a round is being played, and while its result is still being
+   revealed, the widget keeps showing the chips the student started the round with, so no paint from any path (a tab switch, a
+   late read) can show a half-settled number. The page calls anwChipsRoundStart() as the bet goes in and anwChipsRoundEnd() once
+   the result is on screen. The end is the single update, and it is a read straight from the server. */
+let _anwChipsRound = null; // null, or { shown }: the chips text on screen when the round started (null if none was showing yet)
+let _anwRefreshSeq = 0;    // bumped by every authoritative refresh, so an older read that lands late can't paint over a newer one
+function anwChipsRoundStart() {
+  const el = document.getElementById("anwBalanceWidgetValue");
+  const text = el ? el.textContent.trim() : "";
+  _anwChipsRound = { shown: _anwShowsChips() && text && text !== "—" ? text : null };
+}
+function anwChipsRoundActive() { return !!_anwChipsRound; }
+// refresh = false when no chips moved (the bet was refused), so there is nothing to update.
+function anwChipsRoundEnd(refresh) {
+  _anwChipsRound = null;
+  return refresh === false ? Promise.resolve() : anwRefreshBalanceWidget();
+}
+
 // Paints the floating widget: the chosen account's name and balance (chips on Roulette/Blackjack), and whether it can be tapped.
 function anwPaintBalanceWidget(user, cls) {
   const box = document.getElementById("anwBalanceWidget"), valEl = document.getElementById("anwBalanceWidgetValue");
@@ -5139,7 +5157,11 @@ function anwPaintBalanceWidget(user, cls) {
   }
   let cur = null, n = 0;
   if (!_anwShowsChips()) { try { const r = anwBalanceChoice(user, cls); cur = r.cur; n = r.ch.length; } catch (e) { /* show cash below */ } }
-  if (_anwShowsChips()) { labelEl.innerHTML = _anwWidgetLabelHtml(); valEl.textContent = fmtMoney(gamblingAccountToday(user).balance); }
+  if (_anwShowsChips()) {
+    labelEl.innerHTML = _anwWidgetLabelHtml();
+    // Mid-round the number stays as the round started (see anwChipsRoundStart); the end of the round is the one update.
+    valEl.textContent = _anwChipsRound && _anwChipsRound.shown != null ? _anwChipsRound.shown : fmtMoney(gamblingAccountToday(user).balance);
+  }
   else if (cur) { labelEl.innerHTML = `${icon("coin", 14)} ${escapeHtml(cur.label)}`; valEl.textContent = fmtMoney(cur.bal); }
   else { labelEl.innerHTML = _anwWidgetLabelHtml(); valEl.textContent = fmtMoney(user.balance); }
   const clickable = n > 1;
@@ -5157,10 +5179,17 @@ function anwPaintBalanceWidget(user, cls) {
 async function anwRefreshBalanceWidget() {
   const el = document.getElementById("anwBalanceWidgetValue");
   if (!el || !_anwWidgetUsername) return;
+  const seq = ++_anwRefreshSeq; // only the newest read may paint
   try {
-    const fresh = await getUser(_anwWidgetUsername);
-    if (!fresh) return;
-    anwPaintBalanceWidget(fresh, await getClassCached(fresh.classCode));
+    // Straight from the server. The default read can return a live listener's copy that still predates the last write
+    // of a round, which left the widget showing the old chip balance after the round had ended.
+    let fresh;
+    try { fresh = await getUser(_anwWidgetUsername, { fresh: true }); }
+    catch (e) { fresh = await getUser(_anwWidgetUsername); } // offline: the best copy there is
+    if (!fresh || seq !== _anwRefreshSeq) return;
+    const cls = _anwShowsChips() ? null : await getClassCached(fresh.classCode); // chips need no class settings
+    if (seq !== _anwRefreshSeq) return;
+    anwPaintBalanceWidget(fresh, cls);
   } catch (e) {
     console.warn("Balance widget refresh failed:", e);
   }
@@ -5194,12 +5223,18 @@ async function anwSetGamblingMode(mode) {
   const labelEl = box.querySelector(".anw-bw-label");
   if (labelEl) labelEl.innerHTML = _anwWidgetLabelHtml();
   if (!_anwWidgetUsername) return;
+  const seq = _anwRefreshSeq; // a refresh that starts while this read is out is the newer one; this paint then stays out of its way
   try {
     const cached = await getUserCached(_anwWidgetUsername);
-    if (cached) anwPaintBalanceWidget(cached, await getClassCached(cached.classCode));
+    if (cached) {
+      const cls = await getClassCached(cached.classCode);
+      if (seq === _anwRefreshSeq) anwPaintBalanceWidget(cached, cls);
+    }
   } catch (e) {
     // The next cash-moving action (or the next tab switch) will pick it up.
   }
+  // The cached copy can predate a buy-in or the last round's payout, so settle chips on the server's number (not mid-round).
+  if (_anwShowsChips() && !_anwChipsRound) anwRefreshBalanceWidget();
 }
 
 async function mountBalanceWidget(username) {
@@ -5221,8 +5256,12 @@ async function mountBalanceWidget(username) {
   window.addEventListener("resize", positionBalanceWidget);
 
   _anwWidgetUsername = username;
+  const seq = _anwRefreshSeq;
   const cached = await getUserCached(username);
-  if (cached) anwPaintBalanceWidget(cached, await getClassCached(cached.classCode));
+  if (cached) {
+    const cls = await getClassCached(cached.classCode);
+    if (seq === _anwRefreshSeq) anwPaintBalanceWidget(cached, cls);
+  }
 }
 
 // Sits just under the sticky top nav bar, on the left, rather than being

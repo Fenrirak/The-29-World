@@ -1173,6 +1173,14 @@ function notifIsIos() {
 function notifIsStandalone() {
   try { return navigator.standalone === true || window.matchMedia("(display-mode: standalone)").matches; } catch (e) { return false; }
 }
+// A phone or tablet. There the page being open is no reason to stay quiet (the bell is behind a menu), so alerts are not held back
+// while it is in front; see notifDeviceAlertNew.
+function notifIsMobile() {
+  try {
+    return notifIsIos() || /Android|Mobi/i.test(navigator.userAgent) ||
+      (window.matchMedia("(pointer: coarse)").matches && !window.matchMedia("(hover: hover)").matches);
+  } catch (e) { return false; }
+}
 
 // Gives iOS the manifest it needs to treat Add to Home Screen as a web app.
 // Better still: put <link rel="manifest" href="manifest.json"> in each page's <head>.
@@ -1205,7 +1213,9 @@ async function notifGetSwReg() {
 }
 
 async function notifShowDeviceAlert(a) {
-  const opts = { body: a.body || "", tag: a.tag, data: { url: a.url || "" } };
+  // renotify: showing a tag again (a second test, an updated "N new notifications") sounds again instead of silently replacing the
+  // old one. It is only valid together with a tag.
+  const opts = { body: a.body || "", tag: a.tag, data: { url: a.url || "" }, renotify: !!a.tag, vibrate: [200, 100, 200] };
   const reg = await notifGetSwReg();
   if (reg && reg.showNotification) {
     try { await reg.showNotification(a.title, opts); return true; } catch (e) { /* fall through */ }
@@ -1218,13 +1228,22 @@ async function notifShowDeviceAlert(a) {
 }
 
 const NOTIF_ALERTING = new Set();
+// True from page open, and again each time the page comes back to the front, until the next look at the list: whatever is already
+// waiting then is what the bell badge shows, so it isn't announced a second time. Alerts are for what arrives after that.
+let NOTIF_ALERT_QUIET_SYNC = true;
 function notifDeviceAlertNew() {
   if (!notifDeviceAlertsOn()) return;
+  const visible = document.visibilityState === "visible";
+  const quiet = visible && NOTIF_ALERT_QUIET_SYNC;
+  if (visible) NOTIF_ALERT_QUIET_SYNC = false;
   const lastRead = notifGetLastRead(NOTIF_USER);
   const seen = notifAlertedSet();
   let fresh = NOTIF_ITEMS.filter(n => !n.quiet && (n.ts || 0) > lastRead && !seen.has(n.id) && !NOTIF_ALERTING.has(n.id));
   if (!fresh.length) return;
-  if (document.visibilityState === "visible" && document.hasFocus()) {
+  // Computer: the bell is in view while the page is in front, so it covers new items. Phone: only the items already waiting
+  // when the page opened or came back are left to the bell; anything that arrives while it is open still alerts, like the test.
+  const bellCovers = notifIsMobile() ? quiet : visible && document.hasFocus();
+  if (bellCovers) {
     fresh.filter(n => !n.directDeviceAlert).forEach(n => seen.add(n.id));
     notifSaveAlerted(seen);
     fresh = fresh.filter(n => n.directDeviceAlert);
@@ -1829,7 +1848,7 @@ async function notifInit() {
   });
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) notifSyncPolling(); // keeps polling only if this device has alerts on
-    else { notifRefresh(u.username, u.classCode).catch(() => {}); notifStartPoll(u.username, u.classCode); }
+    else { NOTIF_ALERT_QUIET_SYNC = true; notifRefresh(u.username, u.classCode).catch(() => {}); notifStartPoll(u.username, u.classCode); }
   });
   window.addEventListener("online", () => {
     if (!document.hidden || notifDeviceAlertsOn()) notifRefresh(u.username, u.classCode).catch(() => {});

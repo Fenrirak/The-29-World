@@ -612,6 +612,8 @@ async function spin() {
   spinBtn.disabled = true;
   spinBtn.textContent = "Spinning...";
   syncRepeatBtn("roulette", true);
+  let chipsMoved = true; // false when the bet is refused, so no chips moved
+  anwChipsRoundStart(); // the chip balance on screen holds until this round is over
 
   // Wrapped so ANY unexpected error (network hiccup, animation glitch,
   // etc.) still leaves the Spin button clickable again, instead of stuck
@@ -620,6 +622,7 @@ async function spin() {
   try {
     const res = await placeRouletteBet(CURRENT.username, CURRENT.classCode, type, amount, picks);
     if (!res.ok) {
+      chipsMoved = false;
       box.innerHTML = `<div class="error-msg">${res.error}</div>`;
       return;
     }
@@ -656,12 +659,13 @@ async function spin() {
     // on that write (see _anwOnWriteSettled/_anwShowsChips in data-core.js) so
     // it can't spoil the result early. Now that the animation and result
     // message are both showing, it's safe to bring the widget up to date.
-    anwRefreshBalanceWidget();
+    // (That update is made once, in the finally below, as the round ends.)
     document.getElementById("betAmount").value = "";
   } catch (e) {
     document.getElementById("wheelOverlay")?.remove();
     box.innerHTML = `<div class="error-msg">Something went wrong placing that bet. Please try again.</div>`;
   } finally {
+    anwChipsRoundEnd(chipsMoved); // the round's single chip-balance update, read fresh from the server
     spinBtn.disabled = false;
     spinBtn.innerHTML = "Spin the wheel";
     syncRepeatBtn("roulette");
@@ -855,16 +859,18 @@ async function bjDeal() {
     BJ_DEAL_PENDING = true;
     if (btn) { btn.disabled = true; btn.textContent = "Dealing..."; }
     syncRepeatBtn("blackjack", true);
+    anwChipsRoundStart(); // the chip balance on screen holds until this round is over
 
     const res = await startBlackjackRound(CURRENT.username, CURRENT.classCode, amount);
     if (res.existingRound) {
       bjShowRoundStatic(res.existingRound);
       document.getElementById("bjRoundMsg").innerHTML = '<div class="success-msg">Saved round resumed.</div>';
-      anwRefreshBalanceWidget();
+      anwChipsRoundEnd();
       refreshGamblingAccountCardIfVisible();
       return;
     }
     if (!res.ok) {
+      anwChipsRoundEnd(false); // refused: no chips moved
       if (box) box.innerHTML = `<div class="error-msg">${res.error}</div>`;
       return;
     }
@@ -920,6 +926,7 @@ async function bjDeal() {
     // one place a message here will actually stay visible.
     console.error("bjDeal failed:", e);
     BJ_DEAL_PENDING = false;
+    if (anwChipsRoundActive()) anwChipsRoundEnd(); // an interrupted round still ends with one update
     bjResetDealBtn(); // before the awaited reset below, which does a network render()
     const betMsgBox = document.getElementById("bjBetMsg");
     if (betMsgBox) betMsgBox.innerHTML = `<div class="error-msg">The deal was interrupted. Refresh the page to check your balance and resume any round that was saved.</div>`;
@@ -968,6 +975,7 @@ async function bjDoInsurance(take) {
     // while every other seat still gets a normal turn.
     await bjRunTurnSequence(CURRENT_ROUND, 1, token);
   } catch (e) {
+    if (anwChipsRoundActive()) anwChipsRoundEnd();
     document.getElementById("bjRoundMsg").innerHTML = `<div class="error-msg">Something went wrong resolving insurance. Please refresh the page.</div>`;
   } finally {
     insuranceBtns.forEach(b => b.disabled = false);
@@ -1020,6 +1028,7 @@ async function bjDoAction(action) {
     // errors, so a slow read must not keep Hit/Stand disabled.
     refreshGamblingAccountCardIfVisible();
   } catch (e) {
+    if (anwChipsRoundActive()) anwChipsRoundEnd();
     document.getElementById("bjRoundMsg").innerHTML = `<div class="error-msg">Something went wrong with that action. Please refresh the page. Any stake taken for it is automatically refunded on failure.</div>`;
   } finally {
     bjSetButtonsDisabled(BJ_ACTION_BTN_IDS, false);
@@ -1052,7 +1061,7 @@ async function bjFinalizeRound(round) {
   // write so it couldn't spoil the outcome early (see _anwOnWriteSettled/
   // _anwShowsChips in data-core.js). The reveal is fully shown now, so bring
   // it up to date.
-  anwRefreshBalanceWidget();
+  anwChipsRoundEnd(); // the round's single chip-balance update, read fresh from the server
   // These two used to run one after another (three network round-trips in
   // total, since renderRecentBlackjack() also re-fetched the same class
   // doc getClassCached() had just returned) — every one of those trips
