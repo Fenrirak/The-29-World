@@ -230,6 +230,7 @@ async function render() {
   if (document.activeElement !== welcomeEl) welcomeEl.value = t29WelcomeGrantOf(cls);
   document.getElementById("dailyTimeLimit").value = cls.dailyTimeLimitMinutes || "";
   syncOnlineToggle(cls);
+  syncMissedPayToggle();
   document.getElementById("restartTile").classList.toggle("hidden", cls.teacher !== CURRENT.username);
   renderCoTeachers(cls).catch(e => console.warn("Co-teacher panel failed:", e));
 
@@ -1006,6 +1007,35 @@ function syncOnlineToggle(cls) {
   if (cb && !cb.disabled) cb.checked = PRESENCE_ON;
   paintOnlineToggleState();
   if (PRESENCE_ON && !wasOn) refreshPresence(true).then(paintPresence);
+}
+
+// Missed payment alerts are the signed-in teacher's own choice (users/{teacher}.notifMissedPayOff), not a class setting.
+function paintMissedPayState(on) {
+  const el = document.getElementById("missedPayState");
+  if (el) el.innerHTML = on ? "<strong>On</strong>: you&rsquo;ll be told the next morning" : "<strong>Off</strong>: you won&rsquo;t be told";
+}
+function syncMissedPayToggle() {
+  const cb = document.getElementById("missedPayToggle");
+  if (!cb || cb.disabled) return;
+  cb.checked = !(CURRENT && CURRENT.notifMissedPayOff === true);
+  paintMissedPayState(cb.checked);
+}
+async function toggleMissedPayAlerts(cb) {
+  const msg = document.getElementById("missedPayMsg");
+  const want = cb.checked;
+  cb.disabled = true;
+  try {
+    await usersCol().doc(CURRENT.username).update({ notifMissedPayOff: !want });
+    CURRENT.notifMissedPayOff = !want;
+    paintMissedPayState(want);
+    if (typeof notifSetMissedPayOff === "function") notifSetMissedPayOff(!want);
+    msg.innerHTML = `<div class="success-msg">${want ? "Missed payment alerts are on." : "Missed payment alerts are off. You won&rsquo;t be notified when a student misses a payment."}</div>`;
+  } catch (e) {
+    cb.checked = !want;
+    msg.innerHTML = `<div class="error-msg">Couldn&rsquo;t change this setting. Please try again.</div>`;
+  } finally {
+    cb.disabled = false;
+  }
 }
 
 async function toggleStudentOnline(cb) {

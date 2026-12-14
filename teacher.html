@@ -312,6 +312,19 @@ if(k.indexOf('role-teacher')>-1){var l=nav.querySelector('a[data-module="budget"
         <div id="showOnlineMsg" role="status"></div>
       </section>
 
+      <section class="set-tile" aria-labelledby="hMissedPay">
+        <h3 id="hMissedPay">Missed payment alerts</h3>
+        <p>When a student misses a payment such as rent, transport, insurance or a loan repayment, you get a notification in your bell the next morning. A rent missed on Sunday shows up on Monday. This is your own setting, so co-teachers choose for themselves, and students are not told.</p>
+        <div class="set-controls">
+          <label class="lg-switch">
+            <input type="checkbox" id="missedPayToggle" role="switch" aria-label="Notify me when a student misses a payment" onchange="toggleMissedPayAlerts(this)" checked>
+            <span class="lg-switch-track"><span class="lg-switch-thumb"></span></span>
+          </label>
+          <span id="missedPayState" class="muted-small" aria-live="polite"><strong>On</strong>: you&rsquo;ll be told the next morning</span>
+        </div>
+        <div id="missedPayMsg" role="status"></div>
+      </section>
+
       <section class="set-tile" aria-labelledby="hExport">
         <h3 id="hExport">Export this class</h3>
         <p>Download everything in this class as one file: every setting, price and price history (with the chance of each going up or down), every wage, every student&rsquo;s full account, net worths, lifestyle ratings and the whole transaction log. Only you can see this. Login and sharing links are left out.</p>
@@ -504,7 +517,7 @@ if(k.indexOf('role-teacher')>-1){var l=nav.querySelector('a[data-module="budget"
 <script defer src="shortcuts.js?v=02d9fca3"></script>
 <script defer src="offline.js?v=6c8c80d0"></script>
 <script defer src="data-core.js?v=74ee52fa"></script>
-<script defer src="data-money.js?v=8426d5e7"></script>
+<script defer src="data-money.js?v=1a6dfcb2"></script>
 <script defer src="data-life.js?v=58e32f08"></script>
 <script defer src="data-property.js?v=ab910f16"></script>
 <script defer src="data-markets.js?v=45f29610"></script>
@@ -513,9 +526,9 @@ if(k.indexOf('role-teacher')>-1){var l=nav.querySelector('a[data-module="budget"
 <script defer src="base-template.js?v=b32e5a64"></script>
 <script defer src="quiz-gate.js?v=e8d8ad0c"></script>
 <script defer src="avatar.js?v=fca68f30"></script>
-<script defer src="notifications.js?v=fc9d0402"></script>
+<script defer src="notifications.js?v=15438e47"></script>
 <script defer src="on-demand.js?v=8865de24"></script>
-<script defer src="teacher.js?v=1b518a8d"></script>
+<script defer src="teacher.js?v=2d2c89bf"></script>
 <script defer src="policy-config.js?v=129ffd82"></script>
 <script defer src="policy-notice.js?v=09d4b94e"></script>
 </body>

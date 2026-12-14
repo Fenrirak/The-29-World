@@ -4362,12 +4362,42 @@ function budgetInsuranceInfo(cls, user, username) {
       (Number(a.amount) || 0) * 7 / (FREQ_DAYS[a.frequency] || 7), 0));
   return { premiums, toTeacher, gap: budgetRound(Math.max(0, premiums - toTeacher)) };
 }
-function budgetWeekItems(cls, user, username, records) {
+/* ---------------- Missed payments (teacher's morning notice) ----------------
+   Which bills a student had due on `dayKey` and didn't pay. It reads the same schedule the student's own
+   budget shows, looked at as it stood at the end of that day, so "missed" means exactly what the student sees.
+   Rent, transport and automatic payments (which is how insurance is paid) can only happen on their day, so
+   unpaid by midnight is missed. A loan counts from its due date; a mortgage can be paid until Sunday, so it
+   counts once that week has ended. A payment the student couldn't have made (their teacher switched the module
+   off, or they joined that day or later) is never counted. Returns [{ kind, label }]. */
+const MISSED_PAY_MODULE = { rent: "property", mortgage: "property", transport: "transport", loan: "loan" };
+function missedPaymentsOn(cls, user, username, dayKey) {
+  if (!cls || !user || !username || !dayKey) return [];
+  const joined = Number(user.joinedAt) || 0;
+  if (joined && nzDateKey(new Date(joined)) >= dayKey) return [];
+  const asOf = new Date(nzTimeToMs(dayKey, 12 * 60));
+  const view = budgetWeekItems(cls, user, username, undefined, asOf);
+  const off = cls.moduleOff || {};
+  const out = [];
+  view.items.forEach(i => {
+    if (i.dir !== "out" || typeof i.key !== "string") return;
+    let kind = "", label = "";
+    if (i.key.startsWith("rent-") && i.dayKey === dayKey && i.status === "today") { kind = "rent"; label = "Rent"; }
+    else if (i.key === "transport" && i.dayKey === dayKey && i.status === "today") { kind = "transport"; label = "Transport"; }
+    else if (i.key.startsWith("auto-") && i.dayKey === dayKey && i.status === "today") { kind = "auto"; label = String(i.label || "Automatic payment"); }
+    else if (i.key.startsWith("loan-") && i.dayKey === dayKey && i.status === "today") { kind = "loan"; label = "Loan repayment"; }
+    else if (i.key.startsWith("mortgage-") && dayKey === view.weekEndKey && (i.status === "overdue" || i.status === "today")) { kind = "mortgage"; label = "Mortgage"; }
+    if (!kind || off[MISSED_PAY_MODULE[kind]]) return;
+    out.push({ kind, label });
+  });
+  return out;
+}
+function budgetWeekItems(cls, user, username, records, asOf) {
+  // asOf (a Date) is only for looking back at an earlier day; everything else uses the present moment.
   const items = [];
-  const weekKey = isoWeekKey();
-  const weekStartKey = budgetWeekStartKey();
+  const weekKey = isoWeekKey(asOf);
+  const weekStartKey = budgetWeekStartKey(asOf);
   const weekEndKey = dateKeyPlusDays(weekStartKey, 6);
-  const todayKey = nzDateKey();
+  const todayKey = nzDateKey(asOf);
   const inWeek = k => !!k && k >= weekStartKey && k <= weekEndKey;
   const dayOf = dayName => {
     const idx = budgetDayIndex(dayName || "Fri");

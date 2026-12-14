@@ -41,6 +41,8 @@
 
    TEACHERS get the same bell, fed by the class's request inbox (t29NotifyTeacher in
    data-core.js) instead of the derived builders below; see notifTeacherInboxItems.
+   They also get a notice each morning for any student who missed a payment the day before (see
+   notifMissedPayItems), which each teacher can switch off from their Class settings.
 
    Loaded on every page (after the data-*.js files). It injects its own bell button
    into .topbar-actions, so pages don't need any markup for it — and it
@@ -691,6 +693,83 @@ function notifTeacherInboxItems(inbox) {
   });
   out.sort((a, b) => b.ts - a.ts);
   return out;
+}
+
+// ---- Teachers: students who missed a payment (see missedPaymentsOn in data-money.js) ----
+// Nothing is written anywhere. Each morning the bell works out, from the students' own schedules, who didn't
+// pay a bill that fell due on an earlier day, and stamps that day's notice at the start of the NEXT day: a
+// rent missed on Sunday is in the bell from Monday morning. The last few days stay in the bell so a teacher
+// who didn't open the site on Monday still sees it on Tuesday. The result is kept on this device for the
+// rest of the day, so it costs one read of the class's students per day rather than one per refresh.
+// Each teacher chooses for themselves (users/{teacher}.notifMissedPayOff, set from the teacher page).
+const NOTIF_MISSED_DAYS = 7;
+let NOTIF_MISSED_OFF = null;      // this session's choice, until the saved one is read back
+let NOTIF_MISSED_INFLIGHT = null;
+function notifMissedPayKey(classCode, today) { return "t29-missed-pay:" + classCode + ":" + today; }
+function notifMissedPayOff(me) {
+  return NOTIF_MISSED_OFF !== null ? NOTIF_MISSED_OFF : !!(me && me.notifMissedPayOff === true);
+}
+// Called by the teacher page after the switch is saved, so the bell changes straight away.
+function notifSetMissedPayOff(off) {
+  NOTIF_MISSED_OFF = !!off;
+  if (NOTIF_USER && NOTIF_CLASS && NOTIF_IS_TEACHER) notifRefresh(NOTIF_USER, NOTIF_CLASS).catch(() => {});
+}
+async function notifMissedPayDays(classCode, today) {
+  const key = notifMissedPayKey(classCode, today);
+  try {
+    const saved = JSON.parse(localStorage.getItem(key) || "null");
+    if (Array.isArray(saved)) return saved;
+  } catch (e) { /* unreadable: work it out again */ }
+  const cls = await getClassCached(classCode);
+  if (!cls || cls.archived || typeof missedPaymentsOn !== "function") return [];
+  withNewModuleDefaults(cls);
+  const students = (await getClassStudents(classCode, cls)).filter(s => s && s.username && s.role !== "teacher");
+  const first = cls.createdAt ? nzDateKey(new Date(cls.createdAt)) : "";
+  const days = [];
+  for (let back = 1; back <= NOTIF_MISSED_DAYS; back++) {
+    const day = dateKeyPlusDays(today, -back);
+    if (first && day < first) break;
+    const who = [];
+    students.forEach(s => {
+      let missed = [];
+      try { missed = missedPaymentsOn(cls, s, s.username, day); } catch (e) { /* one odd record shouldn't hide the rest */ }
+      if (missed.length) who.push({ name: String(s.name || s.username), what: Array.from(new Set(missed.map(m => m.label))) });
+    });
+    if (who.length) days.push({ day, who });
+  }
+  try {
+    for (let i = localStorage.length - 1; i >= 0; i--) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith("t29-missed-pay:") && k !== key) localStorage.removeItem(k);
+    }
+    localStorage.setItem(key, JSON.stringify(days));
+  } catch (e) { /* private mode: it is just worked out again next time */ }
+  return days;
+}
+async function notifMissedPayItems(classCode, me) {
+  if (notifMissedPayOff(me)) return [];
+  const today = nzDateKey();
+  let days = [];
+  try {
+    if (!NOTIF_MISSED_INFLIGHT || NOTIF_MISSED_INFLIGHT.today !== today) {
+      const task = { today, p: notifMissedPayDays(classCode, today) };
+      NOTIF_MISSED_INFLIGHT = task;
+      task.p.finally(() => { if (NOTIF_MISSED_INFLIGHT === task) NOTIF_MISSED_INFLIGHT = null; }).catch(() => {});
+    }
+    days = await NOTIF_MISSED_INFLIGHT.p;
+  } catch (e) { return []; }
+  const now = trustedNow().getTime();
+  return days.map(d => {
+    const ts = nzTimeToMs(dateKeyPlusDays(d.day, 1), 0); // the start of the day after
+    if (!(ts <= now)) return null;
+    const n = d.who.length, weekday = budgetDayWord(d.day);
+    const lines = d.who.map(w => n === 1 ? w.what.join(", ") : w.name + ": " + w.what.join(", "));
+    return {
+      id: "missed-" + d.day, ts, icon: "wallet", tone: "coral",
+      title: (n === 1 ? d.who[0].name : n + " students") + " missed a payment on " + weekday,
+      body: n === 1 ? lines[0] + "." : lines.join(". ") + ".", href: "teacher"
+    };
+  }).filter(Boolean);
 }
 
 /* Builds the whole feed. `action: true` items — the things that actually
@@ -1597,7 +1676,7 @@ function notifRenderList() {
   if (!NOTIF_ITEMS.length) {
     const movedFocus = list.contains(document.activeElement);
     if (NOTIF_IS_TEACHER) {
-      list.innerHTML = `<div class="notif-empty"><p>No requests from students.</p><p class="muted-small">When a student asks for something (more time, a job, a side hustle change, a card or bank account, a Trade Centre listing or a rental) it will show up here.</p></div>`;
+      list.innerHTML = `<div class="notif-empty"><p>No requests from students.</p><p class="muted-small">When a student asks for something (more time, a job, a side hustle change, a card or bank account, a Trade Centre listing or a rental) it will show up here, as will any student who misses a payment.</p></div>`;
     } else {
       list.innerHTML = `<div class="notif-empty"><p>You're all caught up.</p><p class="muted-small">Anything due, any decision waiting on you, and how your shares moved will show up here.</p></div>`;
     }
@@ -1669,12 +1748,14 @@ async function notifRefreshTeacher(username, classCode) {
   try { if (typeof syncServerClock === "function") await syncServerClock(classCode); } catch (e) {}
   const [me, quizzes] = await Promise.all([getUserCached(username), notifTeacherQuizItems(classCode)]);
   if (!me || seq !== NOTIF_REFRESH_SEQ) return;
+  const missed = await notifMissedPayItems(classCode, me);
+  if (seq !== NOTIF_REFRESH_SEQ) return;
   const remoteRead = notifSaneTs(me.notifLastRead);
   if (remoteRead > NOTIF_REMOTE_READ) NOTIF_REMOTE_READ = remoteRead;
   const localRead = notifGetLocalRead(username);
   if (localRead > NOTIF_REMOTE_READ) notifPushRemoteRead(username, localRead);
   const dismissed = notifTodoMap(username);
-  NOTIF_ITEMS = quizzes.concat(notifTeacherInboxItems(NOTIF_INBOX)).filter(n => !Object.hasOwn(dismissed, n.id));
+  NOTIF_ITEMS = quizzes.concat(notifTeacherInboxItems(NOTIF_INBOX).concat(missed).sort((a, b) => b.ts - a.ts)).filter(n => !Object.hasOwn(dismissed, n.id));
   NOTIF_BUILT_AT = trustedNow().getTime();
   notifPaint();
   notifDeviceAlertNew();
