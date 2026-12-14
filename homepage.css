@@ -150,7 +150,7 @@ html.dark-mode .ledger .out dd { color: var(--coral); }
 .about .about-tag { margin-top: 6px; font-size: var(--fs-lg); }
 .about .about-links { margin: 0; }
 .contact { display: grid; grid-template-columns: 1.15fr .85fr; gap: clamp(24px, 5vw, 56px); align-items: center; color: var(--on-fill); padding: clamp(28px, 5vw, 56px); border-radius: var(--sw-l); box-shadow: var(--shadow-lg);
-  background: radial-gradient(50% 90% at 100% 0%, rgba(232,184,75,.28), transparent 65%), linear-gradient(120deg, var(--navy-900), var(--navy-800) 60%, var(--navy-700)); }
+  background: linear-gradient(120deg, var(--navy-900), var(--navy-800) 60%, var(--navy-700)); }
 .wrap .contact h2 { color: inherit; max-width: 20ch; }
 .contact p { margin: 0; color: inherit; line-height: var(--lh-loose); }
 .contact .contact-addr { margin-top: 14px; font-weight: 700; overflow-wrap: anywhere; }
