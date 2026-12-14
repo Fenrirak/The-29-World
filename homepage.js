@@ -91,7 +91,7 @@ if ("IntersectionObserver" in window && !matchMedia("(prefers-reduced-motion: re
 }
 
 // Contact: copy the address (works even when the device has no email app for mailto: links).
-const addr = "Nathan.liu1211@gmail.com";
+const addr = "contact29world@gmail.com";
 const copyBtn = $("copyEmailBtn"), copyMsg = $("copyEmailMsg");
 
 function say(text) {

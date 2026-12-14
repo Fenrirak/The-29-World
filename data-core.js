@@ -3012,7 +3012,7 @@ async function t29DeleteTeacherAccount(username, password) {
   let warning = null;
   try { await user.delete(); } catch (e) {
     console.warn("Auth user delete failed:", e);
-    warning = "Your app data was deleted, but the sign-in record couldn't be removed. Contact Nathan.liu1211@gmail.com to finish deleting that record.";
+    warning = "Your app data was deleted, but the sign-in record couldn't be removed. Contact contact29world@gmail.com to finish deleting that record.";
   }
   try { await firebase.auth().signOut(); } catch (e) { /* ignore */ }
   try { clearSession(); } catch (e) { /* ignore */ }
