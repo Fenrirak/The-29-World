@@ -262,7 +262,7 @@ html.dark-mode .auth-home{color:var(--heading-text)}
 
 <script defer src="icons.js?v=6679215e"></script>
 <script defer src="offline.js?v=6c8c80d0"></script>
-<script defer src="data-core.js?v=448cb330"></script>
+<script defer src="data-core.js?v=8bacbdf5"></script>
 <script defer src="on-demand.js?v=8865de24"></script>
 <script defer src="base-template-options.js?v=2587ecbb"></script>
 <script defer src="policy-config.js?v=14f39683"></script>
@@ -582,8 +582,8 @@ async function doTeacherSignupInner(e) {
   const email = document.getElementById("t-email").value.trim();
   const useBaseTemplate = classMode === "create" && startChoice === "base";
   // Prepare the class tools before creating the account, so a failed download can be retried safely.
-  const classScripts = classMode === "later" ? [] : ["data-money.js?v=fe825fc1", "data-life.js?v=86fef638"];
-  if (useBaseTemplate) classScripts.push("data-property.js?v=da32740c", "base-template.js?v=b32e5a64");
+  const classScripts = classMode === "later" ? [] : ["data-money.js?v=32022db8", "data-life.js?v=58e32f08"];
+  if (useBaseTemplate) classScripts.push("data-property.js?v=ab910f16", "base-template.js?v=b32e5a64");
   await Promise.all(classScripts.map(t29LoadScript));
   const res = await createTeacherAndClass(name, username, password, className, {
     title, lastName: last, email, classMode, coTeacherCode, baseTerms: useBaseTemplate ? terms : undefined
@@ -633,7 +633,7 @@ async function doStudentSignupInner(e) {
   const username = document.getElementById("s-username").value.trim();
   const password = document.getElementById("s-password").value;
   if (/\s/.test(username)) { showMsg("Usernames can't have spaces. Try something like sam.lee", false); return false; }
-  await t29LoadScript("data-money.js?v=fe825fc1"); // The welcome grant uses the reporting and budget ledger helpers.
+  await t29LoadScript("data-money.js?v=32022db8"); // The welcome grant uses the reporting and budget ledger helpers.
   const res = await createStudentAccount(name, username, password, code);
   if (!res.ok) { showMsg(res.error, false); return false; }
   if (typeof t29RecordPolicyAck === "function") t29RecordPolicyAck(username);

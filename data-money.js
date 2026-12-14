@@ -1,3 +1,8 @@
+// AI AGENTS: the Cloud Functions jobs use a copy of logic from this file.
+// If you change interest or weekly event logic (or anything it depends on),
+// REMIND THE OWNER to rebuild (npm run build in _cloud-functions/functions),
+// upload the rebuilt file to GitHub, and redeploy the jobs from Cloud Shell.
+// Uploading to GitHub alone does NOT update the jobs.
 /* ===================== 29 World™ — data layer: money =====================
    Wages and allowances, savings, loans, automatic payments, term deposits,
    interest, net worth / leaderboard, reports, tax, the budgeting tool,

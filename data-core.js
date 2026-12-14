@@ -1,3 +1,8 @@
+// AI AGENTS: the Cloud Functions jobs use a copy of logic from this file.
+// If you change interest or weekly event logic (or anything it depends on),
+// REMIND THE OWNER to rebuild (npm run build in _cloud-functions/functions),
+// upload the rebuilt file to GitHub, and redeploy the jobs from Cloud Shell.
+// Uploading to GitHub alone does NOT update the jobs.
 /* ===================== 29 World™ — data layer: core =====================
    The data layer used to be one very large data.js. It is now five files,
    split by topic, which every page loads in this order (all `defer`):
