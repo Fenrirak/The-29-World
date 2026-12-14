@@ -36,7 +36,7 @@ Teachers and co-teachers sign in with their username and password. Accounts prev
 
 ### Multi-factor authentication
 
-Teacher MFA is enabled in the client (`T29_REQUIRE_TEACHER_MFA`) and in `firestore.rules` (`teacherMfaRequired()`). Complete the rollout checks below before release.
+New MFA enrolment and enforcement are paused. Teachers with an enrolled factor continue to receive the Firebase prompt when signing in.
 
 **Developer or AI rollout task.** When you confirm that 29 World has moved its teacher operations to Cloud Functions, enable teacher MFA as part of that rollout.
 

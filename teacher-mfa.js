@@ -5,7 +5,7 @@ function loadStyles() {
     stylesheet = new Promise(resolve => {
       const link = document.createElement("link");
       link.rel = "stylesheet";
-      link.href = new URL("teacher-mfa.css?v=cc0acd7a", import.meta.url);
+      link.href = new URL("teacher-mfa.css?v=95efe29a", import.meta.url);
       link.onload = link.onerror = resolve;
       document.head.append(link);
     });
@@ -52,7 +52,6 @@ async function securityDialog(initialStep) {
     dialog.setAttribute("aria-describedby", "t29-security-description");
     dialog.innerHTML = `<form class="t29-security-form">
       <header class="t29-security-header">
-        <span class="t29-security-icon" aria-hidden="true">${typeof icon === "function" ? icon("shield", 25) : ""}</span>
         <div><p class="t29-security-step"></p><h2 id="t29-security-title"></h2></div>
       </header>
       <p id="t29-security-description" class="t29-security-description"></p>
