@@ -4,7 +4,7 @@ A classroom economy simulator for whole-class use, with individual student accou
 
 The homepage has sections for the class overview, setup, a sample payday and pricing. Access is free for everyone. Optional [donations](https://buymeacoffee.com/29world) help cover the database costs, especially for larger groups.
 
-**Live site:** https://fenrirak.github.io/The-29-World/
+**Live site:** https://29world.online/
 
 ## What's inside
 
@@ -17,7 +17,7 @@ The homepage has sections for the class overview, setup, a sample payday and pri
 
 - Plain HTML, CSS and JavaScript. The browser site runs as static files. Background jobs and development tests use Node.js.
 - Accounts and data use [Firebase](https://firebase.google.com/) (Authentication and Firestore), loaded from Google's CDN. Optional App Check is disabled in this copy.
-- Hosted on GitHub Pages.
+- Hosted on GitHub Pages at the custom domain 29world.online.
 - Fonts: the site uses Segoe UI and Trebuchet MS where the device has them. Devices without them get Selawik and Open Sans, served from `fonts/` with their license files.
 
 ## Running it locally

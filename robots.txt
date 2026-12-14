@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://29world.online/sitemap.xml
