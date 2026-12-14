@@ -41,14 +41,14 @@
   "use strict";
 
   var POLICY = {
-    version: "1.13",
-    agreementVersion: "1.13", // Version of the latest policy or terms change that requires agreement.
-    updated: "2026-12-03",
-    updatedLabel: "3 December 2026",
-    nextReviewBy: "2027-12-03",
+    version: "1.14",
+    agreementVersion: "1.14", // Version of the latest policy or terms change that requires agreement.
+    updated: "2026-12-14",
+    updatedLabel: "14 December 2026",
+    nextReviewBy: "2027-12-14",
     // Plain-language summary shown in the IMPORTANT popup. Replace when agreementVersion changes.
     changes: [
-      "Scheduled jobs now leave class identifiers and student details out of new public workflow logs. The Privacy Policy explains what those logs can contain."
+      "Two Google Cloud scheduled services now check automatic interest and plan weekly events for a class even when no one has the site open. The Privacy Policy explains what they process and where."
     ]
   };
 
