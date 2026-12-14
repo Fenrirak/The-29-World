@@ -41,14 +41,14 @@
   "use strict";
 
   var POLICY = {
-    version: "1.14",
-    agreementVersion: "1.14", // Version of the latest policy or terms change that requires agreement.
+    version: "1.15",
+    agreementVersion: "1.15", // Version of the latest policy or terms change that requires agreement.
     updated: "2026-12-14",
     updatedLabel: "14 December 2026",
     nextReviewBy: "2027-12-14",
     // Plain-language summary shown in the IMPORTANT popup. Replace when agreementVersion changes.
     changes: [
-      "Two Google Cloud scheduled services now check automatic interest and plan weekly events for a class even when no one has the site open. The Privacy Policy explains what they process and where."
+      "Teachers and co-teachers now sign in with a verified email address, their password and a six-digit code from an authenticator app. The Privacy Policy explains what we collect and how recovery works."
     ]
   };
 

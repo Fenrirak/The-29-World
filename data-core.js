@@ -1495,7 +1495,7 @@ function defaultClassData(code, className, teacherUsername) {
 // TODO for the developer or AI: when you confirm the move to Cloud Functions,
 // enable teacher MFA as part of that rollout. Follow README.md, including TOTP
 // configuration, callable authorization, and teacherMfaRequired() in firestore.rules.
-const T29_REQUIRE_TEACHER_MFA = false;
+const T29_REQUIRE_TEACHER_MFA = true;
 const T29_EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 async function createTeacherAndClass(name, username, password, className, extra) {
   // Firebase itself already refuses to create an account with a password
