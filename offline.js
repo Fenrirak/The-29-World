@@ -11,7 +11,7 @@
     const register = () => {
       if (registration) return;
       registrationFailed = false;
-      registration = navigator.serviceWorker.register("notif-sw.js?v=e8f45140")
+      registration = navigator.serviceWorker.register("notif-sw.js?v=d7e09862")
         .catch(() => { registrationFailed = true; })
         .finally(() => { registration = null; });
     };

@@ -63,7 +63,7 @@ const T29_TOURS = {
       text: "The welcome grant new students start with, a daily time limit, exporting the class, and restarting it. Settings for a single module, pay day, interest rates, loans, gambling, live on that module's page." },
     { target: [".topbar nav", ".sb-hamburger"], title: "Modules",
       text: "Each module, Jobs, Bank, Store, Property, Insurance and more, has its own page where you set it up. Start with Jobs, so students can earn." },
-    { target: ['.topbar nav a[href="reports.html"]', ".sb-hamburger"], title: "Reports",
+    { target: ['.topbar nav a[href="reports"]', ".sb-hamburger"], title: "Reports",
       text: "Report cards for every student, CSV and PDF export, and family links so parents can see how their child is doing." },
     { target: ["#settingsBtn", ".sb-hamburger"], title: "Settings",
       text: "Dark mode, keyboard shortcuts, change your password, and this tour again any time. On a phone, Settings is at the bottom of the menu." },
@@ -89,8 +89,8 @@ function _t29TourMarkSeen(tourId, username) {
 // Which tour belongs to the page that's open, if any.
 function t29TourForThisPage() {
   const page = (window.location.pathname.split("/").pop() || "").toLowerCase();
-  if (page === "student.html") return "student";
-  if (page === "teacher.html") return "teacher";
+  if (page === "student") return "student";
+  if (page === "teacher") return "teacher";
   return null;
 }
 

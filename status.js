@@ -16,7 +16,7 @@
      address in it answers. The other addresses are the ones the site's sign-in and saving
      check use (see firebase-init.js). They are opaque no-cors checks: any answer counts as reachable. */
   const SERVICES = [
-    { id: "website", hosts: [{ label: location.host || "this website", url: "index.html", same: true, content: /^text\/html$/i }] },
+    { id: "website", hosts: [{ label: location.host || "this website", url: "/", same: true, content: /^text\/html$/i }] },
     { id: "signin", hosts: [
       { label: "identitytoolkit.googleapis.com", url: "https://identitytoolkit.googleapis.com/" },
       { label: "securetoken.googleapis.com", url: "https://securetoken.googleapis.com/" }] },

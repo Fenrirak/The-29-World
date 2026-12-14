@@ -309,30 +309,30 @@ p{color:var(--muted);line-height:var(--lh-body);}
    ever adds the "role-teacher" class to <html> once it confirms the
    user is a teacher, it never removes it, so students get no trace of
    these tabs at any point in the page load. */
-.topbar nav a[href="quizzes.html"],
-.topbar nav a[href="reports.html"],
-.topbar nav a[href="tax.html"],
-.topbar nav a[href="worksheets.html"]{display:none;}
-html.role-teacher .topbar nav a[href="quizzes.html"],
-html.role-teacher .topbar nav a[href="reports.html"],
-html.role-teacher .topbar nav a[href="tax.html"],
-html.role-teacher .topbar nav a[href="worksheets.html"]{display:inline-flex;}
+.topbar nav a[href="quizzes"],
+.topbar nav a[href="reports"],
+.topbar nav a[href="tax"],
+.topbar nav a[href="worksheets"]{display:none;}
+html.role-teacher .topbar nav a[href="quizzes"],
+html.role-teacher .topbar nav a[href="reports"],
+html.role-teacher .topbar nav a[href="tax"],
+html.role-teacher .topbar nav a[href="worksheets"]{display:inline-flex;}
 /* KiwiSaver is on by default. It's hidden from students only if their
    teacher switches it off (data-core.js adds html.ks-on when it's on).
    Teachers always see it. */
-html:not(.role-teacher):not(.ks-on) .topbar nav a[href="kiwisaver.html"]:not(.active){display:none;}
+html:not(.role-teacher):not(.ks-on) .topbar nav a[href="kiwisaver"]:not(.active){display:none;}
 /* The casino (gambling.html) is OFF by default. It's hidden from students
    unless their teacher has switched it on (data-core.js adds html.casino-on
    while it's on and removes it again if the teacher switches it off). The same
    rule hides it in the top bar, the side menu and the phone "Games" dropdown.
    There is no exception for the page you're currently on, or for students who
    still hold chips. Teachers always see it. */
-html:not(.role-teacher):not(.casino-on) .topbar nav a[href="gambling.html"],
+html:not(.role-teacher):not(.casino-on) .topbar nav a[href="gambling"],
 html:not(.role-teacher):not(.casino-on) .topbar nav .nav-group[data-nav-group="Games"]{display:none !important;}
 /* "On" replayed from the last visit but not yet confirmed (see top-bar boot
    script): keep the link's space so the bar doesn't change size, but don't show
    it until data-core.js has checked the class. */
-html.casino-unverified:not(.role-teacher) .topbar nav a[href="gambling.html"],
+html.casino-unverified:not(.role-teacher) .topbar nav a[href="gambling"],
 html.casino-unverified:not(.role-teacher) .topbar nav .nav-group[data-nav-group="Games"]{visibility:hidden;pointer-events:none;}
 
 /* A module the teacher has switched off (data-core.js sets .mod-off on its menu links, and on the
@@ -345,21 +345,21 @@ main.mod-off-page > :not(#modOffNotice){display:none !important;}
    html.mod-off-<module> from the last known state, so a hidden module never flashes into the menu
    (and the bar never changes size when it is then removed). mod-off-here = this page is switched off;
    mod-hold = nothing known yet, so a module page stays blank until the class has been checked. */
-html:not(.role-teacher).mod-off-bank .topbar nav a[href="bank.html"],
-html:not(.role-teacher).mod-off-budget .topbar nav a[href="budget.html"],
-html:not(.role-teacher).mod-off-termdeposit .topbar nav a[href="termdeposit.html"],
-html:not(.role-teacher).mod-off-kiwisaver .topbar nav a[href="kiwisaver.html"],
-html:not(.role-teacher).mod-off-loan .topbar nav a[href="loan.html"],
-html:not(.role-teacher).mod-off-market .topbar nav a[href="market.html"],
-html:not(.role-teacher).mod-off-store .topbar nav a[href="store.html"],
-html:not(.role-teacher).mod-off-marketplace .topbar nav a[href="marketplace.html"],
-html:not(.role-teacher).mod-off-jobs .topbar nav a[href="jobs.html"],
-html:not(.role-teacher).mod-off-transport .topbar nav a[href="transport.html"],
-html:not(.role-teacher).mod-off-property .topbar nav a[href="property.html"],
-html:not(.role-teacher).mod-off-insurance .topbar nav a[href="insurance.html"],
-html:not(.role-teacher).mod-off-tax .topbar nav a[href="tax.html"],
-html:not(.role-teacher).mod-off-bigevents .topbar nav a[href="events.html"],
-html:not(.role-teacher).mod-off-life .topbar nav a[href="life.html"]{display:none !important;}
+html:not(.role-teacher).mod-off-bank .topbar nav a[href="bank"],
+html:not(.role-teacher).mod-off-budget .topbar nav a[href="budget"],
+html:not(.role-teacher).mod-off-termdeposit .topbar nav a[href="termdeposit"],
+html:not(.role-teacher).mod-off-kiwisaver .topbar nav a[href="kiwisaver"],
+html:not(.role-teacher).mod-off-loan .topbar nav a[href="loan"],
+html:not(.role-teacher).mod-off-market .topbar nav a[href="market"],
+html:not(.role-teacher).mod-off-store .topbar nav a[href="store"],
+html:not(.role-teacher).mod-off-marketplace .topbar nav a[href="marketplace"],
+html:not(.role-teacher).mod-off-jobs .topbar nav a[href="jobs"],
+html:not(.role-teacher).mod-off-transport .topbar nav a[href="transport"],
+html:not(.role-teacher).mod-off-property .topbar nav a[href="property"],
+html:not(.role-teacher).mod-off-insurance .topbar nav a[href="insurance"],
+html:not(.role-teacher).mod-off-tax .topbar nav a[href="tax"],
+html:not(.role-teacher).mod-off-bigevents .topbar nav a[href="events"],
+html:not(.role-teacher).mod-off-life .topbar nav a[href="life"]{display:none !important;}
 html.mod-off-here:not(.role-teacher) main > :not(#modOffNotice),
 html.mod-hold:not(.role-teacher) main > :not(#modOffNotice){display:none !important;}
 .mod-switch{margin-bottom:16px;}

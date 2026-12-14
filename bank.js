@@ -26,7 +26,7 @@ async function init() {
   CURRENT = u;
   IS_TEACHER = u.role === "teacher";
   document.getElementById("whoami").textContent = t29DisplayName(u);
-  document.getElementById("navHome").href = IS_TEACHER ? "teacher.html" : "student.html";
+  document.getElementById("navHome").href = IS_TEACHER ? "teacher" : "student";
   document.getElementById("navHomeLabel").textContent = "Dashboard";
   document.getElementById("topStats").classList.toggle("bk-tiles-teacher", IS_TEACHER); // teacher: the 2 tiles stretch across the row
   paintChrome();
@@ -476,7 +476,7 @@ async function sendMoney(e) {
       // One notice for everyone who was paid (not one class write per student). Deductions already pop up via teacherAdjust.
       if (amount > 0 && paidUsers.length) {
         await t29NotifyStudents(CURRENT.classCode, { to: paidUsers, icon: "coin", tone: "mint",
-          title: `Your teacher sent you ${fmtMoney(amount)}`, body: note ? `Note: ${note}` : "It was added to your balance.", href: "bank.html" });
+          title: `Your teacher sent you ${fmtMoney(amount)}`, body: note ? `Note: ${note}` : "It was added to your balance.", href: "bank" });
       }
       const verb = amount >= 0 ? "Sent" : "Deducted";
       if (okCount === targets.length) {

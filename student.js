@@ -436,8 +436,8 @@ async function resetMarketSnapshot() {
    here: a money-for-bills warning from the budget, a weekly event waiting
    for a choice, KiwiSaver once it's unlocked, and finding a job. */
 const TODO_CTA = {
-  "loan.html": "Repay", "property.html": "Go to Property", "transport.html": "Pay transport", "events.html": "Decide",
-  "marketplace.html": "See offers", "budget.html": "Open budget", "jobs.html": "Find a job", "kiwisaver.html": "Open KiwiSaver"
+  "loan": "Repay", "property": "Go to Property", "transport": "Pay transport", "events": "Decide",
+  "marketplace": "See offers", "budget": "Open budget", "jobs": "Find a job", "kiwisaver": "Open KiwiSaver"
 };
 let LAST_TODO = null;
 function refreshTodo() { if (LAST_TODO) renderTodo(LAST_TODO.me, LAST_TODO.cls); }
@@ -467,19 +467,19 @@ function renderTodo(me, cls) {
     const v = buildBudgetView(cls, me, me.username);
     if (v && v.verdict && (v.verdict.tone === "bad" || v.verdict.tone === "warn") && (v.shortfall || v.paymentIssues.length)) {
       items.push({ id: "budget-bills-" + nzDateKey(), title: v.paymentIssues.length ? "Check a scheduled payment" : v.verdict.tone === "bad" ? "Not enough money for this week's bills" : "Move money for upcoming bills",
-        body: v.verdict.text, urgent: v.verdict.tone === "bad", href: "budget.html#budgetCard", cta: "Open budget" });
+        body: v.verdict.text, urgent: v.verdict.tone === "bad", href: "budget#budgetCard", cta: "Open budget" });
     }
   } catch (e) { /* budget is a bonus here — never let it stop the list */ }
   // KiwiSaver unlocked after the class retired.
   const ks = typeof kiwiSaverOf === "function" ? kiwiSaverOf(me) : null;
   if (ks && ks.balance > 0 && kiwiSaverSettings(cls).retired) {
-    items.push({ id: "kiwisaver-unlocked-" + nzDateKey(), title: "Your KiwiSaver is unlocked", body: `You've retired, so you can take out your ${fmtMoney(ks.balance)} whenever you like.`, href: "kiwisaver.html" });
+    items.push({ id: "kiwisaver-unlocked-" + nzDateKey(), title: "Your KiwiSaver is unlocked", body: `You've retired, so you can take out your ${fmtMoney(ks.balance)} whenever you like.`, href: "kiwisaver" });
   }
   // No job yet, and there are jobs to apply for.
   const hasJobs = (cls.jobs || []).some(j => j.tiers && j.tiers.length);
   const applied = (cls.jobApplications || []).some(a => a.studentUser === me.username && (!a.status || a.status === "pending"));
   if (!me.jobId && hasJobs && !applied && !(kiwiSaverSettings(cls).retired)) {
-    items.push({ id: "get-a-job-" + nzDateKey(), title: "Get a job", body: "You don't have a job yet, so nothing comes in on pay day. Apply for one on the Jobs page.", href: "jobs.html" });
+    items.push({ id: "get-a-job-" + nzDateKey(), title: "Get a job", body: "You don't have a job yet, so nothing comes in on pay day. Apply for one on the Jobs page.", href: "jobs" });
   }
 
   items.sort((a, b) => (b.urgent ? 1 : 0) - (a.urgent ? 1 : 0));

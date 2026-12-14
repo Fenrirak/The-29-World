@@ -72,7 +72,7 @@ async function addProperty(classCode, prop) {
   });
   await t29NotifyStudents(classCode, { to: "all", icon: "house", tone: "navy",
     title: `Your teacher listed a new property: ${prop.name}`,
-    body: `For sale at ${fmtMoney(Math.max(0, Number(prop.price) || 0))}${qty > 1 ? ` (${qty} available)` : ""}.`, href: "property.html" });
+    body: `For sale at ${fmtMoney(Math.max(0, Number(prop.price) || 0))}${qty > 1 ? ` (${qty} available)` : ""}.`, href: "property" });
 }
 // propId here is the id of ANY unit in the listing — removes every unit
 // that shares its groupId (i.e. removes the whole listing, all units).
@@ -97,9 +97,9 @@ async function removeProperty(classCode, propId) {
   if (gone) {
     await t29NotifyStudents(classCode, [
       { to: gone.owners, icon: "house", tone: "coral", title: `Your teacher removed the property ${gone.name}`,
-        body: "It is no longer in the class property list. Check with your teacher if you were expecting a refund.", href: "property.html" },
+        body: "It is no longer in the class property list. Check with your teacher if you were expecting a refund.", href: "property" },
       { to: gone.tenants, icon: "house", tone: "coral", title: `Your teacher removed ${gone.name}, the place you were renting`,
-        body: "That rental has ended, so you may need to find somewhere else to live.", href: "property.html" }
+        body: "That rental has ended, so you may need to find somewhere else to live.", href: "property" }
     ]);
   }
 }
@@ -231,7 +231,7 @@ async function updateProperty(classCode, propId, updates) {
     if (a.livingBonusStars !== b.livingBonusStars) parts.push(`living bonus ${b.livingBonusStars} → ${a.livingBonusStars} stars`);
     if (parts.length) {
       await t29NotifyStudents(classCode, { to: changed.owners, icon: "house", tone: "gold",
-        title: `Your teacher changed your property ${b.name}`, body: parts.join(", ") + ".", href: "property.html" });
+        title: `Your teacher changed your property ${b.name}`, body: parts.join(", ") + ".", href: "property" });
     }
   }
 }
@@ -259,7 +259,7 @@ async function setPropertyPriceRange(classCode, min, max) {
   if (old.min !== now.min || old.max !== now.max) {
     await t29NotifyStudents(classCode, { to: "all", icon: "house", tone: "gold",
       title: "Your teacher changed how much property prices can move",
-      body: `The usual daily move is now ${now.min}%–${now.max}% (was ${old.min}%–${old.max}%).`, href: "property.html" });
+      body: `The usual daily move is now ${now.min}%–${now.max}% (was ${old.min}%–${old.max}%).`, href: "property" });
   }
 }
 
@@ -319,7 +319,7 @@ async function setPropertyPrice(classCode, propId, newPrice) {
     await t29NotifyStudents(classCode, c.owned.map(o => ({
       to: o.owner, icon: "house", tone: up ? "mint" : "coral",
       title: `Your teacher changed the price of your property ${c.name}: ${fmtMoney(c.prev)} → ${fmtMoney(c.price)}`,
-      body: `It is now worth ${fmtMoney(c.price)}${o.paid ? ` (you paid ${fmtMoney(o.paid)})` : ""}.`, href: "property.html"
+      body: `It is now worth ${fmtMoney(c.price)}${o.paid ? ` (you paid ${fmtMoney(o.paid)})` : ""}.`, href: "property"
     })));
   }
   return { ok: true };
@@ -359,7 +359,7 @@ async function setListingPriceRange(classCode, propId, min, max) {
   if (changed && changed.owners.length && (changed.oldRange.min !== changed.newRange.min || changed.oldRange.max !== changed.newRange.max)) {
     await t29NotifyStudents(classCode, { to: changed.owners, icon: "house", tone: "gold",
       title: `Your teacher changed how much your property ${changed.name} can move in a day`,
-      body: `A daily move of ${changed.oldRange.min}%–${changed.oldRange.max}% is now ${changed.newRange.min}%–${changed.newRange.max}%.`, href: "property.html" });
+      body: `A daily move of ${changed.oldRange.min}%–${changed.oldRange.max}% is now ${changed.newRange.min}%–${changed.newRange.max}%.`, href: "property" });
   }
   return { ok: true };
 }
@@ -469,7 +469,7 @@ async function t29NotifyPropertyRun(classCode, m) {
     notices.push({
       to: u, icon: "house", tone: diff >= 0 ? "mint" : "coral",
       title: `Your teacher ran the property market: your property ${diff >= 0 ? "gained" : "lost"} ${fmtMoney(Math.abs(diff))}`,
-      body: `${parts.join(", ")}.`, href: "property.html"
+      body: `${parts.join(", ")}.`, href: "property"
     });
   });
   await t29NotifyStudents(classCode, notices);
@@ -958,7 +958,7 @@ async function notifyVariableRateChanges(classCode, changes) {
     const up = c.to > c.from;
     notices.push({ to: c.owners, icon: "house", tone: up ? "coral" : "mint",
       title: `The variable rate on ${c.name} ${up ? "went up" : "came down"}`,
-      body: `Your variable mortgage rate moved from ${c.from}% to ${c.to}% per week. Your next payment will be ${up ? "a bit higher" : "a bit lower"}.`, href: "property.html" });
+      body: `Your variable mortgage rate moved from ${c.from}% to ${c.to}% per week. Your next payment will be ${up ? "a bit higher" : "a bit lower"}.`, href: "property" });
   });
   if (notices.length) await t29NotifyStudents(classCode, notices);
 }
@@ -1175,7 +1175,7 @@ async function resolveMortgageOverdue(classCode, propId) {
   }
   await t29NotifyStudents(classCode, { to: ownerUsername, icon: "house", tone: "mint",
     title: `Your teacher cleared your overdue mortgage payment for ${propName}`,
-    body: remainingAfter <= 0 ? "No money was taken, and your mortgage is now fully paid off." : "No money was taken from you for that payment.", href: "property.html" });
+    body: remainingAfter <= 0 ? "No money was taken, and your mortgage is now fully paid off." : "No money was taken from you for that payment.", href: "property" });
   return { ok: true, fullyPaid: remainingAfter <= 0 };
 }
 
@@ -1214,7 +1214,7 @@ async function teacherEndRental(classCode, propId) {
   await logTxn(classCode, { type: "property-occupancy", to: owner, note: `Teacher ended the rental / kicked out tenants: ${propName}` });
   await t29NotifyStudents(classCode, { to: owner, icon: "house", tone: "coral",
     title: `Your teacher ended the rental of your property ${propName}`,
-    body: "The tenants were removed and it is no longer being rented out.", href: "property.html" });
+    body: "The tenants were removed and it is no longer being rented out.", href: "property" });
   return { ok: true };
 }
 
@@ -1400,7 +1400,7 @@ async function saveSubletSettings(classCode, settings) {
   if ((oldPr.maxLeaseWeeks || 0) !== clean.maxLeaseWeeks && oldPr.maxLeaseWeeks !== undefined) parts.push(`longest lease ${oldPr.maxLeaseWeeks} → ${clean.maxLeaseWeeks} weeks`);
   if (parts.length) {
     await t29NotifyStudents(classCode, { to: "all", icon: "house", tone: "gold",
-      title: "Your teacher changed the classmate rental rules", body: parts.join("; ") + ".", href: "property.html" });
+      title: "Your teacher changed the classmate rental rules", body: parts.join("; ") + ".", href: "property" });
   }
   return clean;
 }
@@ -1482,7 +1482,7 @@ async function setMovingCost(classCode, cost) {
   if (oldCost !== undefined && Number(oldCost) !== clean) {
     await t29NotifyStudents(classCode, { to: "all", icon: "house", tone: "gold",
       title: "Your teacher changed the cost of moving house",
-      body: `Moving into a place you own now costs ${fmtMoney(clean)} (was ${fmtMoney(Number(oldCost) || 0)}).`, href: "property.html" });
+      body: `Moving into a place you own now costs ${fmtMoney(clean)} (was ${fmtMoney(Number(oldCost) || 0)}).`, href: "property" });
   }
   return clean;
 }
@@ -1498,7 +1498,7 @@ async function setPropertyBreakFee(classCode, fee) {
   if (oldFee !== undefined && Number(oldFee) !== clean) {
     await t29NotifyStudents(classCode, { to: "all", icon: "house", tone: "gold",
       title: "Your teacher changed the fee for breaking a rental early",
-      body: `The break fee is now ${fmtMoney(clean)} (was ${fmtMoney(Number(oldFee) || 0)}).`, href: "property.html" });
+      body: `The break fee is now ${fmtMoney(clean)} (was ${fmtMoney(Number(oldFee) || 0)}).`, href: "property" });
   }
   return clean;
 }
@@ -1516,7 +1516,7 @@ async function setPropertyAgentFee(classCode, pct) {
       title: "Your teacher changed the agent fee for selling property",
       body: clean > 0
         ? `Selling a property back to the class now costs an agent fee of ${clean}% of the sale price (was ${oldPct}%).`
-        : `Selling a property back to the class no longer costs an agent fee (it was ${oldPct}%).`, href: "property.html" });
+        : `Selling a property back to the class no longer costs an agent fee (it was ${oldPct}%).`, href: "property" });
   }
   return clean;
 }
@@ -1792,9 +1792,9 @@ async function teacherEndSublet(classCode, propId) {
   await logTxn(classCode, { type: "property-occupancy", to: owner, note: `Teacher ended the classmate rental: ${propName}` });
   await t29NotifyStudents(classCode, [
     { to: owner, icon: "house", tone: "coral", title: `Your teacher ended the classmate rental of ${propName}`,
-      body: "It is no longer rented out to your classmate.", href: "property.html" },
+      body: "It is no longer rented out to your classmate.", href: "property" },
     { to: subTenant, icon: "house", tone: "coral", title: `Your teacher ended your rental of ${propName}`,
-      body: "You no longer live there, so you may need to find somewhere else.", href: "property.html" }
+      body: "You no longer live there, so you may need to find somewhere else.", href: "property" }
   ]);
   return { ok: true };
 }
@@ -1948,7 +1948,7 @@ async function resolveSubletRentOverdue(classCode, propId) {
   }
   await logTxn(classCode, { type: "property-occupancy", from: tenantUsername, note: `Weekly rent marked as resolved by teacher, no charge: ${propName}` });
   await t29NotifyStudents(classCode, { to: tenantUsername, icon: "house", tone: "mint",
-    title: `Your teacher cleared your overdue rent for ${propName}`, body: "No money was taken from you for that payment.", href: "property.html" });
+    title: `Your teacher cleared your overdue rent for ${propName}`, body: "No money was taken from you for that payment.", href: "property" });
   return { ok: true };
 }
 
@@ -1995,7 +1995,7 @@ async function addNpcProperty(classCode, listing) {
   });
   await t29NotifyStudents(classCode, { to: "all", icon: "house", tone: "navy",
     title: `Your teacher listed a new place to rent: ${listing.name}`,
-    body: `${fmtMoney(Math.max(0, Number(listing.rentPerWeek) || 0))} a week${qty > 1 ? ` (${qty} available)` : ""}.`, href: "property.html" });
+    body: `${fmtMoney(Math.max(0, Number(listing.rentPerWeek) || 0))} a week${qty > 1 ? ` (${qty} available)` : ""}.`, href: "property" });
 }
 // unitId is the id of ANY unit in the listing — shared fields apply to
 // every unit in the group, tenanted or not, without touching anyone's
@@ -2060,7 +2060,7 @@ async function updateNpcProperty(classCode, unitId, updates) {
     if (a.lifestylePoints !== b.lifestylePoints) parts.push(`lifestyle points ${b.lifestylePoints} → ${a.lifestylePoints}`);
     if (parts.length) {
       await t29NotifyStudents(classCode, { to: changed.tenants, icon: "house", tone: "gold",
-        title: `Your teacher changed the school rental you live in, ${b.name}`, body: parts.join(", ") + ".", href: "property.html" });
+        title: `Your teacher changed the school rental you live in, ${b.name}`, body: parts.join(", ") + ".", href: "property" });
     }
   }
 }
@@ -2085,7 +2085,7 @@ async function removeNpcProperty(classCode, unitId) {
   if (gone && gone.tenants.length) {
     await t29NotifyStudents(classCode, { to: gone.tenants, icon: "house", tone: "coral",
       title: `Your teacher removed the school rental ${gone.name}`,
-      body: "Your tenancy has ended, so you may need to find somewhere else to live.", href: "property.html" });
+      body: "Your tenancy has ended, so you may need to find somewhere else to live.", href: "property" });
   }
 }
 
@@ -2195,7 +2195,7 @@ async function teacherEndNpcTenancy(classCode, unitId) {
   await logTxn(classCode, { type: "property-occupancy", to: tenantUsername, note: `Teacher ended the school rental tenancy: ${propName}` });
   await t29NotifyStudents(classCode, { to: tenantUsername, icon: "house", tone: "coral",
     title: `Your teacher ended your tenancy of ${propName}`,
-    body: "You no longer rent it from the school, so you may need to find somewhere else to live.", href: "property.html" });
+    body: "You no longer rent it from the school, so you may need to find somewhere else to live.", href: "property" });
   return { ok: true };
 }
 
@@ -2297,6 +2297,6 @@ async function resolveNpcRentOverdue(classCode, unitId) {
   }
   await logTxn(classCode, { type: "property-occupancy", from: tenantUsername, note: `Weekly rent marked as resolved by teacher, no charge: ${propName} (school rental)` });
   await t29NotifyStudents(classCode, { to: tenantUsername, icon: "house", tone: "mint",
-    title: `Your teacher cleared your overdue rent for ${propName}`, body: "No money was taken from you for that payment.", href: "property.html" });
+    title: `Your teacher cleared your overdue rent for ${propName}`, body: "No money was taken from you for that payment.", href: "property" });
   return { ok: true };
 }

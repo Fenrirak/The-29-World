@@ -932,10 +932,10 @@ async function saveKiwiSaverSettings(classCode, settings) {
   if (cur.firstHomeWeeks !== next.firstHomeWeeks) parts.push(`first-home withdrawals need ${next.firstHomeWeeks} weeks (was ${cur.firstHomeWeeks})`);
   if (cur.firstHomeKeep !== next.firstHomeKeep) parts.push(`${fmtMoney(next.firstHomeKeep)} must stay in KiwiSaver after a first-home withdrawal (was ${fmtMoney(cur.firstHomeKeep)})`);
   const out = [];
-  if (everyone.length) out.push({ to: "all", icon: "kiwi", tone: "gold", title: "Your teacher changed KiwiSaver", body: everyone.join("; ") + ".", href: "kiwisaver.html" });
+  if (everyone.length) out.push({ to: "all", icon: "kiwi", tone: "gold", title: "Your teacher changed KiwiSaver", body: everyone.join("; ") + ".", href: "kiwisaver" });
   if (parts.length) {
     const members = await t29StudentsWhere(classCode, s => { const k = kiwiSaverOf(s); return !!k && k.status === "member"; });
-    out.push({ to: members, icon: "kiwi", tone: "gold", title: "Your teacher changed your KiwiSaver settings", body: parts.join("; ") + ".", href: "kiwisaver.html" });
+    out.push({ to: members, icon: "kiwi", tone: "gold", title: "Your teacher changed your KiwiSaver settings", body: parts.join("; ") + ".", href: "kiwisaver" });
   }
   await t29NotifyStudents(classCode, out);
   return { ok: true };
@@ -976,7 +976,7 @@ async function kiwiSaverHardshipRelease(classCode, username, amount, reason) {
     return { ok: false, error: KS_ERRORS[e.message] || "Something went wrong. Please try again." };
   }
   await t29NotifyStudents(classCode, { to: username, icon: "kiwi", tone: "mint",
-    title: `Your teacher released ${fmtMoney(amount)} from your KiwiSaver`, body: "It was added to your cash balance." + (why ? ` Reason: ${why}` : ""), href: "kiwisaver.html" });
+    title: `Your teacher released ${fmtMoney(amount)} from your KiwiSaver`, body: "It was added to your cash balance." + (why ? ` Reason: ${why}` : ""), href: "kiwisaver" });
   return { ok: true };
 }
 
@@ -1000,7 +1000,7 @@ async function retireClass(classCode) {
   });
   await classesCol().doc(classCode).update({ kiwiSaver: Object.assign({}, s, { retired: true, retiredAt: Date.now() }) });
   await t29NotifyStudents(classCode, { to: students.filter(st => (st.jobId || st.pendingPromotion) && !failed.includes(st.name || st.username)).map(st => st.username), icon: "kiwi", tone: "gold",
-    title: "Your teacher retired the class", body: "Your job has ended for now, so your wages stop. Your KiwiSaver savings are still yours.", href: "kiwisaver.html" });
+    title: "Your teacher retired the class", body: "Your job has ended for now, so your wages stop. Your KiwiSaver savings are still yours.", href: "kiwisaver" });
   return { ok: true, failed };
 }
 async function undoRetireClass(classCode) {
@@ -1020,7 +1020,7 @@ async function undoRetireClass(classCode) {
   });
   await classesCol().doc(classCode).update({ kiwiSaver: Object.assign({}, s, { retired: false, retiredAt: null }) });
   await t29NotifyStudents(classCode, { to: restored, icon: "kiwi", tone: "mint",
-    title: "Your teacher ended retirement", body: "Your job is back, so your wages start again.", href: "jobs.html" });
+    title: "Your teacher ended retirement", body: "Your job is back, so your wages start again.", href: "jobs" });
   return { ok: true, failed };
 }
 
@@ -1246,7 +1246,7 @@ async function setLoanLifestylePenalty(classCode, { enabled, perAmount, points }
     try {
       const borrowers = await t29StudentsWhere(classCode, s => (s.loans || []).some(l => l.status === "active"));
       await t29NotifyStudents(classCode, { to: borrowers, icon: "loan", tone: "gold",
-        title: "Your teacher changed the loan lifestyle penalty", body: `Now: ${desc(clean)} (was: ${desc(old)}).`, href: "loan.html" });
+        title: "Your teacher changed the loan lifestyle penalty", body: `Now: ${desc(clean)} (was: ${desc(old)}).`, href: "loan" });
     } catch (error) { console.warn("Could not notify borrowers of a saved penalty change", error); }
   }
   return clean;
@@ -2448,7 +2448,7 @@ async function editTermDepositPlan(classCode, planId, plan) {
     d.planId === planId && (!d.matureDate || d.matureDate > notice.day)));
   await t29NotifyStudents(classCode, { to: holders, icon: "piggy", tone: "gold",
     title: `Your teacher changed the term deposit plan ${notice.name}`,
-    body: notice.parts.join("; ") + ". The maturity date stays the same.", href: "termdeposit.html" });
+    body: notice.parts.join("; ") + ". The maturity date stays the same.", href: "termdeposit" });
 }
 async function removeTermDepositPlan(classCode, planId) {
   const classRef = classesCol().doc(classCode);
@@ -2469,7 +2469,7 @@ async function removeTermDepositPlan(classCode, planId) {
   if (gone) {
     const holders = await t29StudentsWhere(classCode, s => (s.termDeposits || []).some(d => d.planId === planId));
     await t29NotifyStudents(classCode, { to: holders, icon: "piggy", tone: "gold",
-      title: `Your teacher removed the term deposit plan ${gone}`, body: "It is no longer offered, but your existing deposit carries on as normal.", href: "termdeposit.html" });
+      title: `Your teacher removed the term deposit plan ${gone}`, body: "It is no longer offered, but your existing deposit carries on as normal.", href: "termdeposit" });
   }
 }
 async function openTermDeposit(username, classCode, planId, amount) {
@@ -2666,13 +2666,13 @@ async function saveInterestSettings(classCode, settings) {
     const savers = await t29StudentsWhere(classCode, s => (Number(s.savings) || 0) > 0);
     out.push({ to: savers, icon: "piggy", tone: now.interestRate > (old.interestRate || 0) ? "mint" : "coral",
       title: `Your teacher changed the savings interest rate: ${old.interestRate || 0}% → ${now.interestRate}%`,
-      body: "This is the rate your savings account now earns.", href: "bank.html" });
+      body: "This is the rate your savings account now earns.", href: "bank" });
   }
   const cashParts = [];
   if ((old.cashInterestRate || 0) !== now.cashInterestRate) cashParts.push(`interest on cash ${old.cashInterestRate || 0}% → ${now.cashInterestRate}%`);
   if (!!old.interestAuto !== now.interestAuto) cashParts.push(now.interestAuto ? "interest is now paid automatically" : "interest is no longer paid automatically");
   else if (now.interestAuto && ((old.interestFrequency || "weekly") !== now.interestFrequency || (old.interestDay || "Fri") !== now.interestDay)) cashParts.push(`interest is now paid ${INTEREST_FREQ_LABEL[now.interestFrequency] || now.interestFrequency}${now.interestFrequency === "daily" ? "" : " on " + (DAY_FULL[now.interestDay] || now.interestDay)}`);
-  if (cashParts.length) out.push({ to: "all", icon: "piggy", tone: "gold", title: "Your teacher changed how interest works", body: cashParts.join("; ") + ".", href: "bank.html" });
+  if (cashParts.length) out.push({ to: "all", icon: "piggy", tone: "gold", title: "Your teacher changed how interest works", body: cashParts.join("; ") + ".", href: "bank" });
   await t29NotifyStudents(classCode, out);
 }
 // The most recent day (today included) that falls on the class's interest
@@ -2992,7 +2992,7 @@ async function resetClass(classCode, teacherUsername, expectedRun) {
     return { ok: false, error: messages[e.message] || "Couldn't finish the restart. Reload and check the class before trying again." };
   }
   await t29NotifyStudents(classCode, { to: result.names, icon: "repeat", tone: "gold", title: "Your teacher restarted the class",
-    body: "Your closing report card is available in Reports. Your new term starts with the welcome grant.", href: "reports.html" });
+    body: "Your closing report card is available in Reports. Your new term starts with the welcome grant.", href: "reports" });
   return { ok: true, welcomeGrant: result.welcome };
 }
 
@@ -3536,7 +3536,7 @@ async function decideReportReset(classCode, username, requestId, approve, direct
   if (decided) {
     await t29NotifyStudents(classCode, { to: username, icon: "chart", tone: approve ? "mint" : "coral",
       title: directTarget ? "Your teacher reset part of your report card" : approve ? "Your teacher approved your report card reset" : "Your teacher declined your report card reset",
-      body: `${reportResetLabel(decided)}.${approve ? (decided.section === "netWorthTrend" ? " Your graph now starts again from your current net worth. Nothing else changed." : " That number now starts again from 0 on your report card. Nothing else changed.") : ""}`, href: "reports.html" });
+      body: `${reportResetLabel(decided)}.${approve ? (decided.section === "netWorthTrend" ? " Your graph now starts again from your current net worth. Nothing else changed." : " That number now starts again from 0 on your report card. Nothing else changed.") : ""}`, href: "reports" });
   }
   return { ok: true };
 }
@@ -3980,7 +3980,7 @@ async function saveTaxRates(classCode, rates, brackets, expected) {
     const changes = Object.entries(TAX_RATE_LABELS).filter(([key]) => previous.rates[key] !== current.rates[key]);
     if (changes.length) {
       const parts = changes.map(([key, label]) => `${label} ${previous.rates[key]}% → ${current.rates[key]}%`);
-      await t29NotifyStudents(classCode, { to: "all", icon: "percent", tone: "gold", title: "Your teacher changed the tax rates", body: parts.join("; ") + ".", href: "student.html" });
+      await t29NotifyStudents(classCode, { to: "all", icon: "percent", tone: "gold", title: "Your teacher changed the tax rates", body: parts.join("; ") + ".", href: "student" });
     }
   } catch (err) { console.warn("Tax rates saved, but the student notice failed.", err); }
   try { await notifyWageTaxChange(classCode, previous.brackets, current.brackets); }
@@ -4136,7 +4136,7 @@ async function notifyWageTaxChange(classCode, oldBr, clean) {
     const desc = clean.length ? clean.map((b, i) => `${b.upTo == null ? (i ? "above that" : "all wages") : "up to " + fmtMoney(b.upTo)}: ${b.rate}%`).join(", ") : "no wage tax";
     const earners = await t29StudentsWhere(classCode, s => !!s.jobId);
     await t29NotifyStudents(classCode, { to: earners, icon: "percent", tone: "gold",
-      title: "Your teacher changed the wage tax brackets", body: `Your wages are now taxed like this: ${desc}.`, href: "jobs.html" });
+      title: "Your teacher changed the wage tax brackets", body: `Your wages are now taxed like this: ${desc}.`, href: "jobs" });
   }
 }
 
@@ -5566,7 +5566,7 @@ const PARENT_VIEW_REFRESH_MS = 2 * 3600000;
 function parentViewsCol() { return fdb.collection("parentViews"); }
 
 function parentViewUrl(token) {
-  return new URL("parent.html?t=" + encodeURIComponent(token), window.location.href).href;
+  return new URL("parent?t=" + encodeURIComponent(token), window.location.href).href;
 }
 
 // The summary a parent sees. Built from exactly the same numbers as the
@@ -5932,10 +5932,10 @@ async function saveCardSettings(classCode, s) {
   if (old.overdraftOn !== clean.overdraftOn || (clean.overdraftOn && old.overdraftFee !== clean.overdraftFee))
     everyone.push(clean.overdraftOn ? `the unarranged overdraft fee is now ${fmtMoney(clean.overdraftFee)}, charged when it starts and weekly while it remains unpaid` : "overdraft fees are now switched off");
   const out = [];
-  if (everyone.length) out.push({ to: "all", icon: "creditcard", tone: "gold", title: "Your teacher changed the credit card settings", body: everyone.join("; ") + ".", href: "bank.html#cardCard" });
+  if (everyone.length) out.push({ to: "all", icon: "creditcard", tone: "gold", title: "Your teacher changed the credit card settings", body: everyone.join("; ") + ".", href: "bank#cardCard" });
   if (holdersOnly.length) {
     const holders = await t29StudentsWhere(classCode, s => cardsHeld(s).length > 0);
-    out.push({ to: holders, icon: "creditcard", tone: "gold", title: "Your teacher changed your credit card settings", body: holdersOnly.join("; ") + ".", href: "bank.html#cardCard" });
+    out.push({ to: holders, icon: "creditcard", tone: "gold", title: "Your teacher changed your credit card settings", body: holdersOnly.join("; ") + ".", href: "bank#cardCard" });
   }
   await t29NotifyStudents(classCode, out);
   return clean;
@@ -5980,7 +5980,7 @@ async function saveCardPlan(classCode, raw) {
     if (!clean.archived) {
       await t29NotifyStudents(classCode, { to: "all", icon: "creditcard", tone: "navy",
         title: `Your teacher added a new credit card: ${clean.name}`,
-        body: `Limit ${fmtMoney(clean.limit)}${cardHasRewards(clean) ? ", with rewards" : ""}. You can apply for it on the Bank page.`, href: "bank.html#cardCard" });
+        body: `Limit ${fmtMoney(clean.limit)}${cardHasRewards(clean) ? ", with rewards" : ""}. You can apply for it on the Bank page.`, href: "bank#cardCard" });
     }
   } else if (before) {
     const parts = cardPlanChangeParts(before, clean);
@@ -5988,7 +5988,7 @@ async function saveCardPlan(classCode, raw) {
       const holders = await t29StudentsWhere(classCode, s => cardHeldByPlan(s, clean.id));
       await t29NotifyStudents(classCode, { to: holders, icon: "creditcard", tone: "gold",
         title: `Your teacher changed your ${clean.name} card`,
-        body: parts.join("; ") + ". Changes apply to your card from your next statement, and in the store straight away.", href: "bank.html#cardCard" });
+        body: parts.join("; ") + ". Changes apply to your card from your next statement, and in the store straight away.", href: "bank#cardCard" });
     }
   }
   return clean;
@@ -6012,7 +6012,7 @@ async function removeCardPlan(classCode, planId, archiveOnly) {
     const holders = await t29StudentsWhere(classCode, s => cardHeldByPlan(s, planId));
     await t29NotifyStudents(classCode, { to: holders, icon: "creditcard", tone: "gold",
       title: `Your teacher retired the ${gone.name} card`,
-      body: "It is no longer offered to new students. Your own card keeps working.", href: "bank.html#cardCard" });
+      body: "It is no longer offered to new students. Your own card keeps working.", href: "bank#cardCard" });
   }
 }
 async function setCardLifestylePenalty(classCode, { enabled, perAmount, points }) {
@@ -6025,7 +6025,7 @@ async function setCardLifestylePenalty(classCode, { enabled, perAmount, points }
     const holders = await t29StudentsWhere(classCode, s => cardsHeld(s).length > 0);
     await t29NotifyStudents(classCode, { to: holders, icon: "creditcard", tone: "gold",
       title: "Your teacher changed the credit card lifestyle penalty",
-      body: `Now: ${desc(clean)} (was: ${desc(old)}).`, href: "bank.html#cardCard" });
+      body: `Now: ${desc(clean)} (was: ${desc(old)}).`, href: "bank#cardCard" });
   }
   return clean;
 }
@@ -6111,7 +6111,7 @@ async function approveCreditCard(classCode, username, planId) {
   if (approvedPlan) {
     await t29NotifyStudents(classCode, { to: username, icon: "creditcard", tone: "mint",
       title: `Your teacher approved your ${approvedPlan.name} card`,
-      body: `You can spend up to ${fmtMoney(approvedPlan.limit)} on it. Find it on the Bank page.${forSpending ? "" : " Your other card is still the one used for purchases until you switch."}`, href: "bank.html#cardCard" });
+      body: `You can spend up to ${fmtMoney(approvedPlan.limit)} on it. Find it on the Bank page.${forSpending ? "" : " Your other card is still the one used for purchases until you switch."}`, href: "bank#cardCard" });
   }
   return { ok: true };
 }
@@ -6133,7 +6133,7 @@ async function declineCreditCard(classCode, username, planId) {
   } catch (e) { return { ok: false, error: "Couldn't decline that. It may have changed. Refresh and try again." }; }
   await t29NotifyStudents(classCode, { to: username, icon: "creditcard", tone: "coral",
     title: "Your teacher declined your credit card application",
-    body: "You can ask your teacher why, or apply again later.", href: "bank.html#cardCard" });
+    body: "You can ask your teacher why, or apply again later.", href: "bank#cardCard" });
   return { ok: true };
 }
 // planId picks which card (a pending application is withdrawn, an active card is closed); without it, the spending card.
@@ -7160,7 +7160,7 @@ async function saveAccountSettings(classCode, s) {
   if (old.maxSavings !== clean.maxSavings) msgs.push(`you can hold up to ${clean.maxSavings} extra savings account${clean.maxSavings === 1 ? "" : "s"}`);
   if (msgs.length) {
     await t29NotifyStudents(classCode, { to: "all", icon: "piggy", tone: "gold",
-      title: "Your teacher changed the bank account settings", body: msgs.join("; ") + ".", href: "bank.html#acctCard" });
+      title: "Your teacher changed the bank account settings", body: msgs.join("; ") + ".", href: "bank#acctCard" });
   }
   return clean;
 }
@@ -7184,7 +7184,7 @@ async function saveAccountPlan(classCode, raw, { ifMissing = false } = {}) {
     if (!clean.archived) {
       await t29NotifyStudents(classCode, { to: "all", icon: "piggy", tone: "navy",
         title: `Your teacher added a new account: ${clean.name}`,
-        body: `${clean.kind === "savings" ? "A savings account" : "An everyday account"}${clean.rate > 0 ? ` paying ${clean.rate}% interest` : ""}. You can open it on the Bank page.`, href: "bank.html#acctCard" });
+        body: `${clean.kind === "savings" ? "A savings account" : "An everyday account"}${clean.rate > 0 ? ` paying ${clean.rate}% interest` : ""}. You can open it on the Bank page.`, href: "bank#acctCard" });
     }
   } else if (before) {
     const parts = acctPlanChangeParts(before, clean);
@@ -7192,7 +7192,7 @@ async function saveAccountPlan(classCode, raw, { ifMissing = false } = {}) {
       const holders = await t29StudentsWhere(classCode, s => acctListOf(s).some(a => a.planId === clean.id && (a.status === "active" || a.status === "pending")));
       await t29NotifyStudents(classCode, { to: holders, icon: "piggy", tone: "gold",
         title: `Your teacher changed the ${clean.name} account`,
-        body: parts.join("; ") + ". Changes apply from the next interest payment (withdrawal and balance rules apply straight away).", href: "bank.html#acctCard" });
+        body: parts.join("; ") + ". Changes apply from the next interest payment (withdrawal and balance rules apply straight away).", href: "bank#acctCard" });
     }
   }
   return clean;
@@ -7224,7 +7224,7 @@ async function removeAccountPlan(classCode, planId, archiveOnly) {
     const holders = await t29StudentsWhere(classCode, s => acctListOf(s).some(a => a.planId === planId && (a.status === "active" || a.status === "pending")));
     await t29NotifyStudents(classCode, { to: holders, icon: "piggy", tone: "gold",
       title: `Your teacher retired the ${gone.name} account`,
-      body: "It is no longer offered to new students. Your own account keeps working.", href: "bank.html#acctCard" });
+      body: "It is no longer offered to new students. Your own account keeps working.", href: "bank#acctCard" });
   }
   return gone;
 }
@@ -7282,7 +7282,7 @@ async function approveBankAccount(classCode, username, accountId) {
     });
   } catch (e) { return { ok: false, error: "Couldn't approve that account. It may have changed. Refresh and try again." }; }
   if (plan) await t29NotifyStudents(classCode, { to: username, icon: "piggy", tone: "mint",
-    title: `Your teacher approved your ${plan.name} account`, body: "It's open now. Find it on the Bank page and move some money in.", href: "bank.html#acctCard" });
+    title: `Your teacher approved your ${plan.name} account`, body: "It's open now. Find it on the Bank page and move some money in.", href: "bank#acctCard" });
   return { ok: true };
 }
 async function declineBankAccount(classCode, username, accountId) {
@@ -7298,7 +7298,7 @@ async function declineBankAccount(classCode, username, accountId) {
     });
   } catch (e) { return { ok: false, error: "Couldn't decline that. It may have changed. Refresh and try again." }; }
   await t29NotifyStudents(classCode, { to: username, icon: "piggy", tone: "coral",
-    title: "Your teacher declined an account application", body: "You can ask your teacher why, or apply for a different account.", href: "bank.html#acctCard" });
+    title: "Your teacher declined an account application", body: "You can ask your teacher why, or apply for a different account.", href: "bank#acctCard" });
   return { ok: true };
 }
 // Withdraw a waiting application (balance is always $0 while pending).

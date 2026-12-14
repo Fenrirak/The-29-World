@@ -40,9 +40,9 @@ async function init() {
   // Students never browse quizzes as a page any more — a quiz reaches them
   // as a popup on the module it guards (see quiz-gate.js), so anyone
   // landing here without being a teacher goes back to their dashboard.
-  if (!IS_TEACHER) { window.location.href = "student.html"; return; }
+  if (!IS_TEACHER) { window.location.href = "student"; return; }
   document.getElementById("whoami").textContent = t29DisplayName(u);
-  document.getElementById("navHome").href = IS_TEACHER ? "teacher.html" : "student.html";
+  document.getElementById("navHome").href = IS_TEACHER ? "teacher" : "student";
   document.getElementById("navHomeLabel").textContent = "Dashboard";
   document.getElementById("teacherPanel").classList.toggle("hidden", !IS_TEACHER);
   paintChrome();

@@ -2,14 +2,15 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
+<script>/* clean URLs: show /page instead of /page.html */(function(){var p=location.pathname;if(/\.html$/i.test(p)){try{history.replaceState(null,"",p.replace(/(^|\/)index\.html$/i,"$1").replace(/\.html$/i,"")+location.search+location.hash);}catch(e){}}})();</script>
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="description" content="Live status for 29 World™. Check whether your device can reach the website and the services used for sign-in and saving, and what to try if something can’t be reached.">
-<link rel="canonical" href="https://29world.online/status.html">
+<link rel="canonical" href="https://29world.online/status">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="29 World™">
 <meta property="og:title" content="System Status | 29 World™">
 <meta property="og:description" content="Live status for 29 World™. Check whether your device can reach the website and the services used for sign-in and saving, and what to try if something can’t be reached.">
-<meta property="og:url" content="https://29world.online/status.html">
+<meta property="og:url" content="https://29world.online/status">
 <meta property="og:image" content="https://29world.online/og-image.png">
 <meta property="og:image:type" content="image/png">
 <meta property="og:image:width" content="1200">
@@ -28,9 +29,9 @@
 <link rel="manifest" href="manifest.json">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <meta name="theme-color" content="#1f2b44">
-<link rel="stylesheet" href="style.css?v=a4186f55">
+<link rel="stylesheet" href="style.css?v=53dda1c4">
 <link rel="stylesheet" href="status.css?v=bd883365">
-<script defer src="status.js?v=baa4a2d8"></script>
+<script defer src="status.js?v=26bc20c6"></script>
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -39,14 +40,14 @@
       "@type": "WebSite",
       "@id": "https://29world.online/#website",
       "name": "29 World™",
-      "url": "https://29world.online/index.html",
+      "url": "https://29world.online/",
       "inLanguage": "en-NZ"
     },
     {
       "@type": "WebPage",
-      "@id": "https://29world.online/status.html#page",
+      "@id": "https://29world.online/status#page",
       "name": "System Status | 29 World™",
-      "url": "https://29world.online/status.html",
+      "url": "https://29world.online/status",
       "description": "Live status for 29 World™. Check whether your device can reach the website and the services used for sign-in and saving, and what to try if something can’t be reached.",
       "inLanguage": "en-NZ",
       "isPartOf": {
@@ -65,8 +66,8 @@
 </head>
 <body>
 <header class="about-topbar status-topbar">
-  <a class="about-brand" href="index.html"><img class="about-brand-icon" src="Favicon.png" width="28" height="28" alt="">29 World™</a>
-  <a class="btn small secondary" href="index.html">Home</a>
+  <a class="about-brand" href="/"><img class="about-brand-icon" src="Favicon.png" width="28" height="28" alt="">29 World™</a>
+  <a class="btn small secondary" href="/">Home</a>
 </header>
 
 <main class="legal-main status-main">
@@ -166,7 +167,7 @@
       <li>Try another network. If the site works on mobile data or at home, the first network is probably blocking it. School and work networks do this most often.</li>
       <li>Try another browser or a private window. Extensions that block ads or trackers can stop sign-in and saving.</li>
       <li>Ask school IT to allow the addresses listed below.</li>
-      <li>Still stuck? Read the <a href="help.html#setup">technical setup help</a>, or <a href="index.html#contact">contact support</a> with the page, device, browser and what this page showed.</li>
+      <li>Still stuck? Read the <a href="help#setup">technical setup help</a>, or <a href="/#contact">contact support</a> with the page, device, browser and what this page showed.</li>
     </ol>
   </section>
 
@@ -214,12 +215,12 @@
 <footer class="site-footer">
   <div class="site-footer-brand">29 World™</div>
   <nav class="site-footer-links" aria-label="Footer">
-    <a href="index.html">Home</a>
-    <a href="help.html">Help Centre</a>
-    <a href="status.html" aria-current="page">Status</a>
-    <a href="index.html#contact">Contact</a>
-    <a href="privacy.html">Privacy Policy</a>
-    <a href="terms.html">Terms of Use</a>
+    <a href="/">Home</a>
+    <a href="help">Help Centre</a>
+    <a href="status" aria-current="page">Status</a>
+    <a href="/#contact">Contact</a>
+    <a href="privacy">Privacy Policy</a>
+    <a href="terms">Terms of Use</a>
   </nav>
   <div class="site-footer-copy">© 2026 29 World™. All rights reserved.</div>
 </footer>

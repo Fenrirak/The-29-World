@@ -2,9 +2,10 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
+<script>/* clean URLs: show /page instead of /page.html */(function(){var p=location.pathname;if(/\.html$/i.test(p)){try{history.replaceState(null,"",p.replace(/(^|\/)index\.html$/i,"$1").replace(/\.html$/i,"")+location.search+location.hash);}catch(e){}}})();</script>
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="description" content="Log in to 29 World™ as a teacher or student, join a class with a class code, or start a new classroom economy.">
-<link rel="canonical" href="https://29world.online/login.html">
+<link rel="canonical" href="https://29world.online/login">
 <script>try { if (localStorage.getItem('t29-dark-mode') === '1') document.documentElement.classList.add('dark-mode'); } catch(e){}</script>
 <title>Class login | 29 World™</title>
 <link rel="icon" type="image/png" href="Favicon.png">
@@ -12,7 +13,7 @@
 <link rel="manifest" href="manifest.json">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <meta name="theme-color" content="#1f2b44">
-<link rel="stylesheet" href="style.css?v=a4186f55">
+<link rel="stylesheet" href="style.css?v=53dda1c4">
 <style>
 .auth-home{display:inline-flex;align-items:center;gap:6px;margin:0 0 14px;font-weight:700;font-size:var(--fs-md);color:var(--navy-700);text-decoration:none}
 .auth-home:hover,.auth-home:focus-visible{text-decoration:underline}
@@ -36,13 +37,13 @@ html.dark-mode .auth-home{color:var(--heading-text)}
 <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/13.1.0/firebase-app.js">
 <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/13.1.0/firebase-firestore.js">
 <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/13.1.0/firebase-auth.js">
-<link id="login-firebase" rel="modulepreload" href="firebase-init.js?v=ee4a7d1b">
+<link id="login-firebase" rel="modulepreload" href="firebase-init.js?v=32440611">
 </head>
 <body>
 
 <div class="auth-wrap" role="main">
   <div class="auth-card">
-    <a class="auth-home" href="index.html">&larr; Back to homepage</a>
+    <a class="auth-home" href="/">&larr; Back to homepage</a>
     <div class="auth-logo">
       <img class="auth-logo-icon" src="Favicon.png" alt="" width="40" height="40">
       <h1>29 World™</h1>
@@ -77,7 +78,7 @@ html.dark-mode .auth-home{color:var(--heading-text)}
           </div>
         </div>
         <button class="btn gold" style="width:100%;justify-content:center;" type="submit">Log in</button>
-        <p class="muted-small" style="text-align:center;margin:10px 0 0;"><button type="button" class="link-btn" onclick="showTeacherSpecial('forgot')">Forgot your password?</button> · <a href="help.html#login">Login help</a></p>
+        <p class="muted-small" style="text-align:center;margin:10px 0 0;"><button type="button" class="link-btn" onclick="showTeacherSpecial('forgot')">Forgot your password?</button> · <a href="help#login">Login help</a></p>
       </form>
 
       <!-- Teacher forgot password: emails a one-time link to the recovery email -->
@@ -92,7 +93,7 @@ html.dark-mode .auth-home{color:var(--heading-text)}
           <input id="f-username" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="Username">
         </details>
         <button class="btn gold" style="width:100%;justify-content:center;" type="submit">Email me a link</button>
-        <p class="field-hint" style="text-align:center;">Need help with your sign-in details? <a href="index.html#contact">Contact support</a>.</p>
+        <p class="field-hint" style="text-align:center;">Need help with your sign-in details? <a href="/#contact">Contact support</a>.</p>
         <p class="muted-small" style="text-align:center;margin:6px 0 0;"><button type="button" class="link-btn" onclick="showPanel('teacher-login')">Back to log in</button></p>
       </form>
 
@@ -107,7 +108,7 @@ html.dark-mode .auth-home{color:var(--heading-text)}
         <input id="r-password" type="password" required autocomplete="new-password" placeholder="Choose a new password">
         <p class="field-hint">At least 6 characters, including a capital letter.</p>
         <button class="btn gold" style="width:100%;justify-content:center;" type="submit">Set new password</button>
-        <p class="muted-small" style="text-align:center;margin:8px 0 0;"><a href="login.html?role=teacher">Back to log in</a></p>
+        <p class="muted-small" style="text-align:center;margin:8px 0 0;"><a href="login?role=teacher">Back to log in</a></p>
       </form>
 
       <!-- Teacher signs up, with optional class setup -->
@@ -180,7 +181,7 @@ html.dark-mode .auth-home{color:var(--heading-text)}
         <label for="t-password">Choose a password</label>
         <input id="t-password" type="password" required autocomplete="new-password" placeholder="Choose a password">
         <p class="field-hint">At least 6 characters, including a capital letter.</p>
-        <div class="remember-row" style="margin:14px 0 12px;"><input type="checkbox" id="t-agree" required><label for="t-agree">I have read the <a href="privacy.html" target="_blank" rel="noopener">Privacy Policy</a> and agree to the <a href="terms.html" target="_blank" rel="noopener">Terms of Use</a>.</label></div>
+        <div class="remember-row" style="margin:14px 0 12px;"><input type="checkbox" id="t-agree" required><label for="t-agree">I have read the <a href="privacy" target="_blank" rel="noopener">Privacy Policy</a> and agree to the <a href="terms" target="_blank" rel="noopener">Terms of Use</a>.</label></div>
         <button id="t-signup-submit" class="btn gold" style="width:100%;justify-content:center;" type="submit">Create account &amp; class</button>
       </form>
     </div>
@@ -203,7 +204,7 @@ html.dark-mode .auth-home{color:var(--heading-text)}
           <label for="sl-remember">Remember my username on this device</label>
         </div>
         <button class="btn gold" style="width:100%;justify-content:center;" type="submit">Log in</button>
-        <p class="muted-small" style="text-align:center;margin:10px 0 0;"><a href="help.html#login">Login help</a></p>
+        <p class="muted-small" style="text-align:center;margin:10px 0 0;"><a href="help#login">Login help</a></p>
       </form>
 
       <!-- Student joins a class -->
@@ -228,7 +229,7 @@ html.dark-mode .auth-home{color:var(--heading-text)}
         <label for="s-password">Choose a password</label>
         <input id="s-password" type="password" required autocomplete="new-password" placeholder="Choose a password">
         <p class="field-hint">At least 6 characters, including a capital letter.</p>
-        <div class="remember-row" style="margin:14px 0 12px;"><input type="checkbox" id="s-agree" required><label for="s-agree">I have read the <a href="privacy.html" target="_blank" rel="noopener">Privacy Policy</a> and agree to the <a href="terms.html" target="_blank" rel="noopener">Terms of Use</a>.</label></div>
+        <div class="remember-row" style="margin:14px 0 12px;"><input type="checkbox" id="s-agree" required><label for="s-agree">I have read the <a href="privacy" target="_blank" rel="noopener">Privacy Policy</a> and agree to the <a href="terms" target="_blank" rel="noopener">Terms of Use</a>.</label></div>
         <button class="btn gold" style="width:100%;justify-content:center;" type="submit">Join class</button>
         <p class="muted-small" style="text-align:center;margin-top:10px;">Ask your teacher for the class code.</p>
       </form>
@@ -248,20 +249,20 @@ html.dark-mode .auth-home{color:var(--heading-text)}
 <footer class="site-footer">
   <div class="site-footer-brand">29 World™</div>
   <nav class="site-footer-links" aria-label="Footer">
-    <a href="index.html">Home</a>
-    <a href="index.html">Home</a>
-    <a href="help.html">Help Centre</a>
-    <a href="status.html">Status</a>
-    <a href="index.html#contact">Contact</a>
-    <a href="privacy.html">Privacy Policy</a>
-    <a href="terms.html">Terms of Use</a>
+    <a href="/">Home</a>
+    <a href="/">Home</a>
+    <a href="help">Help Centre</a>
+    <a href="status">Status</a>
+    <a href="/#contact">Contact</a>
+    <a href="privacy">Privacy Policy</a>
+    <a href="terms">Terms of Use</a>
   </nav>
   <div class="site-footer-copy">© 2026 29 World™. All rights reserved.</div>
 </footer>
 
-<script defer src="icons.js?v=38daf39d"></script>
-<script defer src="offline.js?v=5c36136d"></script>
-<script defer src="data-core.js?v=b9791ab3"></script>
+<script defer src="icons.js?v=6679215e"></script>
+<script defer src="offline.js?v=6c8c80d0"></script>
+<script defer src="data-core.js?v=448cb330"></script>
 <script defer src="on-demand.js?v=8865de24"></script>
 <script defer src="base-template-options.js?v=2587ecbb"></script>
 <script defer src="policy-config.js?v=14f39683"></script>
@@ -343,7 +344,7 @@ async function doForgot(e) {
 
 function goToTeacherLogin(email) {
   // Remove a spent recovery link so a refresh returns to the login form.
-  if (t29IsRecoveryLink()) history.replaceState(null, "", "login.html?role=teacher");
+  if (t29IsRecoveryLink()) history.replaceState(null, "", "login?role=teacher");
   showRole("teacher");
   showPanel("teacher-login");
   document.getElementById("l-username").value = email.trim().toLowerCase();
@@ -362,7 +363,7 @@ async function doReset(e) {
       showMsg(res.error, false);
       return false;
     }
-    window.location.href = "teacher-home.html";
+    window.location.href = "teacher-home";
     return false;
   });
 }
@@ -396,7 +397,7 @@ function showMsg(text, ok) {
 function getSafeReturnTo() {
   const rt = new URLSearchParams(window.location.search).get("returnTo");
   if (!rt) return null;
-  return /^[a-zA-Z0-9_-]+\.html(\?[^\s]*)?$/.test(rt) ? rt : null;
+  return /^[a-zA-Z0-9_-]+(\.html)?(\?[^\s]*)?$/.test(rt) ? rt : null;
 }
 
 // Shows the button as busy while a request is in flight (so it can't be
@@ -507,7 +508,7 @@ async function doLoginInner(e) {
   } catch { /* optional autofill must not interrupt a successful sign-in */ }
 
   if (res.applicant) { showJoinStatus(res.applicant); return false; }
-  window.location.href = getSafeReturnTo() || (res.user.role === "teacher" ? "teacher-home.html" : "student.html");
+  window.location.href = getSafeReturnTo() || (res.user.role === "teacher" ? "teacher-home" : "student");
   return false;
 }
 
@@ -581,8 +582,8 @@ async function doTeacherSignupInner(e) {
   const email = document.getElementById("t-email").value.trim();
   const useBaseTemplate = classMode === "create" && startChoice === "base";
   // Prepare the class tools before creating the account, so a failed download can be retried safely.
-  const classScripts = classMode === "later" ? [] : ["data-money.js?v=e241aa70", "data-life.js?v=3f28972a"];
-  if (useBaseTemplate) classScripts.push("data-property.js?v=1e5c8e49", "base-template.js?v=b32e5a64");
+  const classScripts = classMode === "later" ? [] : ["data-money.js?v=fe825fc1", "data-life.js?v=86fef638"];
+  if (useBaseTemplate) classScripts.push("data-property.js?v=da32740c", "base-template.js?v=b32e5a64");
   await Promise.all(classScripts.map(t29LoadScript));
   const res = await createTeacherAndClass(name, username, password, className, {
     title, lastName: last, email, classMode, coTeacherCode, baseTerms: useBaseTemplate ? terms : undefined
@@ -597,7 +598,7 @@ async function doTeacherSignupInner(e) {
   }
   if (typeof t29RecordPolicyAck === "function") t29RecordPolicyAck(username);
   if (res.joinError) alert("Your teacher account was created, but the class couldn't be opened. " + res.joinError + " You can try again from My Classes; you don't need to sign up again.");
-  window.location.href = getSafeReturnTo() || (res.code ? (classMode === "create" ? "teacher.html?welcome=1" : "teacher.html") : "teacher-home.html");
+  window.location.href = getSafeReturnTo() || (res.code ? (classMode === "create" ? "teacher?welcome=1" : "teacher") : "teacher-home");
   return false;
 }
 
@@ -632,13 +633,13 @@ async function doStudentSignupInner(e) {
   const username = document.getElementById("s-username").value.trim();
   const password = document.getElementById("s-password").value;
   if (/\s/.test(username)) { showMsg("Usernames can't have spaces. Try something like sam.lee", false); return false; }
-  await t29LoadScript("data-money.js?v=e241aa70"); // The welcome grant uses the reporting and budget ledger helpers.
+  await t29LoadScript("data-money.js?v=fe825fc1"); // The welcome grant uses the reporting and budget ledger helpers.
   const res = await createStudentAccount(name, username, password, code);
   if (!res.ok) { showMsg(res.error, false); return false; }
   if (typeof t29RecordPolicyAck === "function") t29RecordPolicyAck(username);
   if (res.applicant) { showJoinStatus(res.applicant); return false; }
   setSession(username);
-  window.location.href = "student.html?welcome=1";
+  window.location.href = "student?welcome=1";
   return false;
 }
 
@@ -670,7 +671,7 @@ function showJoinStatus(applicant) {
       stopJoinWatch();
       try { sessionStorage.removeItem(joinStatusKey); } catch { /* no waiting marker to clear */ }
       setSession(user.username, user.sessionVersion);
-      location.replace("student.html?welcome=1");
+      location.replace("student?welcome=1");
     } else paint(user.joinStatus);
   }, () => { document.getElementById("joinStatusText").textContent = "Log in again to check your request when you’re back online."; });
 }
@@ -678,7 +679,7 @@ async function leaveJoinStatus() {
   if (stopJoinWatch) stopJoinWatch();
   try { sessionStorage.removeItem(joinStatusKey); } catch { /* no waiting marker to clear */ }
   await firebase.auth().signOut();
-  location.replace("login.html?role=student");
+  location.replace("login?role=student");
 }
 
 // Open the requested form as soon as the markup exists, including on slow school Wi-Fi.
@@ -714,7 +715,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   if (loginFormBusy) return;
   if (u) {
     try { sessionStorage.removeItem(joinStatusKey); } catch { /* no waiting marker to clear */ }
-    location.replace(getSafeReturnTo() || (u.role === "teacher" ? "teacher-home.html" : "student.html"));
+    location.replace(getSafeReturnTo() || (u.role === "teacher" ? "teacher-home" : "student"));
     return;
   }
   // A reload of the waiting screen should resume the signed-in student's request.
@@ -727,7 +728,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       else if (profile.role === "student") {
         try { sessionStorage.removeItem(joinStatusKey); } catch { /* no waiting marker to clear */ }
         setSession(profile.username, profile.sessionVersion);
-        location.replace("student.html?welcome=1");
+        location.replace("student?welcome=1");
       }
     }
   }

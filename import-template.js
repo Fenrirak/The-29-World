@@ -43,8 +43,8 @@ async function _init() {
   if (!u) {
     // Send the visitor to log in (or sign up), then straight back here —
     // see getSafeReturnTo()/doLogin() in login.html.
-    const returnTo = encodeURIComponent("import-template.html?token=" + TOKEN);
-    window.location.href = "login.html?role=teacher&returnTo=" + returnTo;
+    const returnTo = encodeURIComponent("import-template?token=" + TOKEN);
+    window.location.href = "login?role=teacher&returnTo=" + returnTo;
     return;
   }
   CURRENT = u;
@@ -96,7 +96,7 @@ async function submitImport(e) {
       return false;
     }
     try { sessionStorage.setItem("t29-class-opened", "1"); } catch { /* the class was already created */ }
-    window.location.href = "teacher.html";
+    window.location.href = "teacher";
   } catch (err) {
     console.error("import failed", err.code, err.message, err);
     showErr(err && err.code === "permission-denied"

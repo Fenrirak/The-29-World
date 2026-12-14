@@ -38,7 +38,7 @@ async function init() {
   IS_TEACHER = u.role === "teacher";
   CLASS_CODE = u.classCode;
   document.getElementById("whoami").textContent = t29DisplayName(u);
-  document.getElementById("navHome").href = IS_TEACHER ? "teacher.html" : "student.html";
+  document.getElementById("navHome").href = IS_TEACHER ? "teacher" : "student";
   document.getElementById("navHomeLabel").textContent = "Dashboard";
   document.getElementById("teacherPanel").classList.toggle("hidden", !IS_TEACHER);
   document.getElementById("studentView").classList.toggle("hidden", IS_TEACHER);
@@ -606,7 +606,7 @@ function closeFamilyModal() {
   hideFamilyDialog(document.getElementById("familyModal"));
 }
 
-const FAMILY_LINK_EXPLAINER = `<p class="muted-small">Anyone with the link can view a read-only report summary without signing in. Classmates can read the link identifier through the current access rules. See the <a href="privacy.html#sharing" target="_blank" rel="noopener">Privacy Policy</a> for details.</p>`;
+const FAMILY_LINK_EXPLAINER = `<p class="muted-small">Anyone with the link can view a read-only report summary without signing in. Classmates can read the link identifier through the current access rules. See the <a href="privacy#sharing" target="_blank" rel="noopener">Privacy Policy</a> for details.</p>`;
 
 function familyLinkBoxHtml(url, username) {
   return `

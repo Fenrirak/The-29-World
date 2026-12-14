@@ -100,7 +100,7 @@ async function init() {
   // (wage tax on Jobs, property / transport tax on those pages, savings
   // interest tax on Bank, winnings tax on Gambling). This page is where the
   // teacher sets the rates.
-  if (u.role !== "teacher") { location.replace("student.html"); return; }
+  if (u.role !== "teacher") { location.replace("student"); return; }
   document.getElementById("taxGrid").addEventListener("input", () => { dirty = true; });
   document.getElementById("whoami").textContent = t29DisplayName(u);
   document.getElementById("teacherPanel").classList.remove("hidden");

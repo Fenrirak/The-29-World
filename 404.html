@@ -32,13 +32,13 @@ p{margin:0 0 28px;color:var(--muted);line-height:1.5}
   <h1>Page not found</h1>
   <p>This page doesn’t exist, or it has been moved. Check the link, or head back to 29 World™.</p>
   <div class="actions">
-    <a class="btn" href="index.html">Go to home</a>
+    <a class="btn" href="/">Go to home</a>
     <button class="btn secondary" type="button" id="back">Go back</button>
   </div>
 </main>
 <script>
 document.getElementById('back').addEventListener('click', function () {
-  if (history.length > 1) history.back(); else location.href = 'index.html';
+  if (history.length > 1) history.back(); else location.href = '/';
 });
 </script>
 </body>

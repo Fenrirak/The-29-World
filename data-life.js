@@ -134,7 +134,7 @@ async function updateJob(classCode, jobId, updates) {
       if (!parts.length) return;
       const wageUp = oldT && newT && Number(newT.wage) > Number(oldT.wage), wageDown = oldT && newT && Number(newT.wage) < Number(oldT.wage);
       out.push({ to: s.username, icon: "briefcase", tone: wageUp ? "mint" : (wageDown ? "coral" : "gold"),
-        title: `Your teacher changed your job: ${after.title}`, body: parts.join("; ") + ".", href: "jobs.html" });
+        title: `Your teacher changed your job: ${after.title}`, body: parts.join("; ") + ".", href: "jobs" });
     });
     await t29NotifyStudents(classCode, out);
   }
@@ -169,7 +169,7 @@ async function removeJob(classCode, jobId) {
   const lost = removed.filter(Boolean);
   if (lost.length) {
     await t29NotifyStudents(classCode, { to: lost.map(s => s.username), icon: "briefcase", tone: "coral",
-      title: `Your teacher removed the job ${removedTitle || "you had"}`, body: "You don't have a job right now. Check the Jobs page to apply for another one.", href: "jobs.html" });
+      title: `Your teacher removed the job ${removedTitle || "you had"}`, body: "You don't have a job right now. Check the Jobs page to apply for another one.", href: "jobs" });
   }
 }
 async function assignJob(studentUser, jobId, classCode) {
@@ -199,10 +199,10 @@ async function assignJob(studentUser, jobId, classCode) {
       const tier = job.tiers[0];
       await t29NotifyStudents(cc, { to: studentUser, icon: "briefcase", tone: "mint",
         title: `Your teacher gave you a job: ${job ? job.title : "a new job"}`,
-        body: tier ? `You start as ${tier.name}, earning ${fmtMoney(tier.wage)} per pay.` : "Check the Jobs page for the details.", href: "jobs.html" });
+        body: tier ? `You start as ${tier.name}, earning ${fmtMoney(tier.wage)} per pay.` : "Check the Jobs page for the details.", href: "jobs" });
     } else {
       await t29NotifyStudents(cc, { to: studentUser, icon: "briefcase", tone: "coral",
-        title: "Your teacher took you off your job", body: oldJob ? `You no longer work as ${oldJob.title}.` : "You no longer have a job.", href: "jobs.html" });
+        title: "Your teacher took you off your job", body: oldJob ? `You no longer work as ${oldJob.title}.` : "You no longer have a job.", href: "jobs" });
     }
   }
 }
@@ -247,7 +247,7 @@ async function approveApplication(classCode, appId) {
     await t29NotifyStudents(classCode, { to: studentUser, icon: "briefcase", tone: "mint",
       title: `Your teacher approved your job application: ${job.title}`,
       body: `You start as ${tier.name}, earning ${fmtMoney(tier.wage)} per pay.` +
-        (loanEntry ? ` Your ${fmtMoney(loanEntry.amount)} student loan is in Loans.` : ""), href: "jobs.html" });
+        (loanEntry ? ` Your ${fmtMoney(loanEntry.amount)} student loan is in Loans.` : ""), href: "jobs" });
   }
 }
 async function declineApplication(classCode, appId) {
@@ -267,7 +267,7 @@ async function declineApplication(classCode, appId) {
   if (declined) {
     await t29NotifyStudents(classCode, { to: declined.user, icon: "briefcase", tone: "coral",
       title: `Your teacher declined your job application${declined.title ? `: ${declined.title}` : ""}`,
-      body: "You can apply for a different job on the Jobs page.", href: "jobs.html" });
+      body: "You can apply for a different job on the Jobs page.", href: "jobs" });
   }
 }
 
@@ -303,7 +303,7 @@ async function setStudentJobTier(classCode, username, tierId) {
   if (result.ok && !result.unchanged && !result.isPromotion) {
     await t29NotifyStudents(classCode, { to: username, icon: "briefcase", tone: "coral",
       title: `Your teacher moved you down to ${result.tier.name} (${result.jobTitle})`,
-      body: `Your wage is now ${fmtMoney(result.tier.wage)} (was ${fmtMoney(result.oldWage)}).`, href: "jobs.html" });
+      body: `Your wage is now ${fmtMoney(result.tier.wage)} (was ${fmtMoney(result.oldWage)}).`, href: "jobs" });
   }
   return result;
 }
@@ -448,7 +448,7 @@ async function cancelPendingPromotion(username) {
     const { classCode, promo } = withdrawn;
     await t29NotifyStudents(classCode, { to: username, icon: "briefcase", tone: "coral",
       title: "Your teacher withdrew your promotion offer",
-      body: `The offer to become ${promo.tierName || "the next tier"}${promo.jobTitle ? ` (${promo.jobTitle})` : ""} is no longer available.`, href: "jobs.html" });
+      body: `The offer to become ${promo.tierName || "the next tier"}${promo.jobTitle ? ` (${promo.jobTitle})` : ""} is no longer available.`, href: "jobs" });
   }
   return { ok: true };
 }
@@ -518,7 +518,7 @@ async function removeVehicle(classCode, vehId, expectedOwners) {
   });
   if (gone && gone.owners.length) {
     await t29NotifyStudents(classCode, { to: gone.owners, icon: "car", tone: "coral",
-      title: `Your teacher removed the vehicle ${gone.name}`, body: "It is no longer in your belongings. Check with your teacher if you expected a refund.", href: "transport.html" });
+      title: `Your teacher removed the vehicle ${gone.name}`, body: "It is no longer in your belongings. Check with your teacher if you expected a refund.", href: "transport" });
   }
 }
 async function updateVehicle(classCode, vehId, updates, expected) {
@@ -552,7 +552,7 @@ async function updateVehicle(classCode, vehId, updates, expected) {
     if (after.offset !== before.offset) parts.push(`public transport offset ${before.offset}% → ${after.offset}%`);
     if (parts.length) {
       await t29NotifyStudents(classCode, { to: before.owners, icon: "car", tone: "gold",
-        title: `Your teacher changed your vehicle: ${before.name}`, body: parts.join("; ") + ".", href: "transport.html" });
+        title: `Your teacher changed your vehicle: ${before.name}`, body: parts.join("; ") + ".", href: "transport" });
     }
   }
 }
@@ -708,7 +708,7 @@ async function revokeTruckLicence(username) {
   await usersCol().doc(username).update({ truckLicence: false });
   if (stu && stu.classCode && stu.truckLicence) {
     await t29NotifyStudents(stu.classCode, { to: username, icon: "car", tone: "coral",
-      title: "Your teacher took away your truck licence", body: "You can't drive trucks until you get a licence again.", href: "transport.html" });
+      title: "Your teacher took away your truck licence", body: "You can't drive trucks until you get a licence again.", href: "transport" });
   }
   return true;
 }
@@ -736,7 +736,7 @@ async function setSellBackRates(classCode, rates) {
     ((oldCls && oldCls.vehicles) || []).filter(v => normalizeVehicleType(v.type) === type).forEach(v => (v.owners || []).forEach(u => owners.push(u)));
     out.push({ to: owners, icon: "car", tone: clean[type] > was ? "mint" : "coral",
       title: `Your teacher changed the sell-back rate for ${type === "bike" ? "bikes" : type + "s"}`,
-      body: `Selling one back now returns ${Math.round(clean[type] * 100)}% of its price (was ${Math.round(was * 100)}%).`, href: "transport.html" });
+      body: `Selling one back now returns ${Math.round(clean[type] * 100)}% of its price (was ${Math.round(was * 100)}%).`, href: "transport" });
   });
   await t29NotifyStudents(classCode, out);
   return clean;
@@ -833,9 +833,9 @@ async function setTransportSettings(classCode, amount, description, day) {
   const notices = [];
   if (before.amount !== amount) notices.push({ to: "all", icon: "car", tone: amount > before.amount ? "coral" : "mint",
     title: "Your teacher changed the weekly public transport fee",
-    body: `It is now ${fmtMoney(amount)} a week (was ${fmtMoney(before.amount)}).`, href: "transport.html" });
+    body: `It is now ${fmtMoney(amount)} a week (was ${fmtMoney(before.amount)}).`, href: "transport" });
   if (before.day !== day) notices.push({ to: "all", icon: "car", tone: "gold",
-    title: "Your teacher changed the transport payment day", body: `Transport expenses are now paid on ${day} (was ${before.day}).`, href: "transport.html" });
+    title: "Your teacher changed the transport payment day", body: `Transport expenses are now paid on ${day} (was ${before.day}).`, href: "transport" });
   await t29NotifyStudents(classCode, notices);
   return clean;
 }
@@ -869,7 +869,7 @@ async function setPublicTransportFeeOverrides(classCode, changes) {
       const affected = await t29StudentsWhere(classCode, s => (s.lifeItems || []).some(it => ids.includes(it.templateId)));
       await t29NotifyStudents(classCode, { to: affected, icon: "car", tone: "gold",
         title: "Your teacher changed your public transport fee",
-        body: `The fee that goes with one of your life events was changed${flat ? ` (the usual fee is ${fmtMoney(flat)} a week)` : ""}. Check the Transport page for what you owe.`, href: "transport.html" });
+        body: `The fee that goes with one of your life events was changed${flat ? ` (the usual fee is ${fmtMoney(flat)} a week)` : ""}. Check the Transport page for what you owe.`, href: "transport" });
     } catch (error) { console.warn("Could not send transport fee notices", error); }
   }
   return clean;
@@ -1060,7 +1060,7 @@ async function resolveTransportOverdue(classCode, username) {
   }
   if (resolved) {
     await t29NotifyStudents(classCode, { to: username, icon: "car", tone: "mint",
-      title: "Your teacher cleared your overdue transport payment", body: "No money was taken from you for that payment.", href: "transport.html" });
+      title: "Your teacher cleared your overdue transport payment", body: "No money was taken from you for that payment.", href: "transport" });
   }
   return { ok: resolved };
 }
@@ -1527,7 +1527,7 @@ async function addInsurancePlan(classCode, plan) {
   if (added) {
     await t29NotifyStudents(classCode, { to: "all", icon: "shield", tone: "navy",
       title: `Your teacher added a new insurance plan: ${added.name}`,
-      body: `${fmtMoney(added.price)} per week, with a ${fmtMoney(added.excess)} excess. See it on the Insurance page.`, href: "insurance.html" });
+      body: `${fmtMoney(added.price)} per week, with a ${fmtMoney(added.excess)} excess. See it on the Insurance page.`, href: "insurance" });
   }
   return added;
 }
@@ -1551,7 +1551,7 @@ async function removeInsurancePlan(classCode, planId, expected) {
     const subs = await t29StudentsWhere(classCode, s => (s.insurance || []).includes(planId));
     await t29NotifyStudents(classCode, { to: subs, icon: "shield", tone: "coral",
       title: `Your teacher removed the insurance plan ${gone}`,
-      body: "You are no longer covered by it. Review any recurring payment you set up for it in Bank.", href: "insurance.html" });
+      body: "You are no longer covered by it. Review any recurring payment you set up for it in Bank.", href: "insurance" });
   }
 }
 async function editInsurancePlan(classCode, planId, plan, expected) {
@@ -1587,7 +1587,7 @@ async function editInsurancePlan(classCode, planId, plan, expected) {
       await t29NotifyStudents(classCode, { to: subs, icon: "shield", tone: after.price === (Number(before.price) || 0) ? "gold" : (priceUp ? "coral" : "mint"),
         title: `Your teacher changed your insurance plan: ${before.name}`,
         body: parts.join("; ") + (after.price !== (Number(before.price) || 0) ? ". Review any recurring payment you set up in Bank." : "."),
-        href: "insurance.html" });
+        href: "insurance" });
     }
   }
   return after;
@@ -1621,7 +1621,7 @@ async function renameInsuranceCompany(classCode, companyId, name, expectedName) 
   if (ids.length) {
     const subs = await t29StudentsWhere(classCode, s => (s.insurance || []).some(id => ids.includes(id)));
     await t29NotifyStudents(classCode, { to: subs, icon: "shield", tone: "gold",
-      title: "Your teacher renamed your insurance company", body: `${oldName || "It"} is now called ${clean}.`, href: "insurance.html" });
+      title: "Your teacher renamed your insurance company", body: `${oldName || "It"} is now called ${clean}.`, href: "insurance" });
   }
 }
 // Removes a company and every plan under it (same as removing each plan).
@@ -1646,7 +1646,7 @@ async function removeInsuranceCompany(classCode, companyId, expectedPlanIds) {
     const subs = await t29StudentsWhere(classCode, s => (s.insurance || []).some(id => ids.includes(id)));
     await t29NotifyStudents(classCode, { to: subs, icon: "shield", tone: "coral",
       title: `Your teacher removed the insurance company ${removed[0].company || ""}`.trim(),
-      body: "You are no longer covered by its plans. Review any recurring payments you set up for them in Bank.", href: "insurance.html" });
+      body: "You are no longer covered by its plans. Review any recurring payments you set up for them in Bank.", href: "insurance" });
   }
 }
 
@@ -1901,7 +1901,7 @@ async function addSideHustle(classCode, hustle) {
     t.update(classRef, { sideHustles: cls.sideHustles });
   });
   await t29NotifyStudents(classCode, { to: "all", icon: "briefcase", tone: "navy",
-    title: `Your teacher added a new side hustle: ${hustle.name}`, body: "Have a look on your dashboard to see what it pays.", href: "student.html" });
+    title: `Your teacher added a new side hustle: ${hustle.name}`, body: "Have a look on your dashboard to see what it pays.", href: "student" });
 }
 // Teacher: add several side hustles at once (the recommended set). One notification for the lot.
 async function addSideHustles(classCode, hustles) {
@@ -1920,7 +1920,7 @@ async function addSideHustles(classCode, hustles) {
   });
   await t29NotifyStudents(classCode, { to: "all", icon: "briefcase", tone: "navy",
     title: list.length === 1 ? `Your teacher added a new side hustle: ${list[0].name}` : `Your teacher added ${list.length} new side hustles`,
-    body: "Have a look on your dashboard to see what they pay.", href: "student.html" });
+    body: "Have a look on your dashboard to see what they pay.", href: "student" });
   return { ok: true, count: list.length };
 }
 async function editSideHustle(classCode, hustleId, hustle) {
@@ -1958,7 +1958,7 @@ async function editSideHustle(classCode, hustleId, hustle) {
       if (!parts.length) return;
       const delta = (b - a) + (sb - sa);
       out.push({ to: s.username, icon: "briefcase", tone: delta > 0 ? "mint" : (delta < 0 ? "coral" : "gold"),
-        title: `Your teacher changed your side hustle: ${before.name}`, body: parts.join("; ") + ".", href: "student.html" });
+        title: `Your teacher changed your side hustle: ${before.name}`, body: parts.join("; ") + ".", href: "student" });
     });
     await t29NotifyStudents(classCode, out);
   }
@@ -1979,7 +1979,7 @@ async function removeSideHustle(classCode, hustleId) {
   if (gone) {
     const doers = await t29StudentsWhere(classCode, s => s.sideHustle && s.sideHustle.hustleId === hustleId);
     await t29NotifyStudents(classCode, { to: doers, icon: "briefcase", tone: "coral",
-      title: `Your teacher removed the side hustle ${gone}`, body: "You can't check in for it any more. Pick another side hustle from your dashboard.", href: "student.html" });
+      title: `Your teacher removed the side hustle ${gone}`, body: "You can't check in for it any more. Pick another side hustle from your dashboard.", href: "student" });
   }
 }
 
@@ -2063,7 +2063,7 @@ async function approveSideHustleChange(username, classCode) {
   const hustle = cls && (cls.sideHustles || []).find(h => h.id === req.hustleId);
   await t29NotifyStudents(classCode, { to: username, icon: "briefcase", tone: "mint",
     title: "Your teacher approved your side hustle change",
-    body: `You now do ${hustle ? hustle.name : "your new side hustle"}, checking in at ${hourLabel(req.checkinHour)}.`, href: "student.html" });
+    body: `You now do ${hustle ? hustle.name : "your new side hustle"}, checking in at ${hourLabel(req.checkinHour)}.`, href: "student" });
   return { ok: true };
 }
 
@@ -2324,7 +2324,7 @@ async function updateStoreItem(classCode, itemId, item, expected) {
         const owners = await t29StudentsWhere(classCode, s => (s.storeItems || []).includes(itemId));
         const priceUp = after.price > before.price;
         await t29NotifyStudents(classCode, { to: owners, icon: "cart", tone: after.price === before.price ? "gold" : (priceUp ? "mint" : "coral"),
-          title: `Your teacher changed ${before.name}, which you own`, body: parts.join("; ") + ".", href: "store.html" });
+          title: `Your teacher changed ${before.name}, which you own`, body: parts.join("; ") + ".", href: "store" });
       } catch (error) { console.warn("Store change notice could not be sent", error); }
     }
   }
@@ -2353,7 +2353,7 @@ async function removeStoreItem(classCode, itemId, expected) {
       const owners = await t29StudentsWhere(classCode, s => (s.storeItems || []).includes(itemId));
       await t29NotifyStudents(classCode, { to: owners, icon: "cart", tone: "gold",
         title: `Your teacher removed ${gone} from the store`,
-        body: "You still own the one you bought, but nobody can buy it any more.", href: "store.html" });
+        body: "You still own the one you bought, but nobody can buy it any more.", href: "store" });
     } catch (error) { console.warn("Store removal notice could not be sent", error); }
   }
 }
@@ -2651,7 +2651,7 @@ async function giveFreeStoreItem(classCode, username, itemId) {
     return { ok: false, error: "Something went wrong. Please try again." };
   }
   await t29NotifyStudents(classCode, { to: username, icon: "cart", tone: "mint",
-    title: `Your teacher gave you ${itemName} for free`, body: "It is now in your belongings.", href: "store.html" });
+    title: `Your teacher gave you ${itemName} for free`, body: "It is now in your belongings.", href: "store" });
   return { ok: true };
 }
 
@@ -2984,7 +2984,7 @@ async function updateLifeItem(classCode, itemId, item) {
     if (parts.length) {
       const holders = students.filter(s => (s.lifeItems || []).some(it => it.templateId === itemId) && !failed.includes(s.name || s.username)).map(s => s.username);
       await t29NotifyStudents(classCode, { to: holders, icon: "star", tone: "gold",
-        title: `Your teacher changed your life event: ${before.name}`, body: parts.join("; ") + ".", href: "life.html" });
+        title: `Your teacher changed your life event: ${before.name}`, body: parts.join("; ") + ".", href: "life" });
     }
   }
   return { ok: true, updated, failed };
@@ -3046,7 +3046,7 @@ async function grantLifeItem(classCode, username, templateId, teacherUsername) {
     const gp = lifeBenefitChangeParts({}, sanitizeLifeBenefits(tmpl.benefits)).map(s => s.replace(/ 0%? → /, " ").replace(/^(.*?) \$0\.00 → /, "$1 "));
     await t29NotifyStudents(classCode, { to: username, icon: "star", tone: "mint",
       title: `Your teacher gave you a life event: ${tmpl.name}`,
-      body: (gp.length ? gp.join("; ") + "." : (tmpl.description || "Check the Life page for the details.")), href: "life.html" });
+      body: (gp.length ? gp.join("; ") + "." : (tmpl.description || "Check the Life page for the details.")), href: "life" });
   }
   return { ok: true };
 }
@@ -3070,7 +3070,7 @@ async function revokeLifeItem(classCode, username, grantId) {
   });
   if (item) {
     await t29NotifyStudents(classCode, { to: username, icon: "star", tone: "coral",
-      title: `Your teacher removed your life event: ${item.name}`, body: "Its benefits no longer apply to you.", href: "life.html" });
+      title: `Your teacher removed your life event: ${item.name}`, body: "Its benefits no longer apply to you.", href: "life" });
   }
   return { ok: true };
 }
@@ -3386,7 +3386,7 @@ async function setStudentsSeeAllEvents(classCode, on) {
   if (changed && want) {
     await t29NotifyStudents(classCode, { to: "all", icon: "eye", tone: "mint",
       title: "You can now see every possible event",
-      body: "Open Events to browse all the random and big events that can happen in your class.", href: "events.html" });
+      body: "Open Events to browse all the random and big events that can happen in your class.", href: "events" });
   }
   return { ok: true, changed };
 }
@@ -4406,7 +4406,7 @@ async function saveLifestyleConfig(classCode, config) {
   if (strip(oldCfg) !== strip(config)) {
     await t29NotifyStudents(classCode, { to: "all", icon: "star", tone: "gold",
       title: "Your teacher changed how your lifestyle rating is worked out",
-      body: "Your rating may go up or down. Check the Life page to see where you are now.", href: "life.html" });
+      body: "Your rating may go up or down. Check the Life page to see where you are now.", href: "life" });
   }
 }
 // thresholds: array of { min, max, label, minNetWorth, minPropertyComfort,
@@ -4440,7 +4440,7 @@ async function saveLifestyleThresholds(classCode, thresholds) {
   if (JSON.stringify(oldTh) !== JSON.stringify(clean)) {
     await t29NotifyStudents(classCode, { to: "all", icon: "star", tone: "gold",
       title: "Your teacher changed the lifestyle levels",
-      body: clean.length ? `The levels are now: ${clean.map(x => `${x.label} from ${x.min}`).join(", ")}.` : "The lifestyle levels were cleared.", href: "life.html" });
+      body: clean.length ? `The levels are now: ${clean.map(x => `${x.label} from ${x.min}`).join(", ")}.` : "The lifestyle levels were cleared.", href: "life" });
   }
 }
 // Does a student meet a given band's extra requirements? `stats` is
@@ -4797,7 +4797,7 @@ async function setLifestyleOverride(username, score) {
   await usersCol().doc(username).update({ lifestyleOverride: clamped });
   if (stu && stu.classCode) {
     await t29NotifyStudents(stu.classCode, { to: username, icon: "star", tone: "gold",
-      title: `Your teacher set your lifestyle rating to ${clamped}`, body: "It stays at this number until your teacher removes it.", href: "life.html" });
+      title: `Your teacher set your lifestyle rating to ${clamped}`, body: "It stays at this number until your teacher removes it.", href: "life" });
   }
   return { ok: true };
 }
@@ -4806,7 +4806,7 @@ async function clearLifestyleOverride(username) {
   await usersCol().doc(username).update({ lifestyleOverride: null });
   if (stu && stu.classCode && stu.lifestyleOverride !== null && stu.lifestyleOverride !== undefined) {
     await t29NotifyStudents(stu.classCode, { to: username, icon: "star", tone: "gold",
-      title: "Your teacher removed your fixed lifestyle rating", body: "Your rating is worked out from what you own and do again.", href: "life.html" });
+      title: "Your teacher removed your fixed lifestyle rating", body: "Your rating is worked out from what you own and do again.", href: "life" });
   }
   return { ok: true };
 }
@@ -4853,7 +4853,7 @@ async function saveLifestyleLock(classCode, threshold, modules) {
     const names = clean.modules.map(k => (LIFESTYLE_LOCKABLE_MODULES.find(x => x.key === k) || {}).label || k);
     await t29NotifyStudents(classCode, { to: "all", icon: "lock", tone: "gold",
       title: "Your teacher changed the lifestyle locks",
-      body: clean.modules.length && clean.threshold > 0 ? `You need a lifestyle rating of ${clean.threshold} to use: ${names.join(", ")}.` : "No pages are locked by lifestyle rating any more.", href: "life.html" });
+      body: clean.modules.length && clean.threshold > 0 ? `You need a lifestyle rating of ${clean.threshold} to use: ${names.join(", ")}.` : "No pages are locked by lifestyle rating any more.", href: "life" });
   }
   return clean;
 }
@@ -4990,7 +4990,7 @@ const MODULE_LOCK_MESSAGE = {
    them as a popup the moment they open a module that needs one — so
    neither earns a permanent tab in a nav bar that is already full.
    Removed rather than hidden so fitTopbar() measures the real row. */
-const NAV_TEACHER_ONLY = ["reports.html", "quizzes.html", "tax.html", "worksheets.html"];
+const NAV_TEACHER_ONLY = ["reports", "quizzes", "tax", "worksheets"];
 function applyNavRoleVisibility(role) {
   if (role === "teacher") {
     // The budget tab is "Budget" for students but a class-wide overview
@@ -5143,7 +5143,7 @@ async function setQuizGateEnabled(classCode, enabled) {
   if (wasOn !== !!enabled) {
     await t29NotifyStudents(classCode, { to: "all", icon: "lock", tone: "gold",
       title: enabled ? "Your teacher turned quiz locks on" : "Your teacher turned quiz locks off",
-      body: enabled ? "Some pages may need a passed quiz before you can use them." : "Quizzes no longer lock any pages.", href: "quizzes.html" });
+      body: enabled ? "Some pages may need a passed quiz before you can use them." : "Quizzes no longer lock any pages.", href: "quizzes" });
   }
   return !!enabled;
 }
@@ -5239,10 +5239,10 @@ async function remindQuizStudents(classCode, quizId) {
   await t29NotifyStudents(classCode, { to: todo, icon: "quiz", tone: "coral",
     title: `Reminder: pass the quiz "${q.title}"`,
     body: q.deadline ? `It was due ${quizDeadlineLabel(q.deadline)}.${label ? " " + label + " stays locked until you pass." : ""}` : (label ? label + " stays locked until you pass." : ""),
-    href: label ? (LIFESTYLE_NAV_HREF[q.moduleKey] || "student.html") : "student.html#practiceQuizzes" });
+    href: label ? (LIFESTYLE_NAV_HREF[q.moduleKey] || "student") : "student#practiceQuizzes" });
   return { ok: true, count: todo.length };
 }
-const LIFESTYLE_NAV_HREF = { bank: "bank.html", budget: "budget.html", termdeposit: "termdeposit.html", kiwisaver: "kiwisaver.html", loan: "loan.html", market: "market.html", store: "store.html", jobs: "jobs.html", transport: "transport.html", property: "property.html", insurance: "insurance.html", bigevents: "events.html", life: "life.html", gambling: "gambling.html", marketplace: "marketplace.html", sidehustle: "student.html" };
+const LIFESTYLE_NAV_HREF = { bank: "bank", budget: "budget", termdeposit: "termdeposit", kiwisaver: "kiwisaver", loan: "loan", market: "market", store: "store", jobs: "jobs", transport: "transport", property: "property", insurance: "insurance", bigevents: "events", life: "life", gambling: "gambling", marketplace: "marketplace", sidehustle: "student" };
 
 // Teacher: add several quizzes at once (the recommended set).
 async function addQuizzes(classCode, quizzes) {
@@ -5377,7 +5377,7 @@ async function resetQuizResult(username, quizId) {
     const q = cls && (cls.quizzes || []).find(x => x.id === quizId);
     await t29NotifyStudents(classCode, { to: username, icon: "star", tone: "gold",
       title: `Your teacher reset your result for the quiz${q ? ": " + q.title : ""}`, body: "You can take it again.",
-      href: q && quizModuleKey(q) ? LIFESTYLE_NAV_HREF[q.moduleKey] : "student.html#practiceQuizzes" });
+      href: q && quizModuleKey(q) ? LIFESTYLE_NAV_HREF[q.moduleKey] : "student#practiceQuizzes" });
   }
   return { ok: true };
 }

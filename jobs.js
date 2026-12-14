@@ -34,7 +34,7 @@ async function init() {
   CLASS_CODE = u.classCode;
   IS_TEACHER = u.role === "teacher";
   document.getElementById("whoami").textContent = t29DisplayName(u);
-  document.getElementById("navHome").href       = IS_TEACHER ? "teacher.html" : "student.html";
+  document.getElementById("navHome").href       = IS_TEACHER ? "teacher" : "student";
   document.getElementById("navHomeLabel").textContent = "Dashboard";
   paintChrome();
 
@@ -429,7 +429,7 @@ function renderJobLoanField(prefix, amount = 0) {
         <label for="${input}">Training cost ($)</label>
         <input id="${input}" data-enter="${prefix === "add" ? "addJobBtn" : "saveEditBtn"}" type="number" min="0.01" step="0.01"
           aria-describedby="${input}Help" ${amount ? `value="${amount}"` : "disabled"}>
-        <p id="${input}Help" class="muted-small">Students agree when they apply. When hired, they borrow this amount at 0% interest and repay it through wages above your <a href="loan.html#studentLoanSettings">class repayment threshold</a>.</p>
+        <p id="${input}Help" class="muted-small">Students agree when they apply. When hired, they borrow this amount at 0% interest and repay it through wages above your <a href="loan#studentLoanSettings">class repayment threshold</a>.</p>
       </div>
     </div>`;
 }
@@ -1100,7 +1100,7 @@ function applyForJob(jobId) {
     loanNote.innerHTML = `<strong>${fmtMoney(amount)} student loan · 0% interest</strong>
       <p class="muted-small">${auto ? "The loan opens when you start." : "The loan opens only if your teacher approves."} It pays for your training directly. Your cash balance stays the same.</p>
       <p class="muted-small">Pay day puts 12% of gross wages above ${fmtMoney(studentLoanThreshold(cls))} towards your student loans, even if you change jobs. At full starting pay, the estimated deduction is ${fmtMoney(estimate)} per pay day.</p>
-      ${blocked ? `<p class="error-msg">${escapeHtml(blocked)} <a href="loan.html">View your loans</a></p>` : ""}`;
+      ${blocked ? `<p class="error-msg">${escapeHtml(blocked)} <a href="loan">View your loans</a></p>` : ""}`;
   }
   const submit = document.getElementById("submitApplyBtn");
   submit.textContent = amount ? (auto ? "Borrow and start job" : "Agree to borrow and apply") : (auto ? "Apply and start job" : "Submit application");

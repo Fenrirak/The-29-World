@@ -11,12 +11,12 @@
    (so the ?v=hash names always match), and everything else is cached as it is used.
    To wipe every old cache, change CACHE below. */
 const CACHE_PREFIX = "t29-shell:" + self.registration.scope + ":";
-const CACHE = CACHE_PREFIX + "1";
+const CACHE = CACHE_PREFIX + "2";
 const OFFLINE_URL = "offline.html";
 // Pages (and everything they load) saved at install. Other pages cache the first time they are opened.
 // The offline page keeps its palette inline so it can render from this cache without a stylesheet request.
-const CORE_PAGES = ["index.html", "login.html", "student.html", "teacher-home.html", "teacher.html", "help.html", OFFLINE_URL,
-  "bank.html", "market.html", "loan.html", "transport.html", "property.html", "store.html", "marketplace.html"];
+const CORE_PAGES = ["./", "login", "student", "teacher-home", "teacher", "help", OFFLINE_URL,
+  "bank", "market", "loan", "transport", "property", "store", "marketplace"];
 const NAV_TIMEOUT_MS = 4000;
 const UNCACHED_NAV_TIMEOUT_MS = 12000;
 
@@ -50,7 +50,8 @@ self.addEventListener("activate", e => e.waitUntil((async () => {
 function pageKey(u) {
   const url = new URL(u, self.registration.scope);
   let p = url.pathname;
-  if (p.endsWith("/")) p += "index.html";
+  if (p.endsWith("/")) p += "index";
+  p = p.replace(/\.html$/i, "");
   return url.origin + p;
 }
 function isSdkUrl(url) {
@@ -69,7 +70,7 @@ function canCache(res, key) {
   const type = (res.headers.get("Content-Type") || "").split(";", 1)[0].trim().toLowerCase();
   if (path.endsWith(".js")) return /^(application|text)\/(x-)?(java|ecma)script(1\.[0-5])?$/.test(type);
   if (path.endsWith(".css")) return type === "text/css";
-  if (path.endsWith(".html")) return type === "text/html" || type === "application/xhtml+xml";
+  if (path.endsWith(".html") || !/\.[a-z0-9]+$/.test(path)) return type === "text/html" || type === "application/xhtml+xml";
   if (path.endsWith(".json")) return type === "application/json" || type === "application/manifest+json";
   if (path.endsWith(".woff2")) return type === "font/woff2" || /^(application\/)(x-)?font-woff2?$/.test(type) || type === "application/octet-stream";
   return /\.(png|ico|jpe?g|webp)$/.test(path) && type.startsWith("image/");
@@ -230,7 +231,7 @@ self.addEventListener("fetch", e => {
   if (!isSdk && !inScope(url)) return;
   if (sameOrigin && /\/notif-sw\.js$/.test(url.pathname)) return;
   if (req.mode === "navigate") {
-    if (url.pathname.endsWith("/") || /\.html$/i.test(url.pathname)) {
+    if (url.pathname.endsWith("/") || /\.html$/i.test(url.pathname) || !/\.[a-z0-9]+$/i.test(url.pathname)) {
       e.respondWith(pageFirstNetwork(e));
     }
     return;

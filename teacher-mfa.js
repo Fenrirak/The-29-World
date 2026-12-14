@@ -139,7 +139,7 @@ async function securityDialog(initialStep) {
   });
 }
 
-const supportLink = `<a href="index.html#contact" target="_blank" rel="noopener">Contact support</a>`;
+const supportLink = `<a href="/#contact" target="_blank" rel="noopener">Contact support</a>`;
 const codeField = `<label for="t29-auth-code">Six-digit code</label>
   <input id="t29-auth-code" class="t29-security-code" name="code" inputmode="numeric" autocomplete="one-time-code"
     type="text" pattern="[0-9]{6}" minlength="6" spellcheck="false" aria-describedby="t29-code-hint" required>

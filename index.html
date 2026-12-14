@@ -2,15 +2,16 @@
 <html lang="en-NZ">
 <head>
   <meta charset="utf-8">
+<script>/* clean URLs: show /page instead of /page.html */(function(){var p=location.pathname;if(/\.html$/i.test(p)){try{history.replaceState(null,"",p.replace(/(^|\/)index\.html$/i,"$1").replace(/\.html$/i,"")+location.search+location.hash);}catch(e){}}})();</script>
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>29 World™ | Free classroom economy simulator</title>
   <meta name="description" content="Give your class its own economy. Students earn classroom dollars, budget for bills and save for the future in 29 World™. Free for everyone.">
-  <link rel="canonical" href="https://29world.online/index.html">
+  <link rel="canonical" href="https://29world.online/">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="29 World™">
   <meta property="og:title" content="29 World™ | Free classroom economy simulator">
   <meta property="og:description" content="Create a free classroom economy where students earn a wage, budget for bills and decide what to save.">
-  <meta property="og:url" content="https://29world.online/index.html">
+  <meta property="og:url" content="https://29world.online/">
   <meta property="og:locale" content="en_NZ">
   <meta name="twitter:card" content="summary">
   <meta name="twitter:title" content="29 World™ | Free classroom economy simulator">
@@ -33,13 +34,13 @@
       try {
         document.documentElement.classList.toggle("dark-mode", localStorage.getItem("t29-dark-mode") === "1");
       } catch (_) { /* Public pages also work with storage disabled. */ }
-      if (accountLink || legacyAppLaunch) location.replace("login.html" + location.search + location.hash);
+      if (accountLink || legacyAppLaunch) location.replace("login" + location.search + location.hash);
     })();
   </script>
-  <link rel="stylesheet" href="style.css?v=a4186f55">
+  <link rel="stylesheet" href="style.css?v=53dda1c4">
   <link rel="stylesheet" href="homepage.css?v=0b1f2a8c">
   <script defer src="homepage.js?v=df1851da"></script>
-  <script defer src="offline.js?v=5c36136d"></script>
+  <script defer src="offline.js?v=6c8c80d0"></script>
   <script type="application/ld+json">
     {
       "@context": "https://schema.org",
@@ -48,14 +49,14 @@
           "@type": "WebSite",
           "@id": "https://29world.online/#website",
           "name": "29 World™",
-          "url": "https://29world.online/index.html",
+          "url": "https://29world.online/",
           "inLanguage": "en-NZ"
         },
         {
           "@type": "WebApplication",
           "@id": "https://29world.online/#app",
           "name": "29 World™",
-          "url": "https://29world.online/login.html",
+          "url": "https://29world.online/login",
           "description": "A classroom economy and life simulator with student accounts, jobs, banking, KiwiSaver, shares and property.",
           "applicationCategory": "EducationalApplication",
           "operatingSystem": "Web browser",
@@ -74,9 +75,9 @@
 <body id="home">
   <a class="skip-link" href="#main">Skip to content</a>
   <header class="about-topbar">
-    <a class="about-brand" href="index.html#home"><img class="about-brand-icon" src="Favicon.png" alt="" width="28" height="28">29 World™</a>
+    <a class="about-brand" href="/#home"><img class="about-brand-icon" src="Favicon.png" alt="" width="28" height="28">29 World™</a>
     <nav class="home-nav" aria-label="Page sections"><a href="#how-it-works">How it works</a><a href="#payday">Try a payday</a><a href="#pricing">Pricing</a><a href="#about">About</a></nav>
-    <a class="btn gold small" href="login.html">Log in</a>
+    <a class="btn gold small" href="login">Log in</a>
   </header>
 
   <main id="main" class="home-main">
@@ -86,8 +87,8 @@
           <h1 id="hero-title">Give your class its own economy</h1>
           <p class="hero-lede">In 29 World™, students earn classroom dollars, pay rent, trade with classmates and save for a goal. Teachers choose the jobs, prices and paydays. It’s free for every class.</p>
           <div class="hero-cta">
-            <div><a class="btn gold" href="login.html?role=teacher&amp;action=signup">Start a class</a><small>Teachers: begin with a class template or set up your own economy.</small></div>
-            <div><a class="btn on-dark" href="login.html?role=student&amp;action=join">Join with a class code</a><small>Students: use the code from your teacher to create your account.</small></div>
+            <div><a class="btn gold" href="login?role=teacher&amp;action=signup">Start a class</a><small>Teachers: begin with a class template or set up your own economy.</small></div>
+            <div><a class="btn on-dark" href="login?role=student&amp;action=join">Join with a class code</a><small>Students: use the code from your teacher to create your account.</small></div>
           </div>
         </div>
 
@@ -156,7 +157,7 @@
         <li><strong>Bring students in</strong>Share the class code so students can join, or create their accounts together from the teacher dashboard.</li>
         <li><strong>Run a payday</strong>Students check their wages, cover their bills and choose what to do with the balance. Teachers can follow their progress in class reports.</li>
       </ol>
-      <p><a href="help.html#classroom">Read the class setup guide</a></p>
+      <p><a href="help#classroom">Read the class setup guide</a></p>
     </section>
 
     <section class="wrap" id="pricing" aria-labelledby="price-title">
@@ -202,8 +203,8 @@
 
   <footer class="site-footer">
     <nav class="site-footer-links" aria-label="Footer">
-      <a href="index.html#home">Home</a><a href="help.html">Help Centre</a><a href="status.html">Status</a>
-      <a href="#contact">Contact</a><a href="privacy.html">Privacy Policy</a><a href="terms.html">Terms of Use</a>
+      <a href="/#home">Home</a><a href="help">Help Centre</a><a href="status">Status</a>
+      <a href="#contact">Contact</a><a href="privacy">Privacy Policy</a><a href="terms">Terms of Use</a>
     </nav>
     <div class="site-footer-copy">© 2026 29 World™. All rights reserved.</div>
   </footer>

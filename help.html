@@ -2,20 +2,21 @@
 <html lang="en-NZ">
 <head>
 <meta charset="UTF-8">
+<script>/* clean URLs: show /page instead of /page.html */(function(){var p=location.pathname;if(/\.html$/i.test(p)){try{history.replaceState(null,"",p.replace(/(^|\/)index\.html$/i,"$1").replace(/\.html$/i,"")+location.search+location.hash);}catch(e){}}})();</script>
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="description" content="Help with 29 World™ classroom simulation, including joining a class, logging in, privacy and device setup.">
 <title>Help Centre | 29 World™</title>
-<link rel="canonical" href="https://29world.online/help.html">
+<link rel="canonical" href="https://29world.online/help">
 <link rel="icon" href="favicon.ico" sizes="any">
 <script>try { if (localStorage.getItem('t29-dark-mode') === '1') document.documentElement.classList.add('dark-mode'); } catch(e){}</script>
-<link rel="stylesheet" href="style.css?v=a4186f55">
+<link rel="stylesheet" href="style.css?v=53dda1c4">
 <link rel="stylesheet" href="help.css?v=917df197">
 <script defer src="help.js?v=03699411"></script>
 </head>
 <body>
 <header class="about-topbar help-topbar">
-  <a class="about-brand" href="index.html"><img class="about-brand-icon" src="Favicon.png" width="28" height="28" alt="">29 World™</a>
-  <a class="btn small secondary" href="index.html">Home</a>
+  <a class="about-brand" href="/"><img class="about-brand-icon" src="Favicon.png" width="28" height="28" alt="">29 World™</a>
+  <a class="btn small secondary" href="/">Home</a>
 </header>
 
 <main class="legal-main help-main">
@@ -41,23 +42,23 @@
       <details data-keywords="sign in invalid password locked out username">
         <summary>I can’t log in. What should I check?</summary>
         <ol>
-          <li>Open the <a href="login.html">class login page</a>, choose <strong>Teacher</strong> or <strong>Student</strong>, then select <strong>Log in</strong>.</li>
+          <li>Open the <a href="login">class login page</a>, choose <strong>Teacher</strong> or <strong>Student</strong>, then select <strong>Log in</strong>.</li>
           <li>Use your username and password. If you previously set up email sign-in for your teacher account, use your sign-in email and password.</li>
           <li>If a countdown appears, wait for it to finish before trying again. If the page stalls or shows a connection error, follow the <a href="#setup">technical setup checks</a>.</li>
         </ol>
       </details>
       <details data-keywords="student forgot password reset recovery">
         <summary>I’m a student and I forgot my password.</summary>
-        <p>Ask your teacher to check the username on the roster. If the account was created in a batch, your teacher may have kept the original login slip. Student accounts have no email reset. If you’re signed in and know your current password, use <strong>Settings → Change password</strong>. For help recovering an existing account, ask your teacher to <a href="index.html#contact">contact support</a>.</p>
+        <p>Ask your teacher to check the username on the roster. If the account was created in a batch, your teacher may have kept the original login slip. Student accounts have no email reset. If you’re signed in and know your current password, use <strong>Settings → Change password</strong>. For help recovering an existing account, ask your teacher to <a href="/#contact">contact support</a>.</p>
       </details>
       <details data-keywords="teacher forgot password reset recovery email link spam">
         <summary>How do I reset my teacher password?</summary>
         <p>On the Teacher login form, select <strong>Forgot your password?</strong> and enter your sign-in email. Open the one-time link from your inbox or spam folder to set a new password. Then sign in with your email and new password.</p>
-        <p>If you added a recovery email when you created your account, select <strong>Reset with my username and recovery email</strong> and enter both. If you can't access the email, <a href="index.html#contact">contact support</a>.</p>
+        <p>If you added a recovery email when you created your account, select <strong>Reset with my username and recovery email</strong> and enter both. If you can't access the email, <a href="/#contact">contact support</a>.</p>
       </details>
       <details data-keywords="teacher authenticator setup key password">
         <summary>I got stuck setting up an authenticator. How do I sign in?</summary>
-        <p>Open Teacher login again and use the email you verified during setup. If you still use a username login, enter your original username. Enter your password and follow the authenticator prompt. If you lose access to your authenticator, try a backup authenticator or <a href="index.html#contact">contact support</a>.</p>
+        <p>Open Teacher login again and use the email you verified during setup. If you still use a username login, enter your original username. Enter your password and follow the authenticator prompt. If you lose access to your authenticator, try a backup authenticator or <a href="/#contact">contact support</a>.</p>
       </details>
       <details data-keywords="invalid class code new class invite archived">
         <summary>Why won’t my class code work?</summary>
@@ -72,7 +73,7 @@
         <ol>
           <li>Create a class from the Teacher sign-up screen or from <strong>Teacher Home</strong>. Start with a ready-made template if you want jobs, prices and events already set up.</li>
           <li>Open the class dashboard and review the starting money, pay schedule and modules for your lesson.</li>
-          <li>Share the <a href="privacy.html">Privacy Policy</a> with students and, where appropriate, their families before setting up accounts. Then give students the class code or use <strong>Add students</strong> on the dashboard. Bulk-generated passwords are shown once. Store any copies securely and give each student only their own login.</li>
+          <li>Share the <a href="privacy">Privacy Policy</a> with students and, where appropriate, their families before setting up accounts. Then give students the class code or use <strong>Add students</strong> on the dashboard. Bulk-generated passwords are shown once. Store any copies securely and give each student only their own login.</li>
         </ol>
       </details>
       <details data-keywords="student first lesson payday wages budget savings jobs">
@@ -98,7 +99,7 @@
       <h2 id="helpPrivacy">Privacy and sharing</h2>
       <details data-keywords="student data personal information classmates read notes firebase">
         <summary>Who can see a student’s information?</summary>
-        <p>Teachers and co-teachers can see student records for their class. Classmates can see shared information and can access in-class simulation records under the current access rules. Keep personal or sensitive information out of transaction notes and other class fields. See the <a href="privacy.html">Privacy Policy</a> for what is collected and who can access it.</p>
+        <p>Teachers and co-teachers can see student records for their class. Classmates can see shared information and can access in-class simulation records under the current access rules. Keep personal or sensitive information out of transaction notes and other class fields. See the <a href="privacy">Privacy Policy</a> for what is collected and who can access it.</p>
       </details>
       <details data-keywords="parents whānau family link reports revoke share">
         <summary>How do families view a report?</summary>
@@ -106,7 +107,7 @@
       </details>
       <details data-keywords="delete remove export data retention correction">
         <summary>How do I correct or request removal of account information?</summary>
-        <p>Students and families can ask the class teacher or <a href="mailto:Nathan.liu1211@gmail.com">contact us</a> to see, correct or request removal of information. Tell us which account the request relates to. The <a href="privacy.html#retention">Privacy Policy</a> explains what deletion removes, what can remain and when you can expect a response.</p>
+        <p>Students and families can ask the class teacher or <a href="mailto:Nathan.liu1211@gmail.com">contact us</a> to see, correct or request removal of information. Tell us which account the request relates to. The <a href="privacy#retention">Privacy Policy</a> explains what deletion removes, what can remain and when you can expect a response.</p>
       </details>
     </section>
 
@@ -114,7 +115,7 @@
       <h2 id="helpSetup">Technical setup</h2>
       <details data-keywords="device chromebook tablet phone browser wifi javascript cookies storage firewall">
         <summary>What does a classroom device need?</summary>
-        <p>Use a current browser with JavaScript and site storage enabled, plus an internet connection for sign-in and saving. Test on a school device and network before the lesson. If the site works on another network, ask school IT to check access to the site and to Google Firebase, which handles sign-in and saves. The <a href="status.html">status page</a> shows which parts of the site this device can reach.</p>
+        <p>Use a current browser with JavaScript and site storage enabled, plus an internet connection for sign-in and saving. Test on a school device and network before the lesson. If the site works on another network, ask school IT to check access to the site and to Google Firebase, which handles sign-in and saves. The <a href="status">status page</a> shows which parts of the site this device can reach.</p>
       </details>
       <details data-keywords="blank spinning loading error blocked cache refresh proxy">
         <summary>What if the site is blank, slow or stuck loading?</summary>
@@ -138,19 +139,19 @@
   <section class="card about-card help-section" aria-labelledby="helpContact">
     <h2 id="helpContact">Still need help?</h2>
     <p>Students should ask their teacher first about accounts, class settings and balances. When reporting a technical issue, include the page, what you were trying to do, your browser and the exact error. Leave passwords and private student information out of the message.</p>
-    <a class="btn small secondary" href="index.html#contact">Contact support</a>
+    <a class="btn small secondary" href="/#contact">Contact support</a>
   </section>
 </main>
 
 <footer class="site-footer">
   <div class="site-footer-brand">29 World™</div>
   <nav class="site-footer-links" aria-label="Footer">
-    <a href="index.html">Home</a>
-    <a href="help.html" aria-current="page">Help Centre</a>
-    <a href="status.html">Status</a>
-    <a href="index.html#contact">Contact</a>
-    <a href="privacy.html">Privacy Policy</a>
-    <a href="terms.html">Terms of Use</a>
+    <a href="/">Home</a>
+    <a href="help" aria-current="page">Help Centre</a>
+    <a href="status">Status</a>
+    <a href="/#contact">Contact</a>
+    <a href="privacy">Privacy Policy</a>
+    <a href="terms">Terms of Use</a>
   </nav>
   <div class="site-footer-copy">© 2026 29 World™. All rights reserved.</div>
 </footer>

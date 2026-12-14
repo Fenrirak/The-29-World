@@ -856,10 +856,10 @@
   async function init() {
     const u = await requireLogin({ skipActivity: true });
     if (!u) return;
-    if (u.role !== "teacher") { window.location.href = "student.html"; return; }
+    if (u.role !== "teacher") { window.location.href = "student"; return; }
     S.user = u;
     $("whoami").textContent = t29DisplayName(u);
-    $("navHome").href = u.classCode ? "teacher.html" : "teacher-home.html";
+    $("navHome").href = u.classCode ? "teacher" : "teacher-home";
     paintIconSlots();
     $("pageTitle").innerHTML = icon("worksheet", 26) + " Worksheets";
 

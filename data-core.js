@@ -1014,7 +1014,7 @@ function startTimeTracking(u) {
         if (active.status.reached) {
           locked = true;
           clearInterval(tickTimer);
-          window.location.href = "timeup.html";
+          window.location.href = "timeup";
         }
       } catch (e) {
         if (active === currentDay()) active.pending += delta;
@@ -1273,7 +1273,7 @@ async function requireLogin(opts) {
   const u = await getSessionUser();
   if (!u) {
     if (_t29SessionConnectionFailed) { t29ShowConnectionProblem(); return null; }
-    window.location.href = "login.html";
+    window.location.href = "login";
     return null;
   }
   T29_SESSION_ROLE = u.role;
@@ -1284,7 +1284,7 @@ async function requireLogin(opts) {
   // Teachers may sign up before creating/joining a class. Module pages
   // need an open class; Teacher Home (skipActivity) works without one.
   if (u.role === "teacher" && !u.classCode && !opts.skipActivity) {
-    window.location.href = "teacher-home.html";
+    window.location.href = "teacher-home";
     return null;
   }
   // Tracked locally rather than as a property on u — u is the shared
@@ -1307,13 +1307,13 @@ async function requireLogin(opts) {
       try { cls = await getClassCached(u.classCode); }
       catch (err) { if (err.code !== "permission-denied") throw err; }
       if (!t29CanTeachClass(cls, u.username) || cls.cvDeletionPending) {
-        window.location.href = "teacher-home.html";
+        window.location.href = "teacher-home";
         return null;
       }
     } else if (u.role === "student" && !opts.allowArchived) {
       const cls = await getClassCached(u.classCode);
       if (cls?.cvDeletionPending) {
-        window.location.href = "archived.html";
+        window.location.href = "archived";
         return null;
       }
       if (cls && cls.archived) {
@@ -1321,7 +1321,7 @@ async function requireLogin(opts) {
           archivedReadOnly = true;
           applyArchivedReadOnlyLock(cls.name);
         } else {
-          window.location.href = "archived.html";
+          window.location.href = "archived";
           return null;
         }
       } else if (cls) {
@@ -1331,12 +1331,12 @@ async function requireLogin(opts) {
   } catch (e) {
     if (t29IsConnectionError(e)) { t29ShowConnectionProblem(); return null; }
     clearSession();
-    window.location.href = "login.html";
+    window.location.href = "login";
     return null;
   }
   if (u.role === "student" && !u._studentView && !opts.skipTimeLimit && !archivedReadOnly) {
     if (timeLimitStatus(u).reached) {
-      window.location.href = "timeup.html";
+      window.location.href = "timeup";
       return null;
     }
     startTimeTracking(u);
@@ -1371,7 +1371,7 @@ async function logout() {
       new Promise(resolve => setTimeout(resolve, 2000))
     ]);
   } catch (e) { /* still leave the page below */ }
-  window.location.href = "login.html";
+  window.location.href = "login";
 }
 
 // Who is signed in on THIS page — set by requireLogin(). Lets the shared
@@ -2901,7 +2901,7 @@ async function t29SendRecoveryLink(username, email) {
   }
   const base = location.href.split("#")[0].split("?")[0].replace(/[^/]*$/, "");
   try {
-    await firebase.auth().sendSignInLinkToEmail(email, { url: base + "login.html", handleCodeInApp: true });
+    await firebase.auth().sendSignInLinkToEmail(email, { url: base + "login", handleCodeInApp: true });
   } catch (e) {
     if (e.code === "auth/network-request-failed" || e.code === "auth/too-many-requests") return { ok: false, error: t29AuthErrorMessage(e) };
     if (e.code === "auth/operation-not-allowed") return { ok: false, error: "Account recovery isn't switched on yet. Ask whoever runs this site to enable email-link sign-in in Firebase." };
@@ -3293,7 +3293,7 @@ async function transferMoney(fromUser, toUser, amount, note, opts) {
   await _autoReportCommitted([entry]);
   if (from.role === "teacher" && !opts?.silent) {
     await t29NotifyStudents(from.classCode, { to: toUser, icon: "coin", tone: "mint",
-      title: `Your teacher sent you ${fmtMoney(amount)}`, body: note ? `Note: ${note}` : "It was added to your balance.", href: "bank.html" });
+      title: `Your teacher sent you ${fmtMoney(amount)}`, body: note ? `Note: ${note}` : "It was added to your balance.", href: "bank" });
   }
   return { ok: true };
 }
@@ -3403,8 +3403,8 @@ async function t29NotifyRunPayments(classCode, sinceTs, kind) {
     await t29NotifyStudents(classCode, Object.keys(totals).filter(u => totals[u] > 0).map(u => {
       const amt = Math.round(totals[u] * 100) / 100;
       return kind === "interest"
-        ? { to: u, icon: "piggy", tone: "mint", title: `Your teacher paid interest: you earned ${fmtMoney(amt)}`, body: "It was added to your account.", href: "bank.html" }
-        : { to: u, icon: "coin", tone: "mint", title: `Your teacher ran pay day: you were paid ${fmtMoney(amt)}`, body: "It was added to your account.", href: "bank.html" };
+        ? { to: u, icon: "piggy", tone: "mint", title: `Your teacher paid interest: you earned ${fmtMoney(amt)}`, body: "It was added to your account.", href: "bank" }
+        : { to: u, icon: "coin", tone: "mint", title: `Your teacher ran pay day: you were paid ${fmtMoney(amt)}`, body: "It was added to your account.", href: "bank" };
     }));
   } catch (e) { console.warn("t29NotifyRunPayments failed:", e); }
 }
@@ -3662,7 +3662,7 @@ async function setPayDay(classCode, day) {
   if (oldDay !== day) {
     const earners = await t29StudentsWhere(classCode, s => !!s.jobId);
     await t29NotifyStudents(classCode, { to: earners, icon: "coin", tone: "gold",
-      title: "Your teacher changed pay day", body: `You are now paid on ${day}${oldDay ? ` (was ${oldDay})` : ""}.`, href: "bank.html" });
+      title: "Your teacher changed pay day", body: `You are now paid on ${day}${oldDay ? ` (was ${oldDay})` : ""}.`, href: "bank" });
   }
 }
 
@@ -3674,7 +3674,7 @@ async function setMortgageDay(classCode, day) {
   if (oldCls.mortgageDay && oldCls.mortgageDay !== newDay) {
     const owners = Array.from(new Set((oldCls.properties || []).filter(p => p.owner && p.mortgage).map(p => p.owner)));
     await t29NotifyStudents(classCode, { to: owners, icon: "house", tone: "gold",
-      title: "Your teacher changed mortgage day", body: `Mortgage payments are now due on ${newDay} (was ${oldCls.mortgageDay}).`, href: "property.html" });
+      title: "Your teacher changed mortgage day", body: `Mortgage payments are now due on ${newDay} (was ${oldCls.mortgageDay}).`, href: "property" });
   }
 }
 
@@ -3696,7 +3696,7 @@ async function setMortgageDueOverride(classCode, active) {
     const owners = Array.from(new Set((oldCls.properties || []).filter(p => p.owner && p.mortgage).map(p => p.owner)));
     await t29NotifyStudents(classCode, { to: owners, icon: "house", tone: active ? "coral" : "gold",
       title: active ? "Your teacher made this week's mortgage payment due now" : "Your teacher put mortgage payments back to normal",
-      body: active ? "Pay it on the Property page." : "Mortgage payments are due on the usual day again.", href: "property.html" });
+      body: active ? "Pay it on the Property page." : "Mortgage payments are due on the usual day again.", href: "property" });
   }
 }
 
@@ -3750,7 +3750,7 @@ async function setJobTaskApproval(classCode, username, approved, opts) {
   });
   if (!(opts && opts.silent)) await t29NotifyStudents(classCode, { to: username, icon: "briefcase", tone: approved ? "mint" : "coral",
     title: approved ? "Your teacher ticked off your job task for this week" : "Your teacher un-ticked your job task for this week",
-    body: approved ? "Your wage for this pay cycle is approved." : "Your wage for this pay cycle is on hold until the task is done.", href: "jobs.html" });
+    body: approved ? "Your wage for this pay cycle is approved." : "Your wage for this pay cycle is on hold until the task is done.", href: "jobs" });
   return { ok: true };
 }
 function jobTaskTicked(user, cls) {
@@ -4686,7 +4686,7 @@ function isoWeekKey(d) {
 ================================================================== */
 async function anwGlobalBootstrap() {
   // Let login redirect the session before starting any classroom economy jobs.
-  if (window.location.pathname.endsWith("/login.html")) return;
+  if (/\/login(\.html)?$/.test(window.location.pathname)) return;
   const u = await getSessionUser();
   if (!u) return;
   if (u.classCode) {
@@ -4796,7 +4796,7 @@ const T29_MODULES = {
 const T29_PAGE_MODULE = { events: "bigevents" };
 function t29ModuleFile(key) {
   const f = Object.keys(T29_PAGE_MODULE).find(k => T29_PAGE_MODULE[k] === key);
-  return (f || key) + ".html";
+  return f || key;
 }
 function moduleKeyOfPage() {
   const file = (location.pathname.split("/").pop() || "").split("?")[0];
@@ -5024,7 +5024,7 @@ let _anwWidgetUsername = null;
 let _anwGamblingMode = null;
 
 function _anwIsGamblingPage() {
-  return /(^|\/)gambling\.html/i.test(location.pathname);
+  return /(^|\/)gambling(\.html)?\b/i.test(location.pathname);
 }
 
 // On the Account tab, cash is what's actually moving (buy-in/cash-out), so
@@ -5584,7 +5584,7 @@ async function t29SvEnter() {
     try { await t29SvRestore(u.username); } catch (e2) { /* cleaned up on the next dashboard visit */ }
     return { ok: false, error: "Your browser is blocking the storage student view needs." };
   }
-  window.location.href = "student.html";
+  window.location.href = "student";
   return { ok: true };
 }
 
@@ -5633,7 +5633,7 @@ async function t29SvExit(opts) {
     localStorage.removeItem("t29-topbar-fit");
     localStorage.removeItem("t29-mod-off-boot");
   } catch (e) { /* ignore */ }
-  const back = () => { if (opts.redirect !== false) window.location.href = "teacher.html"; };
+  const back = () => { if (opts.redirect !== false) window.location.href = "teacher"; };
   if (!ok) {
     try { await t29Alert("Your changes from student view couldn't be cleared just now (no connection?). They'll be cleared the next time you open your dashboard."); } catch (e) { /* ignore */ }
   }

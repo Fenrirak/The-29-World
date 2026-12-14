@@ -60,10 +60,10 @@
   // link is in THIS page's nav are offered, so students and teachers each
   // get their own list (and a locked module still shows its lock message).
   var MODULE_FILES = [
-    "student.html", "teacher.html", "teacher-home.html", "bank.html", "budget.html",
-    "termdeposit.html", "kiwisaver.html", "loan.html", "market.html", "store.html",
-    "marketplace.html", "jobs.html", "transport.html", "property.html", "insurance.html",
-    "tax.html", "events.html", "life.html", "gambling.html", "quizzes.html", "reports.html", "worksheets.html"
+    "student", "teacher", "teacher-home", "bank", "budget",
+    "termdeposit", "kiwisaver", "loan", "market", "store",
+    "marketplace", "jobs", "transport", "property", "insurance",
+    "tax", "events", "life", "gambling", "quizzes", "reports", "worksheets"
   ];
 
   var FINE_POINTER = !!(window.matchMedia && window.matchMedia("(hover: hover) and (pointer: fine)").matches);
@@ -81,7 +81,7 @@
   window.addEventListener("storage", function (e) { if (e.key === PREF_KEY) { keysOn = readPref(); applyPref(); } });
 
   // ---------- small helpers ----------
-  function pageFile() { return (location.pathname.split("/").pop() || "index.html").toLowerCase(); }
+  function pageFile() { return (location.pathname.split("/").pop() || "index").toLowerCase().replace(/\.html$/, ""); }
   function fileOf(a) { return (a.getAttribute("href") || "").split("#")[0].split("?")[0].split("/").pop().toLowerCase(); }
   function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); }
   function shown(el) { return !!el && !el.classList.contains("hidden") && !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length); }
@@ -148,16 +148,16 @@
     return (c.textContent || "").replace(/\s+/g, " ").trim();
   }
   // Other names for a module, tried only after its real name.
-  var ALIASES = { "student.html": ["account", "home"], "budget.html": ["budgeting"] };
+  var ALIASES = { "student": ["account", "home"], "budget": ["budgeting"] };
 
   // Menu links this person doesn't get (Tax is teacher-only; KiwiSaver can be switched off).
   function hiddenByRole(f) {
     var root = document.documentElement, teacher = root.classList.contains("role-teacher");
     if (f === pageFile() || teacher) return false;
-    if (["tax.html", "quizzes.html", "reports.html", "worksheets.html"].includes(f)) return true;
-    if (f === "kiwisaver.html") return !root.classList.contains("ks-on");
-    if (f === "gambling.html") return !root.classList.contains("casino-on");
-    if (/\.html$/.test(f) && root.classList.contains("mod-off-" + (f === "events.html" ? "bigevents" : f.replace(/\.html$/, "")))) return true;
+    if (["tax", "quizzes", "reports", "worksheets"].includes(f)) return true;
+    if (f === "kiwisaver") return !root.classList.contains("ks-on");
+    if (f === "gambling") return !root.classList.contains("casino-on");
+    if (f && root.classList.contains("mod-off-" + (f === "events" ? "bigevents" : f))) return true;
     return false;
   }
 
@@ -246,9 +246,9 @@
     { id: "notifications", label: "Notifications", words: ["alerts"], does: "opens notifications",
       ok: function () { return !!byId("notifBell"); }, run: function () { togglePanel("notifBell"); } },
     { id: "help", label: "Help Centre", words: ["help center", "faq", "support", "knowledge base"], does: "opens the Help Centre",
-      ok: function () { return true; }, run: function () { location.href = "help.html"; } },
+      ok: function () { return true; }, run: function () { location.href = "help"; } },
     { id: "status", label: "System status", words: ["uptime", "outage", "server status", "is it down"], does: "opens the status page",
-      ok: function () { return true; }, run: function () { location.href = "status.html"; } },
+      ok: function () { return true; }, run: function () { location.href = "status"; } },
     { id: "shortcuts", label: "Keyboard shortcuts", words: ["shortcuts", "keys"], does: "shows the shortcut list",
       ok: function () { return true; }, run: function () { showHelp(); } }
   ];
@@ -596,7 +596,7 @@
   }
 
   var PAGE_KEYS = [
-    { file: "store.html", key: "c", label: "Open or close the cart",
+    { file: "store", key: "c", label: "Open or close the cart",
       ok: function () { return typeof window.cartOpen === "function"; },
       run: function () {
         if (typeof CART_OPEN !== "undefined" && CART_OPEN && typeof window.cartCloseDrawer === "function") window.cartCloseDrawer();
@@ -604,9 +604,9 @@
       } },
     // Gambling tabs: they press the real tab buttons, so switchMode() runs as normal.
     // Digits are free everywhere else (the Jump box is a text box and stops its own keys).
-    { file: "gambling.html", key: "1", label: "Account tab", btn: "modeBtnAccount" },
-    { file: "gambling.html", key: "2", label: "Roulette tab", btn: "modeBtnRoulette" },
-    { file: "gambling.html", key: "3", label: "Blackjack tab", btn: "modeBtnBlackjack" }
+    { file: "gambling", key: "1", label: "Account tab", btn: "modeBtnAccount" },
+    { file: "gambling", key: "2", label: "Roulette tab", btn: "modeBtnRoulette" },
+    { file: "gambling", key: "3", label: "Blackjack tab", btn: "modeBtnBlackjack" }
   ];
   function pageKeys() { var f = pageFile(); return PAGE_KEYS.filter(function (p) { return p.file === f; }); }
 
@@ -626,7 +626,7 @@
       row(kbd("Enter"), "Press the button that goes with the box you're typing in")
     ];
     var page = pageKeys().map(function (p) { return row(kbd(p.key.toUpperCase()), p.label); });
-    if (pageFile() === "gambling.html") page.push(row(kbd("Enter"), "Blackjack: start a new round"));
+    if (pageFile() === "gambling") page.push(row(kbd("Enter"), "Blackjack: start a new round"));
     var items = moduleItems();
     var go = items.map(function (it) {
       return '<div class="t29-keys-row"><span class="t29-keys-label">' + esc(it.label + (it.here ? ". You\u2019re here" : "")) + "</span></div>";
@@ -830,7 +830,7 @@
     if (utilityPanelOpen()) return;
 
     // Blackjack: Enter starts the next round when nothing else has focus.
-    if (k === "Enter" && pageFile() === "gambling.html" && e.target === document.body) {
+    if (k === "Enter" && pageFile() === "gambling" && e.target === document.body) {
       var nr = byId("bjNewRoundBtn");
       if (usable(nr)) { e.preventDefault(); nr.click(); }
       return;

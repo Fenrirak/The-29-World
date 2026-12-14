@@ -343,8 +343,8 @@
 
   /* ---------------- Sharing the logins ---------------- */
 
-  function loginLink() { return new URL("login.html?role=student", window.location.href).href; }
-  function privacyLink() { return new URL("privacy.html", window.location.href); }
+  function loginLink() { return new URL("login?role=student", window.location.href).href; }
+  function privacyLink() { return new URL("privacy", window.location.href); }
 
   // Short form for the printed slips: no "https://", no page name.
   function shortLink() {

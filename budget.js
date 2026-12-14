@@ -17,7 +17,7 @@ async function init() {
   CURRENT = u;
   IS_TEACHER = u.role === "teacher";
   document.getElementById("whoami").textContent = t29DisplayName(u);
-  document.getElementById("navHome").href = IS_TEACHER ? "teacher.html" : "student.html";
+  document.getElementById("navHome").href = IS_TEACHER ? "teacher" : "student";
   document.getElementById("navHomeLabel").textContent = "Dashboard";
   paintChrome();
   // BUGFIX: get a server-trustworthy "now" before any of the day-gated

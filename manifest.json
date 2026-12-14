@@ -3,7 +3,7 @@
   "short_name": "29 World™",
   "description": "A classroom economy simulator — banking, jobs, property, the stock market and more.",
   "id": "/index.html",
-  "start_url": "./login.html",
+  "start_url": "./login",
   "scope": "./",
   "display": "standalone",
   "background_color": "#1f2b44",

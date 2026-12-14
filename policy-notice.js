@@ -10,7 +10,7 @@
 
   var local = /^(localhost|127\.0\.0\.1)$/.test(location.hostname);
   var preview = local ? new URLSearchParams(location.search).get("t29preview") : null;
-  if (!preview && /(\/|\/(login|privacy|terms|index|parent|status|offline|404|timeup|help)\.html)$/.test(location.pathname)) return;
+  if (!preview && /(\/|\/(login|privacy|terms|index|parent|status|offline|404|timeup|help)(\.html)?)$/.test(location.pathname)) return;
 
   var user = null;
   var raw = stored("sessionStorage", "anw_session") || stored("localStorage", "anw_session");
@@ -68,7 +68,7 @@
     return isNaN(d) ? iso : d.toLocaleDateString("en-NZ", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
   }
   function logOut() {
-    var done = function () { location.href = "login.html"; };
+    var done = function () { location.href = "login"; };
     try {
       if (typeof logout === "function") { Promise.resolve(logout()).then(done, done); return; }
       Promise.resolve(window.firebase.auth().signOut()).then(done, done);
@@ -104,7 +104,7 @@
       dlg.appendChild(el("p", "t29n-meta", "Version " + P.version + ", " + P.updatedLabel));
       dlg.appendChild(el("p", null, "Here is what changed:"));
       var ul = el("ul"); (P.changes || []).forEach(function (c) { ul.appendChild(el("li", null, c)); }); dlg.appendChild(ul);
-      var links = el("div", "t29n-links"); links.appendChild(link("privacy.html", "Read the Privacy Policy")); links.appendChild(link("terms.html", "Read the Terms of Use")); dlg.appendChild(links);
+      var links = el("div", "t29n-links"); links.appendChild(link("privacy", "Read the Privacy Policy")); links.appendChild(link("terms", "Read the Terms of Use")); dlg.appendChild(links);
       var lab = el("label", "t29n-agree"); var cb = el("input"); cb.type = "checkbox"; cb.id = "t29n-agree";
       lab.appendChild(cb); lab.appendChild(el("span", null, "I have read the updated Privacy Policy and agree to the updated Terms of Use.")); dlg.appendChild(lab);
       dlg.appendChild(el("p", "t29n-meta", "Students: if you're not sure, ask your teacher before you agree."));
@@ -122,7 +122,7 @@
       if (move.note) ul2.appendChild(el("li", null, move.note));
       if (future) ul2.appendChild(el("li", null, "If you don't want your information moved, contact us before " + niceDate(move.effective) + " and ask for it to be deleted (Privacy Policy, Section 6). Students can ask their teacher."));
       if (ul2.children.length) dlg.appendChild(ul2);
-      var l2 = el("div", "t29n-links"); l2.appendChild(link("privacy.html", "Read the Privacy Policy")); dlg.appendChild(l2);
+      var l2 = el("div", "t29n-links"); l2.appendChild(link("privacy", "Read the Privacy Policy")); dlg.appendChild(l2);
       okBtn.textContent = "I understand";
       okBtn.addEventListener("click", function () { if (!preview) set("t29-hosting-ack:" + user, move.id); finish(); });
     }

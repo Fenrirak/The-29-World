@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
+<script>/* clean URLs: show /page instead of /page.html */(function(){var p=location.pathname;if(/\.html$/i.test(p)){try{history.replaceState(null,"",p.replace(/(^|\/)index\.html$/i,"$1").replace(/\.html$/i,"")+location.search+location.hash);}catch(e){}}})();</script>
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <script>try { if (localStorage.getItem('t29-dark-mode') === '1') document.documentElement.classList.add('dark-mode'); } catch(e){}</script>
 <!-- A family link is private to whoever it was shared with: keep it out of search engines, and don't pass the link on to other sites. -->
@@ -13,7 +14,7 @@
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="manifest" href="manifest.json">
 <meta name="theme-color" content="#1f2b44">
-<link rel="stylesheet" href="style.css?v=a4186f55">
+<link rel="stylesheet" href="style.css?v=53dda1c4">
 <link rel="preconnect" href="https://www.gstatic.com" crossorigin>
 <link rel="preconnect" href="https://firestore.googleapis.com" crossorigin>
 <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/13.1.0/firebase-app.js">
@@ -42,19 +43,19 @@
 <footer class="site-footer no-print">
   <div class="site-footer-brand">29 World™</div>
   <nav class="site-footer-links" aria-label="Footer">
-    <a href="index.html">Home</a>
-    <a href="help.html">Help Centre</a>
-    <a href="status.html">Status</a>
-    <a href="index.html#contact">Contact</a>
-    <a href="privacy.html">Privacy Policy</a>
-    <a href="terms.html">Terms of Use</a>
+    <a href="/">Home</a>
+    <a href="help">Help Centre</a>
+    <a href="status">Status</a>
+    <a href="/#contact">Contact</a>
+    <a href="privacy">Privacy Policy</a>
+    <a href="terms">Terms of Use</a>
   </nav>
   <div class="site-footer-copy">© 2026 29 World™. All rights reserved.</div>
 </footer>
 
-<script type="module" src="firebase-init.js?v=ee4a7d1b"></script>
-<script defer src="offline.js?v=5c36136d"></script>
-<script defer src="icons.js?v=38daf39d"></script>
+<script type="module" src="firebase-init.js?v=32440611"></script>
+<script defer src="offline.js?v=6c8c80d0"></script>
+<script defer src="icons.js?v=6679215e"></script>
 <script defer src="parent.js?v=6ec3c9ff"></script>
 </body>
 </html>

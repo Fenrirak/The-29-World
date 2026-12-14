@@ -24,7 +24,7 @@ function buildGoalsCard() {
   // everywhere else, link to it.
   const savingsRef = document.getElementById("acctCard")
     ? "your Savings account (above)"
-    : `your <a href="bank.html">Savings account</a>`;
+    : `your <a href="bank">Savings account</a>`;
   card.innerHTML = `
     <div class="flex-between">
       <h2 id="hGoals">${icon("target", 18)} My savings goals</h2>

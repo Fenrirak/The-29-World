@@ -14,7 +14,7 @@ function showMsg(text, ok) {
 async function init() {
   const u = await requireLogin({ skipActivity: true });
   if (!u) return;
-  if (u.role !== "teacher") { window.location.href = "student.html"; return; }
+  if (u.role !== "teacher") { window.location.href = "student"; return; }
   CURRENT = u;
   document.getElementById("accountSecurityBtn").classList.toggle("hidden", !T29_REQUIRE_TEACHER_MFA);
   await t29SvRecoverStale(u); // clears what a student view left behind if its tab was closed without exiting
@@ -119,7 +119,7 @@ async function openClass(code) {
     const res = await switchActiveClass(CURRENT.username, code);
     if (!res.ok) { showMsg(res.error, false); return; }
     try { sessionStorage.setItem("t29-class-opened", "1"); } catch { /* the class was already switched */ }
-    window.location.href = "teacher.html";
+    window.location.href = "teacher";
   } catch (err) {
     console.warn("Could not open class", err);
     showMsg("Couldn't open the class. Check your connection and try again.", false);
@@ -207,7 +207,7 @@ async function openShareModal(code, name) {
       document.getElementById("shareModalMsg").innerHTML = `<div class="error-msg">${escapeHtml(res.error)}</div>`;
       return;
     }
-    const link = new URL("import-template.html?token=" + encodeURIComponent(res.token), window.location.href).href;
+    const link = new URL("import-template?token=" + encodeURIComponent(res.token), window.location.href).href;
     document.getElementById("shareLinkInput").value = link;
     document.getElementById("shareLinkArea").classList.remove("hidden");
     document.getElementById("shareModalMsg").innerHTML = "";
@@ -323,7 +323,7 @@ async function submitNewClass(e) {
       return false;
     }
     try { sessionStorage.setItem("t29-class-opened", "1"); } catch { /* the class was already created */ }
-    window.location.href = "teacher.html?welcome=1";
+    window.location.href = "teacher?welcome=1";
   } catch (err) {
     document.getElementById("ncMsg").innerHTML = `<div class="error-msg">Something went wrong. Please try again.</div>`;
     btn.disabled = false;
@@ -368,7 +368,7 @@ async function submitDeleteAccount(e) {
     const res = await t29DeleteTeacherAccount(CURRENT.username, password);
     if (!res.ok) { msg.innerHTML = `<div class="error-msg">${escapeHtml(res.error)}</div>`; btn.disabled = false; return false; }
     if (res.warning) alert(res.warning);
-    window.location.href = "login.html";
+    window.location.href = "login";
   } catch (err) {
     console.error("Account deletion failed:", err);
     msg.innerHTML = `<div class="error-msg">Something went wrong. Please try again.</div>`;

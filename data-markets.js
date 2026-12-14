@@ -39,7 +39,7 @@ async function openCompany(classCode, name, price, totalShares) {
   }
   await t29NotifyStudents(classCode, { to: "all", icon: "chart", tone: "navy",
     title: `Your teacher opened a new company: ${name}`,
-    body: `${parsedShares} shares are for sale at ${fmtMoney(parsedPrice)} each on the share market.`, href: "market.html" });
+    body: `${parsedShares} shares are for sale at ${fmtMoney(parsedPrice)} each on the share market.`, href: "market" });
   return { ok: true };
 }
 
@@ -63,7 +63,7 @@ async function setCompanyPriceRange(classCode, companyId, min, max) {
   if (changed && (changed.old.min !== changed.now.min || changed.old.max !== changed.now.max) && changed.holders.length) {
     await t29NotifyStudents(classCode, { to: changed.holders, icon: "chart", tone: "gold",
       title: `Your teacher changed how much ${changed.name} can move in a day`,
-      body: `A daily move of ${changed.old.min}%–${changed.old.max}% is now ${changed.now.min}%–${changed.now.max}%. You hold shares in it.`, href: "market.html" });
+      body: `A daily move of ${changed.old.min}%–${changed.old.max}% is now ${changed.now.min}%–${changed.now.max}%. You hold shares in it.`, href: "market" });
   }
   return { ok: true };
 }
@@ -102,7 +102,7 @@ async function updateCompanyPrice(classCode, companyId, newPrice) {
         to: u, icon: "chart", tone: up ? "mint" : "coral",
         title: `Your teacher changed the ${c.name} share price: ${fmtMoney(c.prev)} → ${fmtMoney(c.price)}`,
         body: `You hold ${n} ${n === 1 ? "share" : "shares"}, now worth ${fmtMoney(n * c.price)} (was ${fmtMoney(n * c.prev)}).`,
-        href: "market.html"
+        href: "market"
       };
     }));
   }
@@ -124,7 +124,7 @@ async function setPriceRange(classCode, min, max) {
   if (old.min !== now.min || old.max !== now.max) {
     await t29NotifyStudents(classCode, { to: "all", icon: "chart", tone: "gold",
       title: "Your teacher changed how much share prices can move",
-      body: `The usual daily move is now ${now.min}%–${now.max}% (was ${old.min}%–${old.max}%).`, href: "market.html" });
+      body: `The usual daily move is now ${now.min}%–${now.max}% (was ${old.min}%–${old.max}%).`, href: "market" });
   }
   return { ok: true };
 }
@@ -310,7 +310,7 @@ async function t29NotifyMarketRun(classCode, m) {
       to: u, icon: "chart", tone: diff >= 0 ? "mint" : "coral",
       title: `Your teacher ran the stock market: your shares ${diff >= 0 ? "gained" : "lost"} ${fmtMoney(Math.abs(diff))}`,
       body: `${parts.join(", ")}. Your holdings are now worth ${fmtMoney(now)} (was ${fmtMoney(was)}).`,
-      href: "market.html"
+      href: "market"
     });
   });
   await t29NotifyStudents(classCode, notices);
@@ -370,7 +370,7 @@ async function closeCompany(classCode, companyId) {
     to: p.uname, icon: "chart", tone: "gold",
     title: `Your teacher closed ${p.coName} and cashed out your shares`,
     body: `${p.shares} ${p.shares === 1 ? "share" : "shares"} at ${fmtMoney(p.pricePerShare)} each: ${fmtMoney(p.payout)} was added to your balance.`,
-    href: "market.html"
+    href: "market"
   })));
 }
 
@@ -834,7 +834,7 @@ async function t29NotifySplit(classCode, d) {
       body: r.after > 0
         ? `You had ${r.before} ${plural(r.before)}. Each share is now ${fmtMoney(p.priceAfter)} (was ${fmtMoney(p.priceBefore)}), so your holding is still worth about ${fmtMoney(r.valueAfter)}.${cashLine}`
         : `You had ${r.before} ${plural(r.before)}, too few to make a whole new share, so you were paid ${fmtMoney(paid)} in cash instead.`,
-      href: "market.html"
+      href: "market"
     };
   });
   const holderSet = new Set(p.holders.map(r => r.username));
@@ -846,7 +846,7 @@ async function t29NotifySplit(classCode, d) {
       body: p.forward
         ? `Shareholders got more shares, each worth less, so the company is worth the same. The price was ${fmtMoney(p.priceBefore)}.`
         : `Shareholders now have fewer shares, each worth more, so the company is worth the same. The price was ${fmtMoney(p.priceBefore)}.`,
-      href: "market.html"
+      href: "market"
     });
   }
   await t29NotifyStudents(classCode, notices);
@@ -919,7 +919,7 @@ async function saveMarketplaceSettings(classCode, settings) {
   if ((oldM.maxPricePct || 0) !== clean.maxPricePct) parts.push(`highest price ${oldM.maxPricePct ? oldM.maxPricePct + "%" : "no limit"} → ${clean.maxPricePct ? clean.maxPricePct + "%" : "no limit"} of value`);
   if ((oldM.maxActiveListings || 0) !== clean.maxActiveListings) parts.push(`active listings allowed ${oldM.maxActiveListings || "no limit"} → ${clean.maxActiveListings || "no limit"}`);
   if ((oldM.feePct || 0) !== clean.feePct) parts.push(`selling fee ${oldM.feePct || 0}% → ${clean.feePct}%`);
-  if (parts.length) await t29NotifyStudents(classCode, { to: "all", icon: "swap", tone: "gold", title: "Your teacher changed the Trade Centre rules", body: parts.join("; ") + ".", href: "marketplace.html" });
+  if (parts.length) await t29NotifyStudents(classCode, { to: "all", icon: "swap", tone: "gold", title: "Your teacher changed the Trade Centre rules", body: parts.join("; ") + ".", href: "marketplace" });
   return clean;
 }
 
@@ -1668,7 +1668,7 @@ async function saveGamblingSettings(classCode, settings) {
     const a = Number((oldG.payouts || {})[k]) || 0, b = Number((newG.payouts || {})[k]) || 0;
     if (a !== b) parts.push(`${pl[k]} payout ${a}:1 → ${b}:1`);
   });
-  if (parts.length) await t29NotifyStudents(classCode, { to: "all", icon: "dice", tone: "gold", title: "Your teacher changed the gambling settings", body: parts.join("; ") + ".", href: "gambling.html" });
+  if (parts.length) await t29NotifyStudents(classCode, { to: "all", icon: "dice", tone: "gold", title: "Your teacher changed the gambling settings", body: parts.join("; ") + ".", href: "gambling" });
 }
 
 function rouletteRowCol(n) { return { row: Math.ceil(n / 3), col: ((n - 1) % 3) + 1 }; }
@@ -1954,7 +1954,7 @@ async function setGamblingEnabled(classCode, enabled) {
   if (wasOn !== !!enabled) {
     await t29NotifyStudents(classCode, { to: "all", icon: "dice", tone: enabled ? "mint" : "coral",
       title: enabled ? "Your teacher switched gambling on" : "Your teacher switched gambling off",
-      body: enabled ? "You can play on the Gambling page again." : "You can't play on the Gambling page until it is switched back on.", href: "gambling.html" });
+      body: enabled ? "You can play on the Gambling page again." : "You can't play on the Gambling page until it is switched back on.", href: "gambling" });
   }
 }
 
@@ -1991,7 +1991,7 @@ async function setStudentTimeLimit(classCode, minutes) {
   if (oldLimit !== limit) {
     await t29NotifyStudents(classCode, { to: "all", icon: "calendar", tone: "gold",
       title: "Your teacher changed your daily time limit",
-      body: limit ? `You can now spend ${limit} minutes a day on the site (${oldLimit ? "was " + oldLimit + " minutes" : "there was no limit before"}).` : "There is no daily time limit any more.", href: "student.html" });
+      body: limit ? `You can now spend ${limit} minutes a day on the site (${oldLimit ? "was " + oldLimit + " minutes" : "there was no limit before"}).` : "There is no daily time limit any more.", href: "student" });
   }
 }
 
@@ -2071,7 +2071,7 @@ async function decideTimeExemption(username, approve, extraMinutes) {
     const grant = approve ? Math.max(0, Math.round(Number(extraMinutes)) || 0) : 0;
     await t29NotifyStudents(stu.classCode, { to: username, icon: "calendar", tone: approve ? "mint" : "coral",
       title: approve ? "Your teacher gave you more time today" : "Your teacher declined your request for more time",
-      body: approve ? `You have ${grant} extra ${grant === 1 ? "minute" : "minutes"} on the site today.` : "Your daily time limit stays the same.", href: "student.html" });
+      body: approve ? `You have ${grant} extra ${grant === 1 ? "minute" : "minutes"} on the site today.` : "Your daily time limit stays the same.", href: "student" });
   }
   return { ok: true };
 }
@@ -2098,7 +2098,7 @@ async function saveBlackjackSettings(classCode, settings) {
   if ((oldB.enabled !== false) !== newB.enabled) parts.push(newB.enabled ? "blackjack is now on" : "blackjack is now off");
   if ((Number(oldB.minBet) || 0) !== newB.minBet) parts.push(`smallest bet ${m(oldB.minBet || 0)} → ${m(newB.minBet)}`);
   if ((Number(oldB.maxBet) || 0) !== newB.maxBet) parts.push(`biggest bet ${m(oldB.maxBet || 0)} → ${m(newB.maxBet)}`);
-  if (parts.length) await t29NotifyStudents(classCode, { to: "all", icon: "dice", tone: "gold", title: "Your teacher changed the blackjack settings", body: parts.join("; ") + ".", href: "gambling.html" });
+  if (parts.length) await t29NotifyStudents(classCode, { to: "all", icon: "dice", tone: "gold", title: "Your teacher changed the blackjack settings", body: parts.join("; ") + ".", href: "gambling" });
 }
 
 const BJ_SUITS = ["S", "H", "D", "C"];

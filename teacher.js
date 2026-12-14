@@ -47,7 +47,7 @@ async function openBulkAddTools(button) {
   button.disabled = true;
   button.textContent = "Loading student tools…";
   try {
-    await t29LoadScript("bulk-students.js?v=72817856");
+    await t29LoadScript("bulk-students.js?v=a87d3d5c");
     await openBulkAdd();
   } catch (e) {
     t29Toast("Couldn’t open Add students. Please try again.");
@@ -78,16 +78,16 @@ async function openClassExport(format) {
 async function init() {
   const u = await requireLogin();
   if (!u) return;
-  if (u.role !== "teacher") { window.location.href = "student.html"; return; }
+  if (u.role !== "teacher") { window.location.href = "student"; return; }
   CURRENT = u;
   CLASS_CODE = u.classCode;
   await t29SvRecoverStale(u); // clears what a student view left behind if its tab was closed without exiting
   // A teacher with no active class (e.g. they just deleted it, or their
   // account somehow has no classCode set) should land on Home to pick or
   // create one, instead of this page crashing on a null class doc.
-  if (!CLASS_CODE) { window.location.href = "teacher-home.html"; return; }
+  if (!CLASS_CODE) { window.location.href = "teacher-home"; return; }
   const clsCheck = await getClassCached(CLASS_CODE);
-  if (!clsCheck) { window.location.href = "teacher-home.html"; return; }
+  if (!clsCheck) { window.location.href = "teacher-home"; return; }
   document.getElementById("whoami").textContent = t29DisplayName(u);
   paintChrome();
   setupClassAdmission(CLASS_CODE);
@@ -830,7 +830,7 @@ async function markAllJobTasksDone() {
     const failed = results.filter(r => r.status === "rejected").length;
     // One notice for everyone that worked (not one class write per student).
     await t29NotifyStudents(CLASS_CODE, { to: targets.filter((s, i) => results[i].status === "fulfilled").map(s => s.username), icon: "briefcase", tone: "mint",
-      title: "Your teacher ticked off your job task for this week", body: "Your wage for this pay cycle is approved.", href: "jobs.html" });
+      title: "Your teacher ticked off your job task for this week", body: "Your wage for this pay cycle is approved.", href: "jobs" });
     if (failed) alert(`Marked ${targets.length - failed} of ${targets.length} as done. ${failed} failed. Please try again.`);
     await render();
   } finally {
@@ -942,7 +942,7 @@ async function removeCoTeacherClick(username) {
 }
 async function leaveCoTeachingClick() {
   if (!await t29Confirm("Leave this class? You'll stop being a co-teacher, and the owner would need to invite you again.")) return;
-  try { await t29LeaveAsCoTeacher(CLASS_CODE, CURRENT.username); window.location.href = "teacher-home.html"; }
+  try { await t29LeaveAsCoTeacher(CLASS_CODE, CURRENT.username); window.location.href = "teacher-home"; }
   catch (e) { document.getElementById("coTeacherMsg").innerHTML = `<div class="error-msg">Couldn't leave. Please try again.</div>`; }
 }
 async function saveWelcomeGrant() {
@@ -1516,7 +1516,7 @@ async function profileRemoveProperty(propId) {
   if (!res.ok) { alert(res.error); return; }
   await t29NotifyStudents(classCode, { to: owner, icon: "house", tone: "coral",
     title: `Your teacher repossessed your property ${prop.name}`,
-    body: `Sale proceeds: ${fmtMoney(res.payout)} (${parts.join(" ")}).${rent}`, href: "property.html" });
+    body: `Sale proceeds: ${fmtMoney(res.payout)} (${parts.join(" ")}).${rent}`, href: "property" });
   alert(`Repossessed.\n\n${proceeds}${rent}`);
   await render();
   if (PROFILE_USER === owner) await renderProfile(owner);
@@ -1580,7 +1580,7 @@ async function profileRemoveVehicle(vehId, username) {
   if (!res.ok) { t29Toast(res.error, { type: "error" }); return; }
   await t29NotifyStudents(CLASS_CODE, { to: username, icon: "car", tone: "coral",
     title: `Your teacher took back your vehicle ${res.name}`,
-    body: res.payout > 0 ? `You were refunded ${fmtMoney(res.payout)}.` : "No refund was given.", href: "transport.html" });
+    body: res.payout > 0 ? `You were refunded ${fmtMoney(res.payout)}.` : "No refund was given.", href: "transport" });
   await render();
   await renderProfile(PROFILE_USER);
 }
@@ -1606,7 +1606,7 @@ async function profileRemoveStoreItem(username, itemId) {
   if (item && sold && sold.ok !== false) {
     await t29NotifyStudents(CLASS_CODE, { to: username, icon: "cart", tone: "coral",
       title: `Your teacher took ${item.name} from you`,
-      body: rate > 0 ? `You were refunded ${Math.round(rate * 100)}% of its price (${fmtMoney(Math.round(item.price * rate * 100) / 100)}).` : "No refund was given.", href: "store.html" });
+      body: rate > 0 ? `You were refunded ${Math.round(rate * 100)}% of its price (${fmtMoney(Math.round(item.price * rate * 100) / 100)}).` : "No refund was given.", href: "store" });
   }
   await render();
   await renderProfile(username);
@@ -1646,7 +1646,7 @@ async function profileRemoveStoreItemBulk(username, itemId, maxQty) {
   if (item) {
     await t29NotifyStudents(CLASS_CODE, { to: username, icon: "cart", tone: "coral",
       title: `Your teacher took ${qty === 1 ? "" : qty + " of your "}${item.name}${qty === 1 ? " from you" : ""}`,
-      body: rate > 0 ? `You were refunded ${Math.round(rate * 100)}% of the price (${fmtMoney(Math.round(item.price * rate * qty * 100) / 100)}).` : "No refund was given.", href: "store.html" });
+      body: rate > 0 ? `You were refunded ${Math.round(rate * 100)}% of the price (${fmtMoney(Math.round(item.price * rate * qty * 100) / 100)}).` : "No refund was given.", href: "store" });
   }
   await render();
   await renderProfile(username);
@@ -1656,7 +1656,7 @@ async function profileRemoveInsurance(username, planId) {
   const plan = ((await getClassCached(CLASS_CODE)).insurancePlans || []).find(p => p.id === planId);
   await cancelInsurance(username, planId);
   await t29NotifyStudents(CLASS_CODE, { to: username, icon: "shield", tone: "coral",
-    title: `Your teacher cancelled your insurance${plan ? ": " + plan.name : ""}`, body: "You are no longer covered by it. You can pick a plan again on the Insurance page.", href: "insurance.html" });
+    title: `Your teacher cancelled your insurance${plan ? ": " + plan.name : ""}`, body: "You are no longer covered by it. You can pick a plan again on the Insurance page.", href: "insurance" });
   await render();
   await renderProfile(username);
 }

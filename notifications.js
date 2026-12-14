@@ -184,7 +184,7 @@ function notifLoanItems(me) {
     out.push({
       id: "loan-" + l.id + "-" + today, ts: dayStart, icon: "loan", tone,
       title, body: `${fmtMoney(l.owed)} still owing. Interest keeps compounding every Monday until it's paid off.`,
-      href: "loan.html", action: true
+      href: "loan", action: true
     });
   });
   return out;
@@ -221,7 +221,7 @@ function notifCardItem(me, cls, card, idSuffix, cardName) {
     title = days === 0 ? `${cardName} payment due today` : `${cardName} statement closed: ${fmtMoney(s.amount)}`;
     body = `Pay ${fmtMoney(owe)} by ${cardDateLabel(s.dueKey)} (${days} ${days === 1 ? "day" : "days"} left) to avoid interest.${penNote}`;
   }
-  return { id, ts, icon: "creditcard", tone, title, body, href: "bank.html#cardCard", action: true };
+  return { id, ts, icon: "creditcard", tone, title, body, href: "bank#cardCard", action: true };
 }
 
 function notifMortgageItems(me, cls) {
@@ -240,12 +240,12 @@ function notifMortgageItems(me, cls) {
       id: "mortgage-" + p.id + "-" + today, ts: dayStart, icon: "house", tone: "coral",
       title: `${onDueDay ? "Mortgage payment due today" : "Mortgage payment due this week"}: ${p.name}`,
       body: `${fmtMoney(mortgageWeekAmount(p.mortgage).total)}. You can pay until the end of Sunday, New Zealand time.`,
-      href: "property.html", action: true
+      href: "property", action: true
     } : {
       id: "mortgage-missed-" + p.id + "-" + today, ts: dayStart, icon: "house", tone: "coral",
       title: "Missed mortgage payment: " + p.name,
       body: "Last week's payment window has closed. Your teacher can see the missed payment.",
-      href: "property.html"
+      href: "property"
     });
   });
   return out;
@@ -274,12 +274,12 @@ function notifPropertyRentalItems(me, cls) {
           id: "rent-" + p.id + "-" + nzDateKey(), ts: dayStart, icon: "house", tone: "coral",
           title: "Rent due today: " + p.name,
           body: `${fmtMoney(p.sublet.price)} this week, renting from a classmate.`,
-          href: "property.html", action: true
+          href: "property", action: true
         } : {
           id: "rent-missed-" + p.id + "-" + nzDateKey(), ts: dayStart, icon: "house", tone: "coral",
           title: "Missed rent: " + p.name,
           body: `It could only be paid on ${DAY_FULL[p.rentDay || "Fri"]}.`,
-          href: "property.html"
+          href: "property"
         });
       }
     }
@@ -289,7 +289,7 @@ function notifPropertyRentalItems(me, cls) {
           id: "sublet-pending-" + p.id, ts: p.sublet.createdTs || dayStart, quiet: true, icon: "house", tone: "navy",
           title: `${p.name} is waiting for teacher approval`,
           body: `Listed at ${fmtMoney(p.sublet.price)}/week. It's visible to classmates once your teacher approves it.`,
-          href: "property.html"
+          href: "property"
         });
       }
       if (p.sublet.status === "rejected" && trustedNow().getTime() - (p.sublet.createdTs || 0) < 3 * 86400000) {
@@ -297,7 +297,7 @@ function notifPropertyRentalItems(me, cls) {
           id: "sublet-rejected-" + p.id, ts: p.sublet.createdTs || dayStart, icon: "house", tone: "coral",
           title: `Your rental listing for ${p.name} was declined`,
           body: p.sublet.rejectReason || "Your teacher didn't approve this listing.",
-          href: "property.html"
+          href: "property"
         });
       }
     }
@@ -322,12 +322,12 @@ function notifNpcRentalItems(me, cls) {
       id: "npc-rent-" + p.id + "-" + nzDateKey(), ts: dayStart, icon: "building", tone: "coral",
       title: "Rent due today: " + p.name,
       body: `${fmtMoney(p.rentPerWeek)} this week, renting from the school.`,
-      href: "property.html", action: true
+      href: "property", action: true
     } : {
       id: "npc-rent-missed-" + p.id + "-" + nzDateKey(), ts: dayStart, icon: "building", tone: "coral",
       title: "Missed rent: " + p.name,
       body: `It could only be paid on ${DAY_FULL[p.rentDay || "Fri"]}.`,
-      href: "property.html"
+      href: "property"
     });
   });
   return out;
@@ -344,7 +344,7 @@ function notifTermDepositItems(me, cls) {
       id: "td-" + d.id + "-" + today, ts: dayStart, icon: "sprout", tone: "lilac",
       title: days === 0 ? "Term deposit matures today" : `Term deposit matures in ${days} ${days === 1 ? "day" : "days"}`,
       body: `${terms?.name || "Term deposit"}: ${fmtMoney(d.amount)}.${Number.isFinite(terms?.rate) ? ` Interest rate is ${terms.rate}%.` : ""}`,
-      href: "termdeposit.html"
+      href: "termdeposit"
     };
   }).filter(Boolean);
 }
@@ -382,7 +382,7 @@ function notifMarketItems(me, cls) {
       id: "mkt-" + m.co.id + "-" + m.date, ts: m.ts, quiet: true, icon: "chart", tone: up ? "mint" : "coral",
       title: `${m.co.name} share price ${up ? "rose" : "fell"} ${Math.abs(m.pct).toFixed(1)}%`,
       body: `${m.co.realSymbol ? `${cardDateLabel(m.date)} close` : "Now"} ${fmtMoney(m.co.price)} a share. You hold ${m.shares} ${m.shares === 1 ? "share" : "shares"}: ${fmtMoney(m.shares * m.co.price)}.`,
-      href: "market.html"
+      href: "market"
     });
   });
 
@@ -397,7 +397,7 @@ function notifMarketItems(me, cls) {
         title: `${top.co.name} ${up ? "rose" : "fell"} ${Math.abs(top.pct).toFixed(1)}%${top.co.realSymbol ? "" : " today"}`,
         body: top.co.realSymbol ? `${cardDateLabel(top.date)} close: ${fmtMoney(top.co.price)} a share.`
           : `Today's biggest mover on the class market. Now ${fmtMoney(top.co.price)} a share.`,
-        href: "market.html"
+        href: "market"
       });
     }
   }
@@ -418,7 +418,7 @@ function notifTransportItems(me, cls) {
     id: "transport-" + today, ts: notifTodayStartMs(today), icon: "car", tone: "coral",
     title: "Transport payment due today",
     body: `${fmtMoney(amount)} for this week. It can only be paid today.`,
-    href: "transport.html", action: true
+    href: "transport", action: true
   }];
 }
 
@@ -434,7 +434,7 @@ function notifEventItems(me, cls) {
       id: "bigev-" + e.id, ts: dayStart, icon: "bolt", tone: "coral",
       title: "Big event needs a decision",
       body: `${e.name}: ${fmtMoney(e.cost)}. ${e.takesAsset === false ? "Pay it or claim on insurance." : "Pay it, claim on insurance, or lose the asset."}`,
-      href: "events.html", action: true
+      href: "events", action: true
     });
   });
   return out;
@@ -455,7 +455,7 @@ function notifPromotionItems(me) {
     id: "promo-" + promo.jobId + "-" + promo.tierId, ts: notifTodayStartMs(), icon: "briefcase", tone: "gold",
     title: `Promotion offer: ${promo.tierName}`,
     body: `${promo.jobTitle}. Accept to move up to ${fmtMoney(promo.wage)} a week.`,
-    href: "student.html", action: true
+    href: "student", action: true
   }];
 }
 
@@ -478,7 +478,7 @@ function notifSideHustleItems(me, cls) {
     title: "Side hustle check-in is open right now",
     // e.g. "until 4:15pm" (hourLabel gives "4pm", so the minutes go in the middle)
     body: `${hustle.name}. You have until ${(hour % 12) || 12}:15${hour < 12 ? "am" : "pm"} to check in and get paid ${fmtMoney(quote.amount)}${quote.bonus > 0 ? `, including a ${fmtMoney(quote.bonus)} streak bonus` : ""}.`,
-    href: "student.html#sideHustleCard", action: true
+    href: "student#sideHustleCard", action: true
   }];
 }
 
@@ -499,7 +499,7 @@ function notifSideHustleRequestItems(me, cls) {
       id: "sh-request-" + req.hustleId + "-" + req.checkinHour, ts: dayStart, quiet: true, icon: "briefcase", tone: "navy",
       title: "Side hustle change waiting for approval",
       body: `Switching to ${hustle ? hustle.name : "a new hustle"}, checking in at ${hourLabel(req.checkinHour)}. It applies once your teacher approves it.`,
-      href: "student.html"
+      href: "student"
     });
   }
   // No timestamp is stored on the denial itself (the data-*.js files only clear it
@@ -512,7 +512,7 @@ function notifSideHustleRequestItems(me, cls) {
       id: "sh-denied-" + nzDateKey(), ts: dayStart, icon: "briefcase", tone: "coral",
       title: "Your side hustle change was denied",
       body: me.sideHustleDenialNote,
-      href: "student.html"
+      href: "student"
     });
   }
   return out;
@@ -538,7 +538,7 @@ function notifQuizItems(me, cls) {
     title: st === "overdue" ? `Overdue quiz: ${q.title}` : `Quiz to pass: ${q.title}`,
     body: `${module ? `Required for ${module.label}. ` : ""}You need ${q.passMark}% or better.${due}`,
     ...(module ? { onClick: `t29OpenQuizForModule(${JSON.stringify(module.key)}, ${JSON.stringify(q.id)})` }
-      : { href: "student.html#practiceQuizzes" }), action: true
+      : { href: "student#practiceQuizzes" }), action: true
     };
   });
 }
@@ -573,7 +573,7 @@ async function notifLoadTeacherQuizItems(classCode, today) {
       id: "tq-" + r.quiz.id + "-" + today + "-" + n, ts: notifTodayStartMs(today), icon: "quiz", tone: "coral",
       title: `${n} ${n === 1 ? "student hasn't" : "students haven't"} passed "${r.quiz.title}"`,
       body: `Due ${quizDeadlineLabel(r.quiz.deadline)}. ${names}${n > 4 ? ` and ${n - 4} more` : ""}.`,
-      href: "quizzes.html#overdueWrap"
+      href: "quizzes#overdueWrap"
     };
   });
 }
@@ -595,7 +595,7 @@ function notifMarketplaceItems(me, cls) {
           ts: Math.max(dayStart, o.ts || 0), icon: "swap", tone: "gold",
           title: `${who} offered ${fmtMoney(o.amount)}${q > 1 ? " each" : ""} for ${q > 1 ? q + " × " : ""}${l.name}`,
           body: (q > 1 ? `${fmtMoney(total)} in total. ` : "") + `Your asking price is ${fmtMoney(l.price)}${q > 1 ? " each" : ""}. Open the Trade Centre to accept or decline.` + (o.note ? ` “${String(o.note).slice(0, 80)}”` : ""),
-          href: "marketplace.html", action: true
+          href: "marketplace", action: true
         });
       });
     }
@@ -607,7 +607,7 @@ function notifMarketplaceItems(me, cls) {
           id: "offer-declined-" + l.id + "-" + o.id, ts: o.respondedTs || dayStart, icon: "swap", tone: "coral",
           title: `Your offer on ${l.name} was declined`,
           body: `The seller didn't accept ${fmtMoney(o.amount)}${q > 1 ? " each for " + q : ""}. You can send a new offer or buy it at the asking price.`,
-          href: "marketplace.html"
+          href: "marketplace"
         });
       }
       if (o.status === "countered" && o.counter && l.status === "active") {
@@ -615,7 +615,7 @@ function notifMarketplaceItems(me, cls) {
           id: "offer-counter-" + l.id + "-" + o.id, ts: Math.max(dayStart, o.counter.ts || 0), icon: "swap", tone: "gold",
           title: `Counter-offer on ${l.name}: ${fmtMoney(o.counter.amount)}${q > 1 ? " each" : ""}`,
           body: `You offered ${fmtMoney(o.amount)}. Open the Trade Centre to accept or decline.` + (o.counter.note ? ` “${String(o.counter.note).slice(0, 80)}”` : ""),
-          href: "marketplace.html", action: true
+          href: "marketplace", action: true
         });
       }
     });
@@ -624,7 +624,7 @@ function notifMarketplaceItems(me, cls) {
         id: "pending-" + l.id, ts: l.ts || dayStart, quiet: true, icon: "swap", tone: "navy",
         title: `${l.name}${listingQuantity(l) > 1 ? " ×" + listingQuantity(l) : ""} ${listingQuantity(l) > 1 ? "are" : "is"} waiting for teacher approval`,
         body: `Listed at ${fmtMoney(l.price)}. It goes live once your teacher approves it.`,
-        href: "marketplace.html"
+        href: "marketplace"
       });
     }
     if (l.seller === me.username && l.status === "rejected" && trustedNow().getTime() - (l.ts || 0) < 3 * 86400000) {
@@ -632,7 +632,7 @@ function notifMarketplaceItems(me, cls) {
         id: "rejected-" + l.id, ts: l.ts || dayStart, icon: "swap", tone: "coral",
         title: `Your listing for ${l.name} was taken down`,
         body: l.rejectReason || "Your teacher removed this listing.",
-        href: "marketplace.html"
+        href: "marketplace"
       });
     }
   });
@@ -658,7 +658,7 @@ function notifMarketplaceNewListingItems(me, cls) {
       id: "newlisting-" + l.id, ts: l.liveTs || l.ts, icon: "swap", tone: "gold",
       title: `New in the Trade Centre: ${l.name}${q > 1 ? " ×" + q : ""}`,
       body: `A classmate listed ${q > 1 ? "these" : "it"} at ${fmtMoney(l.price)}${q > 1 ? " each" : ""}. Open the Trade Centre to take a look.`,
-      href: "marketplace.html"
+      href: "marketplace"
     };
   });
 }
@@ -668,15 +668,15 @@ function notifMarketplaceNewListingItems(me, cls) {
 // from the stored notice, because that text is written by students.
 const NOTIF_INBOX_TTL_MS = 14 * 24 * 3600 * 1000;
 const NOTIF_INBOX_KINDS = {
-  time:    { icon: "hourglass", href: "teacher.html#timeExemptionBanner" },
-  hustle:  { icon: "briefcase", href: "jobs.html#applicationsCard" },
-  job:     { icon: "briefcase", href: "jobs.html#applicationsCard" },
-  card:    { icon: "wallet",    href: "bank.html#cardTeacherCard" },
-  account: { icon: "piggy",     href: "bank.html#acctTeacherCard" },
-  listing: { icon: "swap",      href: "marketplace.html#approvalCard" },
-  sublet:  { icon: "house",     href: "property.html#pane-classmates" },
-  tick:    { icon: "briefcase", href: "jobs.html#logTrackerCard" },
-  reportreset: { icon: "chart", href: "reports.html#resetRequestsCard" }
+  time:    { icon: "hourglass", href: "teacher#timeExemptionBanner" },
+  hustle:  { icon: "briefcase", href: "jobs#applicationsCard" },
+  job:     { icon: "briefcase", href: "jobs#applicationsCard" },
+  card:    { icon: "wallet",    href: "bank#cardTeacherCard" },
+  account: { icon: "piggy",     href: "bank#acctTeacherCard" },
+  listing: { icon: "swap",      href: "marketplace#approvalCard" },
+  sublet:  { icon: "house",     href: "property#pane-classmates" },
+  tick:    { icon: "briefcase", href: "jobs#logTrackerCard" },
+  reportreset: { icon: "chart", href: "reports#resetRequestsCard" }
 };
 function notifTeacherInboxItems(inbox) {
   const cutoff = trustedNow().getTime() - NOTIF_INBOX_TTL_MS;
@@ -721,7 +721,7 @@ function notifTeacherChangeItems(me, cls) {
   const cutoff = trustedNow().getTime() - NOTIF_TEACHER_TTL_MS;
   const out = notifRecentCrises(me, cls, cutoff).map(e => ({
     id: "crisis-" + e.id, ts: e.ts, icon: "chart", tone: "gold",
-    title: "Classroom crisis: " + e.name, body: crisisMarketSummary(e), href: "events.html#history"
+    title: "Classroom crisis: " + e.name, body: crisisMarketSummary(e), href: "events#history"
   }));
   list.forEach(n => {
     if (!n || !n.id || !n.title || (n.ts || 0) < cutoff) return;
@@ -1206,7 +1206,7 @@ function notifSaveAlerted(set) {
 async function notifGetSwReg() {
   if (!("serviceWorker" in navigator)) return null;
   try {
-    const reg = await navigator.serviceWorker.register("notif-sw.js?v=e8f45140");
+    const reg = await navigator.serviceWorker.register("notif-sw.js?v=d7e09862");
     if (!reg.active) await Promise.race([navigator.serviceWorker.ready, new Promise(r => setTimeout(r, 4000))]);
     return reg;
   } catch (e) { return null; }
@@ -1468,7 +1468,7 @@ function notifBuildPanel() {
     </div>
     <div class="notif-device" id="notifDevice"></div>
     <div class="notif-list" id="notifList"></div>
-    <div class="notif-foot"><a href="bank.html">See my full account history ›</a></div>
+    <div class="notif-foot"><a href="bank">See my full account history ›</a></div>
   `;
   document.body.appendChild(panel);
   notifDeviceControl(panel.querySelector("#notifDevice"));
@@ -1922,7 +1922,7 @@ function notifHandleDeepLink(e) {
   const a = e.target.closest && e.target.closest("#notifList a.notif-row-action[href]");
   if (!a) return;
   const url = new URL(a.getAttribute("href"), location.href);
-  if (url.pathname !== location.pathname || url.search !== location.search || !url.hash || !NOTIF_DEEP_IDS.includes(url.hash.slice(1))) return;
+  if (url.pathname.replace(/\.html$/, "") !== location.pathname.replace(/\.html$/, "") || url.search !== location.search || !url.hash || !NOTIF_DEEP_IDS.includes(url.hash.slice(1))) return;
   e.preventDefault();
   notifClose();
   if (location.hash !== url.hash) history.replaceState(null, "", url.hash);

@@ -11,7 +11,7 @@ let CURRENT;
 async function init() {
   const u = await requireLogin({ skipTimeLimit: true });
   if (!u) return;
-  if (u.role !== "student") { window.location.href = "teacher-home.html"; return; }
+  if (u.role !== "student") { window.location.href = "teacher-home"; return; }
   CURRENT = u;
 
   paintIconSlots();
@@ -21,7 +21,7 @@ async function init() {
   if (!timeLimitStatus(u).reached) {
     // Limit no longer applies (teacher removed it, or a new day started) —
     // send them straight back in instead of leaving them stuck here.
-    window.location.replace("student.html");
+    window.location.replace("student");
     return;
   }
 
@@ -36,7 +36,7 @@ async function init() {
   let latest = u;
   const recheck = () => {
     if (timeLimitStatus(latest).reached) return true;
-    window.location.replace("student.html");
+    window.location.replace("student");
     return false;
   };
   const applyUpdate = fresh => {

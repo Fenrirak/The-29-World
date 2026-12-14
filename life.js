@@ -44,7 +44,7 @@ async function init() {
   CURRENT = u;
   IS_TEACHER = u.role === "teacher";
   document.getElementById("whoami").textContent = t29DisplayName(u);
-  document.getElementById("navHome").href = IS_TEACHER ? "teacher.html" : "student.html";
+  document.getElementById("navHome").href = IS_TEACHER ? "teacher" : "student";
   document.getElementById("navHomeLabel").textContent = "Dashboard";
   document.getElementById("teacherPanel").classList.toggle("hidden", !IS_TEACHER);
   document.getElementById("defListCard").classList.toggle("hidden", !IS_TEACHER);

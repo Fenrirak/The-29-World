@@ -362,11 +362,11 @@ window.addEventListener("load", () => setTimeout(() => {
    behave exactly as before (see "Phone top bar dropdowns" in style.css).
 ============================================================================ */
 const T29_NAV_GROUPS = [
-  { label: "Money", hrefs: ["bank.html", "budget.html", "termdeposit.html", "kiwisaver.html", "loan.html", "market.html"] },
-  { label: "Buy & sell", hrefs: ["store.html", "marketplace.html"] },
-  { label: "Life", hrefs: ["jobs.html", "transport.html", "property.html", "insurance.html", "tax.html", "events.html", "life.html"] },
-  { label: "Games", hrefs: ["gambling.html"] },
-  { label: "Teacher", hrefs: ["quizzes.html", "reports.html", "worksheets.html"] }
+  { label: "Money", hrefs: ["bank", "budget", "termdeposit", "kiwisaver", "loan", "market"] },
+  { label: "Buy & sell", hrefs: ["store", "marketplace"] },
+  { label: "Life", hrefs: ["jobs", "transport", "property", "insurance", "tax", "events", "life"] },
+  { label: "Games", hrefs: ["gambling"] },
+  { label: "Teacher", hrefs: ["quizzes", "reports", "worksheets"] }
 ];
 
 function closeNavGroups(except) {

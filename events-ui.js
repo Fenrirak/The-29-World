@@ -830,7 +830,7 @@ function beShowReminder(which, entry) {
   const old = document.getElementById("anwBigEventReminderModal");
   if (old && old.beClose) old.beClose();
   const final = which === "final";
-  const onBank = /bank\.html$/.test(location.pathname);
+  const onBank = /bank(\.html)?$/.test(location.pathname);
   const overlay = document.createElement("div");
   overlay.id = "anwBigEventReminderModal";
   overlay.className = "anw-modal-overlay";
@@ -846,7 +846,7 @@ function beShowReminder(which, entry) {
       <div class="be-actions">
         <button class="btn gold" id="beRemOpen" type="button">${final ? "Yes, open the big event" : "Open the big event"}</button>
         ${final && !onBank
-          ? `<a class="btn secondary" href="bank.html">Not yet. Go to Bank</a>`
+          ? `<a class="btn secondary" href="bank">Not yet. Go to Bank</a>`
           : `<button class="btn secondary" id="beRemClose" type="button">${final ? "Not yet" : "Keep going"}</button>`}
       </div>
     </div>`;

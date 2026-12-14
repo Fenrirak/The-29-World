@@ -30,7 +30,7 @@ async function init() {
   CURRENT = u;
   IS_TEACHER = u.role === "teacher";
   document.getElementById("whoami").textContent = t29DisplayName(u);
-  document.getElementById("navHome").href = IS_TEACHER ? "teacher.html" : "student.html";
+  document.getElementById("navHome").href = IS_TEACHER ? "teacher" : "student";
   document.getElementById("navHomeLabel").textContent = "Dashboard";
   document.getElementById("teacherView").classList.toggle("hidden", !IS_TEACHER);
   document.getElementById("studentView").classList.toggle("hidden", IS_TEACHER);
@@ -360,7 +360,7 @@ function renderHome(me, cls, s, ks) {
     body.innerHTML = `
       <p class="ks-note-line">You can use up to <strong>${fmtMoney(info.available)}</strong> of your KiwiSaver to buy your first home.</p>
       <p class="muted-small">On the Property page, tick "Use my KiwiSaver" when you buy.</p>
-      <a class="btn gold" href="property.html">Go to Property</a>`;
+      <a class="btn gold" href="property">Go to Property</a>`;
   } else {
     body.innerHTML = `<p class="ks-note-line">${escapeHtml(info.reason || "You can't use your KiwiSaver for a home right now.")}</p>`;
   }
