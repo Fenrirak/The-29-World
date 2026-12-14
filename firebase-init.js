@@ -511,7 +511,8 @@ window.firebase = { auth: authFn, firestore: firestoreFn };
 
 // Cloud Functions bridge (loaded on first use, so pages that never call one pay nothing).
 // Flip `transfers` to true ONLY after t29Transfer is deployed and T29_TRANSFERS_MODE is "on".
-window.T29_FUNCTIONS = { region: "australia-southeast1", transfers: true };
+// Flip `trades` to true ONLY after t29Trade is deployed and T29_TRADES_MODE is "on".
+window.T29_FUNCTIONS = { region: "australia-southeast1", transfers: false, trades: true };
 let _t29FunctionsMod = null;
 window.t29CallFunction = async function t29CallFunction(name, data) {
   await window.T29_AUTH_READY;

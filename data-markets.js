@@ -1307,6 +1307,9 @@ async function _settleListing(classCode, listingId, buyerUsername, agreedPrice, 
       const buyer = Object.assign({ username: buyerUsername }, buyerSnap.data());
       const seller = Object.assign({ username: listing.seller }, sellerSnap.data());
       if (listing.seller === buyerUsername) throw new Error("OWN_LISTING");
+      // Both sides must belong to this class (a teacher trading in Student view must teach it).
+      const inClass = u => u.role === "teacher" ? t29CanTeachClass(cls, u.username) : u.classCode === classCode;
+      if (!inClass(buyer) || !inClass(seller)) throw new Error("NOT_FOUND");
       if (units > listingQuantity(listing) || (listing.assetType !== "store" && units !== 1)) throw new Error("QTY");
       if (!_marketplaceStillOwns(cls, seller, listing)) throw new Error("GONE");
       // The seller has a big event waiting that puts this very thing at
@@ -2590,3 +2593,31 @@ async function getBlackjackRound(username) {
   if (!user || !user.blackjackRound) return null;
   return bjClientView(user.blackjackRound);
 }
+
+/* When window.T29_FUNCTIONS.trades is true, Trade Centre listings, offers and sales run in the t29Trade
+   Cloud Function (which runs the functions above on the server). */
+(function () {
+  const route = (action, local) => async function (username, classCode, ...args) {
+    if (!(window.T29_FUNCTIONS && window.T29_FUNCTIONS.trades)) return local.apply(this, arguments);
+    try {
+      const res = await window.t29CallFunction("t29Trade", { from: username, action, classCode, args });
+      // The server wrote these, so drop this page's cached copies.
+      window._rcDel?.("classes", classCode);
+      window._rcDel?.("users", username);
+      window._anwOnWriteSettled?.();
+      return res;
+    } catch (e) {
+      console.warn("t29Trade failed:", e);
+      return { ok: false, error: "We couldn't confirm that. Check the Trade Centre and your balance before trying again." };
+    }
+  };
+  createListing = route("create", createListing);
+  cancelListing = route("cancel", cancelListing);
+  updateListing = route("update", updateListing);
+  buyListing = route("buy", buyListing);
+  makeOffer = route("offer", makeOffer);
+  setOfferStatus = route("offerStatus", setOfferStatus);
+  counterOffer = route("counter", counterOffer);
+  acceptCounter = route("acceptCounter", acceptCounter);
+  acceptOffer = route("acceptOffer", acceptOffer);
+})();
