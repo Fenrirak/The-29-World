@@ -7589,6 +7589,10 @@ async function moveBankMoney(username, classCode, fromId, toId, amount) {
 async function sendMoneyFrom(fromUser, toUser, amount, note, sourceId) {
   { const g = await t29NoteGate(fromUser, note); if (g) return g; } // school-appropriate reasons only (teachers aren't filtered)
   if (!sourceId || sourceId === "cash") return transferMoney(fromUser, toUser, amount, note, { allowOverdraft: true });
+  if (t29UseServerTransfers()) {
+    const res = await t29ServerTransfer(fromUser, toUser, amount, note, { sourceId, allowOverdraft: true });
+    return res.ok ? { ok: true, fee: res.fee || 0, fromName: res.fromName || "" } : { ok: false, error: t29TransferErrorMessage(res) };
+  }
   amount = acctRound(amount);
   if (!(amount > 0) || !isFinite(amount)) return { ok: false, error: "Enter an amount greater than zero." };
   if (fromUser === toUser) return { ok: false, error: "You can't send money to yourself." };

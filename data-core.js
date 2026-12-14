@@ -3259,6 +3259,42 @@ async function logTxn(classCode, txn, opts) {
   await Promise.all([...affected].map(u => recordReportActivity(u, built)));
 }
 
+/* ===================== Server-side transfers (Cloud Functions) =====================
+   When window.T29_FUNCTIONS.transfers is true, money sent to another person is
+   moved by the t29Transfer function instead of by this browser editing the
+   other account. The function repeats every check below and adds the ledger
+   row and report totals in the same transaction. */
+function t29UseServerTransfers() { return !!(window.T29_FUNCTIONS && window.T29_FUNCTIONS.transfers); }
+
+async function t29ServerTransfer(fromUser, toUser, amount, note, opts) {
+  try {
+    return await window.t29CallFunction("t29Transfer", { from: fromUser, to: toUser, amount: Number(amount),
+      note: note || "", sourceId: (opts && opts.sourceId) || "cash", allowOverdraft: !!(opts && opts.allowOverdraft) });
+  } catch (e) {
+    // A timed-out call may still have succeeded, so never retry silently.
+    return { ok: false, code: e && e.code === "functions/permission-denied" ? "DENIED" : "NETWORK" };
+  }
+}
+
+function t29TransferErrorMessage(res) {
+  const code = String((res && res.code) || "");
+  const fixed = {
+    BROKE: "You don't have enough money for that.",
+    OTHER_CLASS: "You can only send money within your own class.",
+    SELF: "You can't send money to yourself.",
+    BAD_AMOUNT: "Enter an amount greater than zero.",
+    CLASS_PAUSED: "This class is paused, so payments are switched off.",
+    CARD_TEACHER_ONLY: "A credit card can only pay your teacher. Pay other students from your cash or accounts.",
+    NETWORK: "We couldn't confirm that payment. Check your balance before trying again.",
+    DENIED: "You can't make that payment."
+  };
+  if (code.startsWith("NOTE:")) return code.slice(5);
+  if (fixed[code]) return fixed[code];
+  const e = new Error(code);
+  return (typeof acctMoveError === "function" && acctMoveError(e)) || (typeof cardPayError === "function" && cardPayError(e)) ||
+    "Something went wrong. Please try again.";
+}
+
 async function transferMoney(fromUser, toUser, amount, note, opts) {
   amount = Math.round((Number(amount) || 0) * 100) / 100;
   const fromRef = usersCol().doc(fromUser);
@@ -3267,6 +3303,17 @@ async function transferMoney(fromUser, toUser, amount, note, opts) {
   // Both writes below would hit the same doc and the second would win, leaving the
   // sender with MORE money instead of the same.
   if (fromUser === toUser) return { ok: false, error: "You can't send money to yourself." };
+  if (t29UseServerTransfers()) {
+    const res = await t29ServerTransfer(fromUser, toUser, amount, note, { allowOverdraft: !!opts?.allowOverdraft });
+    if (!res.ok) return { ok: false, error: t29TransferErrorMessage(res) };
+    let sender = null;
+    try { sender = await getUserCached(fromUser); } catch (e) { /* the money already moved; skip the notice */ }
+    if (sender?.role === "teacher" && !opts?.silent) {
+      await t29NotifyStudents(sender.classCode, { to: toUser, icon: "coin", tone: "mint",
+        title: `Your teacher sent you ${fmtMoney(amount)}`, body: note ? `Note: ${note}` : "It was added to your balance.", href: "bank" });
+    }
+    return { ok: true };
+  }
   const entry = buildLedgerEntry({ type: "transfer", from: fromUser, to: toUser, amount, note: note || "" });
   let from;
   try {

@@ -509,6 +509,17 @@ firestoreFn.FieldValue = { serverTimestamp, increment, delete: deleteField, arra
 window.fdb = fdb;
 window.firebase = { auth: authFn, firestore: firestoreFn };
 
+// Cloud Functions bridge (loaded on first use, so pages that never call one pay nothing).
+// Flip `transfers` to true ONLY after t29Transfer is deployed and T29_TRANSFERS_MODE is "on".
+window.T29_FUNCTIONS = { region: "australia-southeast1", transfers: false };
+let _t29FunctionsMod = null;
+window.t29CallFunction = async function t29CallFunction(name, data) {
+  await window.T29_AUTH_READY;
+  _t29FunctionsMod = _t29FunctionsMod || await import("https://www.gstatic.com/firebasejs/13.1.0/firebase-functions.js");
+  const call = _t29FunctionsMod.httpsCallable(_t29FunctionsMod.getFunctions(_app, window.T29_FUNCTIONS.region), name);
+  return (await call(data)).data;
+};
+
 // A second, throw-away Firebase connection used ONLY while a teacher adds a
 // list of students at once (see t29BulkCreateStudents in data-core.js).
 //
