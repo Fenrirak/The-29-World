@@ -1452,7 +1452,7 @@ function defaultClassData(code, className, teacherUsername) {
     truckLicence: { price: 0, description: "" },
     sellBackRates: { car: 0.8, truck: 0.85, bike: 0.75 },
     propertyBreakFee: 0,
-    propertyAgentFeePct: 0,
+    propertyAgentFeePct: 2.5, // default agent fee on selling property (0 = off)
     sideHustles: [],
     lifestyleLock: { threshold: 0, modules: [] },
     dailyTimeLimitMinutes: null, // null/0 = no limit; minutes of active time per student per day
@@ -1886,7 +1886,8 @@ function _classDataFromTemplate(code, className, teacherUsername, template, opts
   cls.publicTransportFee = _cloneDoc(template.publicTransportFee || cls.publicTransportFee);
   cls.publicTransportFeeOverrides = _cloneDoc(template.publicTransportFeeOverrides || {});
   cls.propertyBreakFee = Math.max(0, Number(template.propertyBreakFee) || 0);
-  cls.propertyAgentFeePct = Math.min(100, Math.max(0, Math.round((Number(template.propertyAgentFeePct) || 0) * 100) / 100));
+  // A template that has no agent fee saved yet gets the 2.5% default; a saved 0 stays 0 (off).
+  cls.propertyAgentFeePct = Math.min(100, Math.max(0, Math.round((template.propertyAgentFeePct == null ? 2.5 : (Number(template.propertyAgentFeePct) || 0)) * 100) / 100));
   cls.movingCost = Math.max(0, Number(template.movingCost) || 0);
   cls.propertyRentals = _cloneDoc(template.propertyRentals || {});
   if (template.homeContribution > 0) cls.homeContribution = template.homeContribution;
@@ -4511,7 +4512,8 @@ function withNewModuleDefaults(cls) {
   // default (no break fee). See setPropertyBreakFee, sellProperty.
   if (cls.propertyBreakFee === undefined) cls.propertyBreakFee = 0;
   // Teacher-set agent fee: a percentage (0-100) of the sale price, taken out of the proceeds when a
-  // property is sold back to the class. 0 by default (no fee). See setPropertyAgentFee, propertySaleQuote.
+  // property is sold back to the class. New classes start at 2.5%; 0 = off. A class that has never had one set
+  // stays at 0 here so existing classes aren't suddenly charged. See setPropertyAgentFee, propertySaleQuote.
   if (cls.propertyAgentFeePct === undefined) cls.propertyAgentFeePct = 0;
   // Teacher manual override: an ISO week key (see isoWeekKey) for which the
   // teacher has declared mortgage payments due *right now*, regardless of

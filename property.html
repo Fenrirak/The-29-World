@@ -508,10 +508,10 @@ if(k.indexOf('role-teacher')>-1){var l=nav.querySelector('a[data-module="budget"
         <div class="set-row">
           <div class="set-text">
             <strong>Agent fee</strong>
-            <span class="muted-small">A percentage of the sale price taken out of the proceeds whenever a property is sold back to the class, including when you sell or repossess it for a student. 0 = none. Buying is never charged.</span>
+            <span class="muted-small">A percentage of the sale price taken out of the proceeds whenever a property is sold back to the class, including when you sell or repossess it for a student. New classes start at 2.5%. 0 = off. Buying is never charged.</span>
           </div>
           <div class="set-ctl">
-            <input id="propertyAgentFeeInput" type="number" min="0" max="100" step="0.01" aria-label="Agent fee as a percentage of the sale price" placeholder="%">
+            <input id="propertyAgentFeeInput" type="number" min="0" max="100" step="0.01" aria-label="Agent fee as a percentage of the sale price (0 = off, default 2.5)" placeholder="% (default 2.5)">
             <button class="btn small secondary" onclick="savePropertyAgentFeeClick()" id="savePropertyAgentFeeBtn">Save</button>
           </div>
           <div id="propertyAgentFeeMsg" class="set-msg"></div>
@@ -760,7 +760,7 @@ if(k.indexOf('role-teacher')>-1){var l=nav.querySelector('a[data-module="budget"
 <script defer src="settings-menu.js?v=fa0b65ac"></script>
 <script defer src="shortcuts.js?v=02d9fca3"></script>
 <script defer src="offline.js?v=6c8c80d0"></script>
-<script defer src="data-core.js?v=a79aa885"></script>
+<script defer src="data-core.js?v=9ca866ec"></script>
 <script defer src="data-money.js?v=1a6dfcb2"></script>
 <script defer src="data-life.js?v=58e32f08"></script>
 <script defer src="data-property.js?v=ab910f16"></script>
