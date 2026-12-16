@@ -29,9 +29,9 @@
 <link rel="manifest" href="manifest.json">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <meta name="theme-color" content="#1f2b44">
-<link rel="stylesheet" href="style.css?v=53dda1c4">
+<link rel="stylesheet" href="style.css?v=652aa0e7">
 <link rel="stylesheet" href="status.css?v=bd883365">
-<script defer src="status.js?v=26bc20c6"></script>
+<script defer src="status.js?v=84167cc6"></script>
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -85,7 +85,7 @@
     <p class="status-unavailable" id="statusUnavailable">Live checks need JavaScript. If they don’t start, reload the page or use the connection steps below.</p>
 
     <div class="status-actions" id="statusActions" hidden>
-      <button type="button" class="btn small" id="statusRefresh" aria-disabled="true"><span class="icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" focusable="false"><path d="M20 12a8 8 0 1 1-2.6-5.9" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/><path d="M20 4.5V9h-4.5" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg></span><span id="statusRefreshLabel">Checking…</span></button>
+      <button type="button" class="btn small" id="statusRefresh" aria-disabled="true"><span class="icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" focusable="false"><path d="M20 12a8 8 0 1 1-2.6-5.9" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/><path d="M20.5 3.5V10H14Z" fill="currentColor" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/></svg></span><span id="statusRefreshLabel">Checking…</span></button>
       <p class="muted-small status-checked" id="statusChecked"></p>
     </div>
     <p class="muted-small status-note">Live checks repeat every minute while this page is visible. Another device or network may see different results.</p>
@@ -100,7 +100,7 @@
           <p class="status-desc">The pages and files you’re using right now.</p>
         </div>
         <div class="status-meta">
-          <span class="badge navy" data-badge><span class="icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" focusable="false"><circle cx="12" cy="12" r="8.5" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/><path d="M12 7.5V12l3 2" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg></span><span>Checking…</span></span>
+          <span class="badge navy" data-badge><span class="icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" focusable="false"><path fill="currentColor" fill-rule="evenodd" d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20ZM11 6.5h2v5l3.6 2.4-1.1 1.7-4.5-3Z"/></svg></span><span>Checking…</span></span>
           <span class="status-ms" data-ms></span>
         </div>
         <p class="status-detail" data-detail hidden></p>
@@ -112,7 +112,7 @@
           <p class="status-desc">Logging in, signing out and staying signed in.</p>
         </div>
         <div class="status-meta">
-          <span class="badge navy" data-badge><span class="icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" focusable="false"><circle cx="12" cy="12" r="8.5" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/><path d="M12 7.5V12l3 2" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg></span><span>Checking…</span></span>
+          <span class="badge navy" data-badge><span class="icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" focusable="false"><path fill="currentColor" fill-rule="evenodd" d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20ZM11 6.5h2v5l3.6 2.4-1.1 1.7-4.5-3Z"/></svg></span><span>Checking…</span></span>
           <span class="status-ms" data-ms></span>
         </div>
         <p class="status-detail" data-detail hidden></p>
@@ -121,10 +121,10 @@
       <li class="status-item" data-service="data" data-state="checking">
         <div>
           <p class="status-name">Saving and class data</p>
-          <p class="status-desc">Balances, jobs, purchases and class settings.</p>
+          <p class="status-desc">Balances, jobs, purchases, the Trade Centre and class settings.</p>
         </div>
         <div class="status-meta">
-          <span class="badge navy" data-badge><span class="icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" focusable="false"><circle cx="12" cy="12" r="8.5" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/><path d="M12 7.5V12l3 2" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg></span><span>Checking…</span></span>
+          <span class="badge navy" data-badge><span class="icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" focusable="false"><path fill="currentColor" fill-rule="evenodd" d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20ZM11 6.5h2v5l3.6 2.4-1.1 1.7-4.5-3Z"/></svg></span><span>Checking…</span></span>
           <span class="status-ms" data-ms></span>
         </div>
         <p class="status-detail" data-detail hidden></p>
@@ -136,7 +136,7 @@
           <p class="status-desc">Sign-in and saving tools that load from Google.</p>
         </div>
         <div class="status-meta">
-          <span class="badge navy" data-badge><span class="icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" focusable="false"><circle cx="12" cy="12" r="8.5" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/><path d="M12 7.5V12l3 2" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg></span><span>Checking…</span></span>
+          <span class="badge navy" data-badge><span class="icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" focusable="false"><path fill="currentColor" fill-rule="evenodd" d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20ZM11 6.5h2v5l3.6 2.4-1.1 1.7-4.5-3Z"/></svg></span><span>Checking…</span></span>
           <span class="status-ms" data-ms></span>
         </div>
         <p class="status-detail" data-detail hidden></p>
@@ -180,6 +180,7 @@
       <li><code>identitytoolkit.googleapis.com</code><span class="status-host-use">Sign-in</span></li>
       <li><code>securetoken.googleapis.com</code><span class="status-host-use">Staying signed in</span></li>
       <li><code>firestore.googleapis.com</code><span class="status-host-use">Saving and class data</span></li>
+      <li><code>australia-southeast1-world-e0c82.cloudfunctions.net</code><span class="status-host-use">Trade Centre</span></li>
     </ul>
     <div class="status-copy" id="statusCopy" hidden>
       <button type="button" class="btn small secondary" id="copyHostsBtn">Copy addresses</button>

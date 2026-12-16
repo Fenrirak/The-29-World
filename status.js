@@ -20,7 +20,9 @@
     { id: "signin", hosts: [
       { label: "identitytoolkit.googleapis.com", url: "https://identitytoolkit.googleapis.com/" },
       { label: "securetoken.googleapis.com", url: "https://securetoken.googleapis.com/" }] },
-    { id: "data", hosts: [{ label: "firestore.googleapis.com", url: "https://firestore.googleapis.com/" }] },
+    { id: "data", hosts: [
+      { label: "firestore.googleapis.com", url: "https://firestore.googleapis.com/" },
+      { label: "australia-southeast1-world-e0c82.cloudfunctions.net", url: "https://australia-southeast1-world-e0c82.cloudfunctions.net/" }] },
     { id: "files", hosts: [{ label: "www.gstatic.com", url: "https://www.gstatic.com/firebasejs/13.1.0/firebase-app.js", cors: true,
       content: /^(text\/javascript|application\/(javascript|x-javascript))$/i }] }
   ];
@@ -36,14 +38,13 @@
   const refreshLabel = $("statusRefreshLabel");
   const checkedEl = $("statusChecked");
 
-  /* Icons in the same style as icons.js: 24px grid, round caps, drawn in currentColor. */
-  const STROKE = 'stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"';
+  /* Icons in the same filled style as icons.js: 24px grid, drawn in currentColor. */
   const svg = body => '<svg viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false">' + body + "</svg>";
   const ICON = {
-    check: svg('<path d="M5 12.5l4.5 4.5L19 7.5" ' + STROKE + "/>"),
-    clock: svg('<circle cx="12" cy="12" r="8.5" ' + STROKE + '/><path d="M12 7.5V12l3 2" ' + STROKE + "/>"),
-    cross: svg('<path d="M6.5 6.5l11 11M17.5 6.5l-11 11" ' + STROKE + "/>"),
-    dash: svg('<path d="M6 12h12" ' + STROKE + "/>")
+    check: svg('<path fill="currentColor" fill-rule="evenodd" d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20ZM7 12.6l1.7-1.7 2.1 2.1 4.6-4.9 1.7 1.6-6.3 6.7Z"/>'),
+    clock: svg('<path fill="currentColor" fill-rule="evenodd" d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20ZM11 6.5h2v5l3.6 2.4-1.1 1.7-4.5-3Z"/>'),
+    cross: svg('<path fill="currentColor" fill-rule="evenodd" d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20ZM8.7 7.3 12 10.6l3.3-3.3 1.4 1.4-3.3 3.3 3.3 3.3-1.4 1.4-3.3-3.3-3.3 3.3-1.4-1.4 3.3-3.3-3.3-3.3Z"/>'),
+    dash: svg('<path fill="currentColor" fill-rule="evenodd" d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20ZM7 11h10v2H7Z"/>')
   };
 
   /* Row badges reuse the site's .badge colours. */

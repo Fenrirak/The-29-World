@@ -190,7 +190,7 @@ function ccVisual(cls, plan, name, last4, opts) {
     <div class="cc-visual cc-t${ccTier(cls, plan.id)} ${opts.small ? "sm" : ""} ${opts.pending ? "is-pending" : ""}" style="${ccThemeStyle(plan)}">
       <div class="cc-v-top">
         <span class="cc-v-brand">29 WORLD™</span>
-        <span class="cc-v-wave" aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M8 7c2.2 2.8 2.2 7.2 0 10"/><path d="M12 4.5c3.6 4.2 3.6 10.8 0 15"/><path d="M16 2.5c4.8 5.6 4.8 13.4 0 19"/></svg></span>
+        <span class="cc-v-wave" aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"><path d="M8 7c3.2 2.8 3.2 7.2 0 10 1.2-3.2 1.2-6.8 0-10Z"/><path d="M12 4.5c4.9 4.2 4.9 10.8 0 15 2.2-4.8 2.2-10.2 0-15Z"/><path d="M16 2.5c6.4 5.6 6.4 13.4 0 19 3.3-6 3.3-13 0-19Z"/></svg></span>
       </div>
       <div class="cc-v-chip" aria-hidden="true"></div>
       <div class="cc-v-num">${opts.small ? "" : `•••• •••• •••• ${ccEsc(last4 || "0000")}`}</div>
@@ -488,7 +488,7 @@ function ccActiveHtml(me, cls, c, o) {
     </ul>
   </details>
   <div class="cc-close" style="margin-top:14px;">
-    <button class="btn small ghost-danger" onclick="ccCancel('${pid}')">Cancel this card</button>
+    <button class="btn small ghost" onclick="ccCancel('${pid}')">Cancel this card</button>
     <div class="muted-small" style="margin-top:6px;">${owing <= 0.004 ? "Closes your card. Any unused vouchers will be lost." : "You can cancel once you owe nothing on the card."}</div>
   </div>`;
 }

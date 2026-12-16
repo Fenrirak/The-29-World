@@ -1,20 +1,17 @@
 /* Day planner: a quiet header in reading mode, paper cards on tinted day trays in edit mode. */
 :root{
 
-  --bd-blue-15-a5:#12253b0c;
-  --bd-blue-15-a7:#12253b12;
-  --day-need:#396cbb;
-  --day-want:#9a5c0d;
-  --day-savings:#277651;
-  --day-income:#6b4da5;
-  --day-transfer:#51687e;
+  --bd-blue-15-a5:color-mix(in srgb,var(--navy-900) 5%,transparent);
+  --bd-blue-15-a7:color-mix(in srgb,var(--navy-900) 7%,transparent);
+  --day-need:var(--sky-fill-dark);
+  --day-want:var(--pastel-gold-text);
+  --day-savings:var(--pastel-mint-text);
+  --day-income:var(--pastel-lilac-text);
+  --day-transfer:var(--muted);
 }
 @media screen {
   html.dark-mode{
-    --day-need:#98bfff;
-    --day-want:var(--pastel-gold-text);
-    --day-savings:var(--pastel-mint-text);
-    --day-income:var(--pastel-lilac-text);
+    --day-need:var(--accent-text);
     --day-transfer:var(--day-need);
   }
 }
@@ -85,7 +82,7 @@
 [data-cat=move],[data-cat=unsave]{--accent:var(--day-transfer)}
 .days-cat{display:inline-flex;width:fit-content;font-size:var(--fs-xs);font-weight:800;line-height:var(--lh-body);border-radius:5px;color:var(--accent);background:color-mix(in srgb,var(--accent) 10%,var(--card));padding:1px 6px}
 .days-dialog{position:fixed;inset:0;margin:auto;width:min(420px,calc(100% - 24px));max-height:calc(100dvh - 24px);overflow:auto;border:1px solid var(--line);border-radius:18px;background:var(--card);color:var(--ink);padding:22px;box-shadow:var(--shadow-xl)}
-.days-dialog::backdrop{background:rgba(15,24,44,.54)}
+.days-dialog::backdrop{background:var(--modal-scrim,rgba(31,43,68,.55))}
 .days-dialog h3{font-size:var(--fs-3xl)}
 .days-hint{margin-bottom:15px;max-width:95%}
 .days-close{float:right}

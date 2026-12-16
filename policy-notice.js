@@ -41,7 +41,7 @@
   if (preview === "hosting") queue = ["hosting"];
   if (!queue.length) return;
 
-  var CSS = ".t29n-overlay{position:fixed;inset:0;z-index:2147483000;display:flex;align-items:center;justify-content:center;padding:16px;background:rgba(15,20,35,.74)}" +
+  var CSS = ".t29n-overlay{position:fixed;inset:0;z-index:2147483000;display:flex;align-items:center;justify-content:center;padding:16px;background:var(--modal-scrim,rgba(31,43,68,.55))}" +
     ".t29n-dialog{box-sizing:border-box;width:min(560px,100%);max-height:calc(100vh - 32px);max-height:calc(100dvh - 32px);overflow:auto;background:var(--card);color:var(--ink);border-radius:var(--r-6,16px);border-top:8px solid var(--coral-fill-dark);box-shadow:0 24px 60px rgba(0,0,0,.45);padding:22px 24px 20px}" +
     ".t29n-dialog:focus,.t29n-title:focus{outline:none}" +
     ".t29n-badge{display:inline-block;background:var(--coral-fill-dark);color:var(--on-fill);font-weight:800;letter-spacing:.06em;font-size:1rem;padding:4px 12px;border-radius:var(--r-2,8px)}" +

@@ -44,7 +44,7 @@ function dmSetOn(on) {
 }
 
 const SM_BUNDLES = {
-  sb: { css: "sidebar-nav.css?v=b6fec886", js: "sidebar-nav.js?v=f0326b19", setter: "sbSetOn" }
+  sb: { css: "sidebar-nav.css?v=a3435821", js: "sidebar-nav.js?v=f0326b19", setter: "sbSetOn" }
 };
 
 // Loads a feature's CSS+JS the first time it's needed (idempotent — safe to

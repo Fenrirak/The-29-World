@@ -1356,7 +1356,7 @@ async function requireLogin(opts) {
     const key = moduleKeyOfPage() || page;
     const extraGuides = { teacher: "Dashboard", "teacher-home": "My Classes", quizzes: "Quizzes", reports: "Reports", worksheets: "Worksheets" };
     const label = key === "budget" ? "Budgeting" : T29_MODULES[key] || extraGuides[key];
-    if (label) import(new URL("teacher-guide.js?v=dac8af13", document.baseURI)).then(({ mountTeacherGuide }) => mountTeacherGuide(key, label))
+    if (label) import(new URL("teacher-guide.js?v=e6658ab2", document.baseURI)).then(({ mountTeacherGuide }) => mountTeacherGuide(key, label))
       .catch(error => console.warn("Could not load the teacher guide.", error));
   }
   return u;
@@ -5192,9 +5192,21 @@ function anwChipsRoundStart() {
 }
 function anwChipsRoundActive() { return !!_anwChipsRound; }
 // refresh = false when no chips moved (the bet was refused), so there is nothing to update.
-function anwChipsRoundEnd(refresh) {
+// balance: the chip balance the server returned with the round's result. When given, it is painted as is and not read again.
+function anwChipsRoundEnd(refresh, balance) {
   _anwChipsRound = null;
-  return refresh === false ? Promise.resolve() : anwRefreshBalanceWidget();
+  if (refresh === false) return Promise.resolve();
+  if (typeof balance === "number" && isFinite(balance) && _anwShowsChips()) {
+    const box = document.getElementById("anwBalanceWidget"), valEl = document.getElementById("anwBalanceWidgetValue");
+    if (box && valEl) {
+      _anwRefreshSeq++; // an older read still on its way must not overwrite this
+      valEl.textContent = fmtMoney(balance);
+      const labelEl = box.querySelector(".anw-bw-label");
+      box.setAttribute("aria-label", `${labelEl ? labelEl.textContent.trim() : ""} ${valEl.textContent}.`);
+      return Promise.resolve();
+    }
+  }
+  return anwRefreshBalanceWidget();
 }
 
 // Paints the floating widget: the chosen account's name and balance (chips on Roulette/Blackjack), and whether it can be tapped.

@@ -3,26 +3,26 @@
    --gold/--coral colour variables used elsewhere in 29 World™. */
 :root{
 
-  /* Fixed palette for this file: the same in light and dark. Everything else comes from the shared tokens in style.css. */
-  --bj-gray-55:#808a9a;
-  --bj-gray-80:#cccccc;
-  --bj-green-14:#123626;
-  --bj-green-20:#1a4a33;
-  --bj-green-24:#1f5c3f;
-  --bj-orange-24:#5a3a1e;
-  --bj-orange-33:#8a651f;
-  --bj-orange-47:#c28f2e;
-  --bj-orange-56:#d4a24c;
-  --bj-orange-65:#e6bd66;
-  --bj-orange-69:#f0c96e;
-  --bj-orange-74:#ffd778;
-  --bj-orange-83:#ffe9a8;
+  /* Shades for this file, mixed from the main palette in style.css so they follow it. The same in light and dark. */
+  --bj-gray-55:color-mix(in srgb,var(--navy-700) 60%,var(--white));
+  --bj-gray-80:color-mix(in srgb,color-mix(in srgb,var(--navy-800) 74%,var(--gold)) 31%,var(--white));
+  --bj-green-14:color-mix(in srgb,var(--mint) 28%,black);
+  --bj-green-20:color-mix(in srgb,var(--mint) 39%,black);
+  --bj-green-24:color-mix(in srgb,var(--mint) 48%,black);
+  --bj-orange-24:color-mix(in srgb,color-mix(in srgb,var(--coral) 38%,var(--gold)) 37%,black);
+  --bj-orange-33:color-mix(in srgb,var(--gold-dark) 67%,black);
+  --bj-orange-47:color-mix(in srgb,var(--gold-dark) 94%,black);
+  --bj-orange-56:color-mix(in srgb,var(--gold) 89%,black);
+  --bj-orange-65:color-mix(in srgb,var(--gold) 91%,var(--white));
+  --bj-orange-69:color-mix(in srgb,var(--gold) 78%,var(--white));
+  --bj-orange-74:color-mix(in srgb,var(--gold) 63%,var(--white));
+  --bj-orange-83:color-mix(in srgb,var(--gold) 40%,var(--white));
 }
 @media screen {
 html.dark-mode{
 
-  /* Dark-only palette: colours that exist only in dark mode. */
-  --bj-dk-orange-30:#7a5e1f;
+  /* Dark-only shades, mixed from the main palette. */
+  --bj-dk-orange-30:color-mix(in srgb,var(--gold-dark) 61%,black);
 }
 }
 
@@ -204,14 +204,14 @@ html.dark-mode{
   width: 34px;
   height: 34px;
   border-radius: 50%;
-  background: rgba(31, 43, 68, 0.16);
+  background: color-mix(in srgb,var(--navy-900) 16%,transparent);
   display: flex;
   align-items: center;
   justify-content: center;
   margin-bottom: 2px;
 }
 .ga-balance-stat .label {
-  color: rgba(31, 43, 68, 0.75);
+  color: color-mix(in srgb,var(--navy-900) 75%,transparent);
 }
 .ga-balance-stat .value {
   font-size: var(--fs-6xl);
@@ -220,8 +220,8 @@ html.dark-mode{
 }
 
 .ga-actions-panel {
-  background: rgba(232, 184, 75, 0.07);
-  border: 1.5px solid rgba(232,184,75,0.35);
+  background: color-mix(in srgb,var(--gold) 7%,transparent);
+  border: 1.5px solid color-mix(in srgb,var(--gold) 35%,transparent);
   border-radius: var(--r-5);
   padding: 20px 22px;
   display: flex;
@@ -252,7 +252,7 @@ html.dark-mode{
   content: "";
   flex: 1;
   height: 1px;
-  background: rgba(232,184,75,0.35);
+  background: color-mix(in srgb,var(--gold) 35%,transparent);
 }
 
 .ga-limits-grid { margin-top: 20px; }
@@ -295,8 +295,8 @@ html.dark-mode{
   margin: 14px 0 22px;
   padding: 4px;
   border-radius: var(--sw-l);
-  background: rgba(232,184,75,0.07);
-  border: 1px solid rgba(232,184,75,0.35);
+  background: color-mix(in srgb,var(--gold) 7%,transparent);
+  border: 1px solid color-mix(in srgb,var(--gold) 35%,transparent);
 }
 .mode-btn {
   display: flex;
@@ -315,7 +315,7 @@ html.dark-mode{
   transition: background .18s ease, color .18s ease, box-shadow .18s ease;
 }
 html.dark-mode .mode-btn:not(.active) { color: var(--gold); }
-.mode-btn:hover:not(.active) { background: rgba(232,184,75,0.14); }
+.mode-btn:hover:not(.active) { background: color-mix(in srgb,var(--gold) 14%,transparent); }
 .mode-btn.active {
   background: var(--gold);
   color: var(--navy-900);
@@ -414,8 +414,8 @@ html.dark-mode .mode-btn:not(.active) { color: var(--gold); }
   margin: 16px 0;
   padding: 12px 24px;
   border-radius: var(--r-5);
-  background: rgba(232,184,75,0.07);
-  border: 1.5px solid rgba(232,184,75,0.35);
+  background: color-mix(in srgb,var(--gold) 7%,transparent);
+  border: 1.5px solid color-mix(in srgb,var(--gold) 35%,transparent);
 }
 .perf-head {
   display: flex;
@@ -439,8 +439,8 @@ html.dark-mode .mode-btn:not(.active) { color: var(--gold); }
   height: 8px;
   transform: translateY(-50%);
   border-radius: var(--sw-xs);
-  background: rgba(31,43,68,0.12);
-  box-shadow: inset 0 1px 2px rgba(31,43,68,0.18);
+  background: color-mix(in srgb,var(--navy-900) 12%,transparent);
+  box-shadow: inset 0 1px 2px color-mix(in srgb,var(--navy-900) 18%,transparent);
   overflow: hidden;
 }
 .perf-fill, .perf-trail {
@@ -457,7 +457,7 @@ html.dark-mode .mode-btn:not(.active) { color: var(--gold); }
 .perf-trail {
   display: none;
   width: calc(var(--t) / 2 + (100% - var(--t)) * var(--d));
-  background: repeating-linear-gradient(45deg, rgba(232,184,75,0.6) 0 4px, rgba(232,184,75,0.22) 4px 8px);
+  background: repeating-linear-gradient(45deg, color-mix(in srgb,var(--gold) 60%,transparent) 0 4px, color-mix(in srgb,var(--gold) 22%,transparent) 4px 8px);
 }
 .perf-toggle[data-mode="auto"] .perf-trail { display: block; }
 
@@ -469,10 +469,10 @@ html.dark-mode .mode-btn:not(.active) { color: var(--gold); }
   width: 6px; height: 6px;
   margin: -3px 0 0 -3px;
   border-radius: 50%;
-  background: rgba(31,43,68,0.28);
+  background: color-mix(in srgb,var(--navy-900) 28%,transparent);
   transition: background .18s;
 }
-.perf-stops i.on { background: rgba(31,43,68,0.55); }
+.perf-stops i.on { background: color-mix(in srgb,var(--navy-900) 55%,transparent); }
 
 /* Dashed ring around the stop Auto landed on. */
 .perf-detect {
@@ -561,12 +561,12 @@ html.dark-mode .mode-btn:not(.active) { color: var(--gold); }
   font-size: var(--fs-xs);
   line-height: 1;
   white-space: nowrap;
-  color: rgba(31,43,68,0.55);
+  color: color-mix(in srgb,var(--navy-900) 55%,transparent);
   cursor: pointer;
   transition: color .18s, background .18s;
 }
-.perf-labels button:hover { color: var(--navy-900); background: rgba(232,184,75,0.18); }
-.perf-labels button.active { color: var(--navy-900); background: rgba(232,184,75,0.3); }
+.perf-labels button:hover { color: var(--navy-900); background: color-mix(in srgb,var(--gold) 18%,transparent); }
+.perf-labels button.active { color: var(--navy-900); background: color-mix(in srgb,var(--gold) 30%,transparent); }
 .perf-labels button.detected:not(.active) { box-shadow: inset 0 0 0 1.5px rgba(194,143,46,0.75); color: var(--navy-900); }
 
 .perf-hint { display: block; margin: 6px 0 0; line-height: var(--lh-snug); font-size: var(--fs-xs); }
@@ -654,7 +654,7 @@ html.tab-hidden * { animation-play-state: paused !important; }
 .bet-chip:active:not(:disabled) { transform: none; }
 .bet-chip.active {
   border-color: var(--gold);
-  background: rgba(232, 184, 75, 0.2);
+  background: color-mix(in srgb,var(--gold) 20%,transparent);
   box-shadow: inset 0 0 0 1px var(--gold);
 }
 .bet-chip:disabled { opacity: .4; cursor: not-allowed; }

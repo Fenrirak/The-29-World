@@ -749,6 +749,7 @@ input:focus,select:focus,textarea:focus{outline:2px solid var(--gold);border-col
 .btn.gold:hover{box-shadow:0 8px 22px rgba(201,154,46,0.4);}
 .btn.mint{background:linear-gradient(135deg,var(--mint-fill),var(--mint-fill-dark));color:var(--on-fill);box-shadow:0 4px 12px rgba(46,152,115,0.3);}
 .btn.coral{background:linear-gradient(135deg,var(--coral-fill),var(--coral-fill-dark));color:var(--on-fill);box-shadow:0 4px 12px rgba(232,115,95,0.3);}
+.btn.sky{background:linear-gradient(135deg,var(--sky-fill),var(--sky-fill-dark));color:var(--on-fill);box-shadow:var(--shadow-sm);}
 .btn.small{padding:8px 14px;font-size:var(--fs-sm);margin-top:0;min-height:38px;}
 
 table{width:100%;border-collapse:collapse;margin-top:10px;}
@@ -2306,6 +2307,7 @@ html.dark-mode .anw-balance-widget{
 }
 
 html.dark-mode .btn.coral{background:linear-gradient(135deg,var(--coral-dim),var(--coral-dark-dim));box-shadow:var(--shadow-sm);}
+html.dark-mode .btn.sky{background:linear-gradient(135deg,var(--sky-dim),var(--sky-dark-dim));box-shadow:var(--shadow-sm);}
 html.dark-mode .quiz-score.fail{background:linear-gradient(135deg,var(--coral-dim),var(--coral-dark-dim));box-shadow:var(--shadow);}
 html.dark-mode .student-avatar.c5{background:linear-gradient(135deg,var(--coral-dim),var(--coral-dark-dim));}
 html.dark-mode .rpt-bar-fill.coral{background:linear-gradient(90deg,var(--coral-dim),var(--coral-dark-dim));}
@@ -3138,10 +3140,10 @@ html.dark-mode .pv-bar-fill.coral{background:linear-gradient(90deg,var(--coral-d
 
 /* ===================== First-time walkthrough (tour.js) ===================== */
 .t29-tour{position:fixed;inset:0;z-index:2400;}
-.t29-tour-shade{position:absolute;inset:0;background:rgba(14,22,40,0.6);}
+.t29-tour-shade{position:absolute;inset:0;background:var(--modal-scrim);}
 .t29-tour-spot{
   position:fixed;border-radius:var(--r-4);pointer-events:none;
-  box-shadow:0 0 0 3px var(--gold), 0 0 0 9999px rgba(14,22,40,0.6);
+  box-shadow:0 0 0 3px var(--gold), 0 0 0 9999px var(--modal-scrim);
   transition:left .2s ease, top .2s ease, width .2s ease, height .2s ease;
 }
 .t29-tour-card{
@@ -3680,7 +3682,7 @@ html.dark-mode{
 .cc-fact{display:flex;justify-content:space-between;gap:12px;padding:7px 0;border-bottom:1px solid var(--line);font-size:var(--fs-md);}
 .cc-fact:last-child{border-bottom:0;}
 .cc-fact span{color:var(--muted);font-weight:600;} .cc-fact strong{color:var(--ink);text-align:right;}
-.btn.ghost-danger{background:transparent;color:var(--cc-coral-ink);border:1.5px solid var(--cc-coral-line);box-shadow:none;margin-bottom:14px;}
+.cc-close .btn{margin-bottom:14px;}
 
 /* ---- Student: choosing / pending ---- */
 .cc-plans{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(270px,100%),1fr));gap:16px;}

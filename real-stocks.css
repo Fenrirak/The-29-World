@@ -30,7 +30,7 @@
 .real-market .cc-switch { flex-shrink: 0; }
 #realPicker { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 16px; }
 .real-dialog { width: min(100% - 24px, 42rem); max-height: calc(100dvh - 24px); padding: clamp(14px, 3vw, 24px); border: 1px solid var(--line); border-radius: var(--r-4); background: var(--card); color: var(--ink); }
-.real-dialog::backdrop { background: rgb(0 0 0 / 55%); }
+.real-dialog::backdrop { background: var(--modal-scrim,rgba(31,43,68,.55)); }
 .real-dialog-header { flex-wrap: wrap; gap: 8px; }
 .real-dialog-footer { position: sticky; bottom: -24px; background: var(--card); padding: 8px 0 12px; }
 #realChoices { margin-top: 12px; }

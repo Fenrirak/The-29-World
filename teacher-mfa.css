@@ -1,13 +1,12 @@
 
 :root{
 
-  /* Fixed palette for this file: the same in light and dark. Everything else comes from the shared tokens in style.css. */
-  --mfa-blue-14-a65:#101c36a6;
-  --mfa-blue-16:#14213d;
-  --mfa-blue-27:#263e65;
-  --mfa-blue-8-a50:#09132280;
-  --mfa-orange-66-a25:#eac66940;
-  --mfa-red-62:#e46e59;
+  /* Shades for this file, mixed from the main palette in style.css so they follow it. The same in light and dark. */
+  --mfa-blue-16:color-mix(in srgb,var(--sky) 24%,black);
+  --mfa-blue-27:color-mix(in srgb,var(--sky) 43%,black);
+  --mfa-blue-8-a50:color-mix(in srgb,color-mix(in srgb,var(--sky) 14%,black) 50%,transparent);
+  --mfa-orange-66-a25:color-mix(in srgb,color-mix(in srgb,var(--gold) 82%,var(--white)) 25%,transparent);
+  --mfa-red-62:color-mix(in srgb,var(--coral) 97%,black);
 }
 
 .t29-security {
@@ -24,7 +23,7 @@
   box-shadow: 0 24px 72px var(--mfa-blue-8-a50);
 }
 
-.t29-security::backdrop { background: var(--mfa-blue-14-a65); backdrop-filter: blur(4px); }
+.t29-security::backdrop { background: var(--modal-scrim); backdrop-filter: blur(4px); }
 .t29-security-form { padding: clamp(20px, 5vw, 32px); }
 .t29-security-header { display: flex; align-items: center; gap: 14px; }
 .t29-security-header h2 { margin: 0; line-height: var(--lh-tight); font-size: clamp(1.25rem, 4vw, 1.625rem); }

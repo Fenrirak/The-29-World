@@ -452,7 +452,7 @@
     const prevFocus = document.activeElement;
     const ov = document.createElement("div");
     ov.className = "t29s-overlay t29s-celebrate";
-    const colours = ["#e8b84b", "#3fbf8f", "#5b8def", "#8a7fd6", "#e8735f"];
+    const colours = ["var(--gold)", "var(--mint)", "var(--sky)", "var(--lilac)", "var(--coral)"];
     const confetti = fwd && !reduced() ? `<div class="t29s-confetti" aria-hidden="true">${Array.from({ length: 24 }, (_, k) => `<i style="--x:${4 + Math.round((k * 92) / 23)};--d:${((k * 37) % 9) / 10 + 0.5}s;--r:${(k * 53) % 360}deg;--c:${colours[k % colours.length]}"></i>`).join("")}</div>` : "";
     const explain = fwd
       ? "Your teacher cut each share into smaller pieces. You have more shares, but each one is worth less, so your total stays the same."

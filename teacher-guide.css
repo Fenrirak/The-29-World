@@ -1,43 +1,43 @@
 
 :root{
 
-  /* Fixed palette for this file: the same in light and dark. Everything else comes from the shared tokens in style.css. */
-  --tg-blue-11:#0e1828;
-  --tg-blue-13:#101d32;
-  --tg-blue-13-a67:#101d32aa;
-  --tg-blue-14-a10:#101c351a;
-  --tg-blue-14-a25:#101c3540;
-  --tg-blue-15:#172438;
-  --tg-blue-16:#16283b;
-  --tg-blue-16-a14:#17243c24;
-  --tg-blue-16-a16:#17243c28;
-  --tg-blue-18:#1a2840;
-  --tg-blue-21:#2c3040;
-  --tg-blue-24:#273651;
-  --tg-blue-25:#293c58;
-  --tg-blue-31:#344b69;
-  --tg-blue-40:#546079;
-  --tg-blue-41:#586378;
-  --tg-blue-44:#56648c;
-  --tg-blue-7:#080f1a;
-  --tg-gold-94:#f8f5e9;
-  --tg-gray-100-a8:#ffffff14;
-  --tg-gray-45:#657980;
-  --tg-orange-51:#bc9247;
-  --tg-orange-55:#e5ac32;
-  --tg-orange-61:#e5b854;
-  --tg-orange-73:#f4cb7e;
-  --tg-orange-74:#f2d086;
-  --tg-orange-75:#f6d788;
-  --tg-orange-75-a27:#f6d78844;
-  --tg-orange-75-a6:#f6d78810;
-  --tg-orange-75-a7:#f6d78812;
-  --tg-orange-80:#ffdf98;
-  --tg-orange-87:#f6e7c6;
-  --tg-orange-93:#fff6dc;
-  --tg-orange-93-b:#fff4d9;
-  --tg-orange-95:#fff6e4;
-  --tg-teal-22:#284347;
+  /* Shades for this file, mixed from the main palette in style.css so they follow it. The same in light and dark. */
+  --tg-blue-11:color-mix(in srgb,var(--navy-800) 42%,black);
+  --tg-blue-13:color-mix(in srgb,var(--sky) 20%,black);
+  --tg-blue-13-a67:color-mix(in srgb,color-mix(in srgb,var(--sky) 20%,black) 67%,transparent);
+  --tg-blue-14-a10:color-mix(in srgb,color-mix(in srgb,var(--sky) 21%,black) 10%,transparent);
+  --tg-blue-14-a25:color-mix(in srgb,color-mix(in srgb,var(--sky) 21%,black) 25%,transparent);
+  --tg-blue-15:color-mix(in srgb,var(--navy-900) 82%,black);
+  --tg-blue-16:color-mix(in srgb,var(--navy-800) 66%,black);
+  --tg-blue-16-a14:color-mix(in srgb,color-mix(in srgb,var(--sky) 25%,black) 14%,transparent);
+  --tg-blue-16-a16:color-mix(in srgb,color-mix(in srgb,var(--sky) 25%,black) 16%,transparent);
+  --tg-blue-18:color-mix(in srgb,var(--navy-800) 69%,black);
+  --tg-blue-21:color-mix(in srgb,var(--navy-900) 95%,var(--gold));
+  --tg-blue-24:color-mix(in srgb,var(--navy-500) 66%,black);
+  --tg-blue-25:color-mix(in srgb,var(--navy-500) 72%,black);
+  --tg-blue-31:color-mix(in srgb,var(--navy-800) 92%,var(--white));
+  --tg-blue-40:color-mix(in srgb,var(--navy-700) 81%,var(--white));
+  --tg-blue-41:color-mix(in srgb,var(--navy-900) 74%,var(--white));
+  --tg-blue-44:color-mix(in srgb,var(--navy-500) 89%,var(--white));
+  --tg-blue-7:color-mix(in srgb,var(--navy-800) 26%,black);
+  --tg-gold-94:color-mix(in srgb,var(--gold-dark) 10%,var(--white));
+  --tg-gray-100-a8:color-mix(in srgb,color-mix(in srgb,var(--coral) 0%,var(--white)) 8%,transparent);
+  --tg-gray-45:color-mix(in srgb,var(--navy-900) 65%,var(--white));
+  --tg-orange-51:color-mix(in srgb,var(--gold) 80%,black);
+  --tg-orange-55:color-mix(in srgb,var(--gold) 96%,black);
+  --tg-orange-61:color-mix(in srgb,var(--gold) 99%,black);
+  --tg-orange-73:color-mix(in srgb,var(--gold) 71%,var(--white));
+  --tg-orange-74:color-mix(in srgb,var(--gold) 66%,var(--white));
+  --tg-orange-75:color-mix(in srgb,var(--gold) 61%,var(--white));
+  --tg-orange-75-a27:color-mix(in srgb,color-mix(in srgb,var(--gold) 61%,var(--white)) 27%,transparent);
+  --tg-orange-75-a6:color-mix(in srgb,color-mix(in srgb,var(--gold) 61%,var(--white)) 6%,transparent);
+  --tg-orange-75-a7:color-mix(in srgb,color-mix(in srgb,var(--gold) 61%,var(--white)) 7%,transparent);
+  --tg-orange-80:color-mix(in srgb,var(--gold) 50%,var(--white));
+  --tg-orange-87:color-mix(in srgb,var(--gold) 33%,var(--white));
+  --tg-orange-93:color-mix(in srgb,var(--gold) 17%,var(--white));
+  --tg-orange-93-b:color-mix(in srgb,var(--gold) 19%,var(--white));
+  --tg-orange-95:color-mix(in srgb,var(--gold) 14%,var(--white));
+  --tg-teal-22:color-mix(in srgb,var(--mint-dark) 23%,var(--navy-900));
 }
 #teacherGuide {
   --tg-top: max(var(--tg-bar, 0px), env(safe-area-inset-top, 0px));

@@ -133,7 +133,8 @@ const bjDelay = (ms) => Math.round(ms * PERF.delayScale);
 let CURRENT, IS_TEACHER, CLS, MODE = "roulette";
 let USER_PICKED_MODE = false;  // true once the user taps a tab, so init() never yanks them back
 let BJ_DEAL_SEQ = 0;           // identifies the latest bjDeal() call so a stale one can't reset a newer deal's state
-let BJ_DEAL_PENDING = false;   // true from Deal click until the server round is stored locally
+let BJ_DEAL_PENDING = false;
+let BJ_DEAL_ID = null;         // id of the last deal request. Kept while its reply is unconfirmed so a retry returns that same round as a normal deal   // true from Deal click until the server round is stored locally
 
 /* ===================== Roulette state/logic ===================== */
 let selection = [];
@@ -148,8 +149,8 @@ let lastSelection = [];
 const WHEEL_ORDER = [0,32,15,19,4,21,2,25,17,34,6,27,13,36,11,30,8,23,10,5,24,16,33,1,20,14,31,9,22,18,29,7,28,12,35,3,26];
 const WHEEL_RED = new Set([1,3,5,7,9,12,14,16,18,19,21,23,25,27,30,32,34,36]);
 function wheelPocketColor(n) {
-  if (n === 0) return "#2e9873";
-  return WHEEL_RED.has(n) ? "#c9503a" : "#1f2b44";
+  if (n === 0) return "var(--mint-dark)";
+  return WHEEL_RED.has(n) ? "var(--coral-fill)" : "var(--navy-900)";
 }
 function wheelGradient() {
   const seg = 360 / WHEEL_ORDER.length;
@@ -601,6 +602,17 @@ async function gaCashOut() {
   }
 }
 
+// Adds an entry the server just saved to this page's copy of the class ledger, so the recent-bets lists update without
+// reading the class document again. The lists only show this student's own entries, which this page has just made.
+function addLocalLedgerEntry(entry) {
+  if (!entry || !CLS) return false;
+  CLS.txns = [entry].concat((CLS.txns || []).filter(t => t.id !== entry.id));
+  renderRecentRoulette(CLS);
+  renderRecentBlackjack(CLS);
+  renderGamblingAccountRecent(CLS);
+  return true;
+}
+
 async function spin() {
   const type = document.getElementById("betType").value;
   const amount = document.getElementById("betAmount").value;
@@ -613,6 +625,7 @@ async function spin() {
   spinBtn.textContent = "Spinning...";
   syncRepeatBtn("roulette", true);
   let chipsMoved = true; // false when the bet is refused, so no chips moved
+  let chipBalance; // the chip balance the server returned with the result
   anwChipsRoundStart(); // the chip balance on screen holds until this round is over
 
   // Wrapped so ANY unexpected error (network hiccup, animation glitch,
@@ -627,25 +640,16 @@ async function spin() {
       return;
     }
     LAST_BET.roulette = { type, amount: Number(amount), selection: picks };
+    chipBalance = res.chips;
 
-    // render() re-fetches the class doc, lock state, etc. — several
-    // network round-trips that used to happen AFTER the ~16s wheel
-    // animation, adding straight onto the wait. Nothing it touches is
-    // visible while the wheel overlay is up (a fixed, full-screen overlay
-    // — see .anw-modal-overlay — sits above it), and the one element that
-    // COULD spoil the result early, the floating balance widget, is kept
-    // separate on purpose (see _anwOnWriteSettled/_anwShowsChips in
-    // the data-*.js files) and untouched by render(). So start it now and let it run
-    // underneath the animation instead of waiting for the animation to
-    // finish first — on a slow connection this hides most or all of that
-    // fetch behind time already being spent watching the wheel spin.
-    const renderPromise = render().catch(e => console.warn("render after spin failed:", e));
     try { await showRouletteAnimation(res.spin); }
     catch (e) {
       document.getElementById("wheelOverlay")?.remove();
       console.warn("The result was recorded, but its animation failed", e);
     }
-    await renderPromise;
+    // The server sent back the saved entry, so the lists update from it. Only if it is missing (it never should be)
+    // does the page fall back to a full re-read.
+    if (!addLocalLedgerEntry(res.entry)) await render().catch(e => console.warn("render after spin failed:", e));
 
     box.innerHTML = res.win
       ? `<div class="success-msg">Ball landed on ${res.spin}. You WON ${fmtMoney(res.netChange)}!</div>`
@@ -665,7 +669,7 @@ async function spin() {
     document.getElementById("wheelOverlay")?.remove();
     box.innerHTML = `<div class="error-msg">Something went wrong placing that bet. Please try again.</div>`;
   } finally {
-    anwChipsRoundEnd(chipsMoved); // the round's single chip-balance update, read fresh from the server
+    anwChipsRoundEnd(chipsMoved, chipBalance); // the round's single chip-balance update, from the server's reply
     spinBtn.disabled = false;
     spinBtn.innerHTML = "Spin the wheel";
     syncRepeatBtn("roulette");
@@ -730,6 +734,7 @@ function renderGamblingAccountRecent(cls) {
 // activity, alongside every buy-in and cash-out, across the whole class.
 // Only fetches student names (for display) when there's actually something
 // to show, to avoid extra reads on a class with no gambling activity yet.
+const GAMBLING_NAMES = {};
 async function renderTeacherGamblingRecent(cls) {
   const box = document.getElementById("teacherGamblingRecentTxns");
   const noBox = document.getElementById("teacherGamblingNoTxns");
@@ -740,10 +745,13 @@ async function renderTeacherGamblingRecent(cls) {
   noBox.classList.toggle("hidden", relevant.length > 0);
   box.innerHTML = "";
   if (relevant.length === 0) return;
-  const students = await getClassStudents(CURRENT.classCode, cls);
-  const nameCache = {};
-  students.forEach(s => { nameCache[s.username] = s.name; });
-  const nameOf = u => nameCache[u] || u;
+  // Names are remembered for the visit. Only students shown for the first time are read, not the whole class each render.
+  const missing = [...new Set(relevant.map(t => t.to || t.from))].filter(u => u && !(u in GAMBLING_NAMES));
+  await Promise.all(missing.map(async u => {
+    try { const s = await getUser(u); GAMBLING_NAMES[u] = (s && s.name) || u; }
+    catch (e) { GAMBLING_NAMES[u] = u; }
+  }));
+  const nameOf = u => GAMBLING_NAMES[u] || u;
   relevant.forEach(t => {
     const who = nameOf(t.to || t.from);
     let won, ic;
@@ -861,7 +869,17 @@ async function bjDeal() {
     syncRepeatBtn("blackjack", true);
     anwChipsRoundStart(); // the chip balance on screen holds until this round is over
 
-    const res = await startBlackjackRound(CURRENT.username, CURRENT.classCode, amount);
+    if (!BJ_DEAL_ID) BJ_DEAL_ID = uid("deal");
+    let res = await startBlackjackRound(CURRENT.username, CURRENT.classCode, amount, BJ_DEAL_ID);
+    if (!res.unconfirmed) BJ_DEAL_ID = null; // a thrown error (lost connection) skips this line, so the id is kept for the retry
+    // A round this page has already seen finish must never come back as a "saved round". If the server
+    // still names it, wait a moment and ask once more before trusting it. A genuinely unfinished round
+    // (its stake is held) still resumes below.
+    if (res.existingRound && (res.existingRound.phase === "done" || res.existingRound.version.split("/", 1)[0] === BJ_DISMISSED_ROUND_ID)) {
+      await sleep(700);
+      res = await startBlackjackRound(CURRENT.username, CURRENT.classCode, amount, uid("deal"));
+      BJ_DEAL_ID = null;
+    }
     if (res.existingRound) {
       bjShowRoundStatic(res.existingRound);
       document.getElementById("bjRoundMsg").innerHTML = '<div class="success-msg">Saved round resumed.</div>';
@@ -930,7 +948,7 @@ async function bjDeal() {
     bjResetDealBtn(); // before the awaited reset below, which does a network render()
     const betMsgBox = document.getElementById("bjBetMsg");
     if (betMsgBox) betMsgBox.innerHTML = `<div class="error-msg">The deal was interrupted. Refresh the page to check your balance and resume any round that was saved.</div>`;
-    await bjResetTable();
+    await bjResetTable(true);
   } finally {
     // Only the newest deal may reset shared state — an older bjDeal() can still be
     // finishing up (waiting on network after its round ended) when New round and
@@ -1061,7 +1079,7 @@ async function bjFinalizeRound(round) {
   // write so it couldn't spoil the outcome early (see _anwOnWriteSettled/
   // _anwShowsChips in data-core.js). The reveal is fully shown now, so bring
   // it up to date.
-  anwChipsRoundEnd(); // the round's single chip-balance update, read fresh from the server
+  anwChipsRoundEnd(true, round.chipBalance); // the round's single chip-balance update, from the server's reply
   // These two used to run one after another (three network round-trips in
   // total, since renderRecentBlackjack() also re-fetched the same class
   // doc getClassCached() had just returned) — every one of those trips
@@ -1070,14 +1088,19 @@ async function bjFinalizeRound(round) {
   // renderGamblingAccountRecent() reuses this same already-fetched `cls`
   // too, so the combined Account-tab list picks up this hand immediately
   // instead of waiting for the next full render() (e.g. "New round").
-  await Promise.all([
-    getClass(CURRENT.classCode)
-      .then(cls => { CLS = cls; renderRecentBlackjack(cls); renderGamblingAccountRecent(cls); }),
-    refreshGamblingAccountCardIfVisible()
-  ]);
+  if (round.entry && addLocalLedgerEntry(round.entry)) {
+    await refreshGamblingAccountCardIfVisible();
+  } else {
+    await Promise.all([
+      getClass(CURRENT.classCode)
+        .then(cls => { CLS = cls; renderRecentBlackjack(cls); renderGamblingAccountRecent(cls); }),
+      refreshGamblingAccountCardIfVisible()
+    ]);
+  }
 }
 
-async function bjResetTable() {
+// full: also re-read everything from the server. Only needed after an error, when the table's state is uncertain.
+async function bjResetTable(full) {
   DEAL_TOKEN++; // invalidate any in-flight animation loop
   if (CURRENT_ROUND?.phase === "done") {
     // The revision changes on each move, but a stale read can still return the same hand.
@@ -1092,6 +1115,7 @@ async function bjResetTable() {
   document.getElementById("bjBetForm").classList.remove("hidden");
   document.getElementById("bjTableArea").classList.add("hidden");
   document.getElementById("bjNewRoundBtn").classList.add("hidden");
+  if (!full) return; // the server has no round and the page already has the latest lists; the next deal re-checks settings and locks
   try {
     await render();
   } catch (e) {
@@ -1544,6 +1568,10 @@ async function init() {
   // at a time — 8 separate sequential network round-trips — was a big
   // chunk of load time, especially on a slow mobile connection. Running
   // them together cuts that to roughly the time of the single slowest one.
+  // Writes are counted (see _anwOnWriteSettled in data-core.js), so the second full render below only
+  // happens when a job or popup actually changed something, or the first paint failed.
+  const T29_WRITES_BEFORE = window._t29WriteSeq || 0;
+  let firstPaintOk = true;
   const T29_STARTUP_JOBS = Promise.all([
     IS_TEACHER
       ? safeBgJob(payDayForClassIfDue(u.classCode), "payDayForClassIfDue")
@@ -1563,14 +1591,14 @@ async function init() {
   // alone can take seconds (it writes per student), and blocking here is
   // what made a phone sit on a blank page. The popups and the final
   // render() below still run after the jobs, exactly as they did before.
-  await t29FirstPaint(render);
+  await t29FirstPaint(() => render().catch(e => { firstPaintOk = false; throw e; }));
   await T29_STARTUP_JOBS;
   // These popups read the results of the jobs above, so they still need
   // to run afterwards — but stay sequential since each checks whether
   // another popup is already showing before deciding to show its own.
   await checkWeeklyEventPopup(u.username, u.classCode);
   await checkBigEventPopup(u.username, u.classCode);
-  await render();
+  if (!firstPaintOk || (window._t29WriteSeq || 0) !== T29_WRITES_BEFORE) await render();
   if (!USER_PICKED_MODE) switchMode("account", true);
 }
 

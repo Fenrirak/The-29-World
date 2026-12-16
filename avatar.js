@@ -108,7 +108,7 @@ html .student-avatar.av-rendered{background:none !important;padding:0;overflow:h
 .av-img[data-av-user]{cursor:zoom-in;transition:transform .15s ease,box-shadow .15s ease;}
 .av-img[data-av-user]:hover{transform:scale(1.08);}
 .av-img[data-av-user]:focus-visible{outline:3px solid var(--gold);outline-offset:2px;}
-.av-lb{position:fixed;inset:0;z-index:9000;display:flex;align-items:center;justify-content:center;padding:14px;background:rgba(15,20,40,.72);-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);animation:avLbFade .18s ease-out both;overscroll-behavior:contain;}
+.av-lb{position:fixed;inset:0;z-index:9000;display:flex;align-items:center;justify-content:center;padding:14px;background:var(--modal-scrim);-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);animation:avLbFade .18s ease-out both;overscroll-behavior:contain;}
 .av-lb.av-lb-out{animation:avLbFadeOut .17s ease-in both;}
 .av-lb.av-lb-out .av-lb-card{animation:avLbPopOut .17s ease-in both;}
 .av-lb-card{position:relative;width:min(400px,100%);max-height:calc(100vh - 28px);max-height:calc(100dvh - 28px);overflow:auto;background:var(--card);color:var(--ink);border-radius:24px;box-shadow:var(--shadow-modal);animation:avLbPop .32s cubic-bezier(.2,1.25,.4,1) both;}

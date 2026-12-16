@@ -5,7 +5,7 @@ function loadStyles() {
     stylesheet = new Promise(resolve => {
       const link = document.createElement("link");
       link.rel = "stylesheet";
-      link.href = new URL("teacher-mfa.css?v=95efe29a", import.meta.url);
+      link.href = new URL("teacher-mfa.css?v=7a9b75dc", import.meta.url);
       link.onload = link.onerror = resolve;
       document.head.append(link);
     });

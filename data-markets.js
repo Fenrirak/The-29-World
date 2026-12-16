@@ -1934,8 +1934,9 @@ async function placeRouletteBet(username, classCode, betType, betAmount, selecti
         t.update(ref, Object.assign({gamblingAccount:acc}, rep || {}));
       }
       if (!preview) t.update(classRef, {txns:appendBudgetLedger(t, classRef, cls, [entry])});
+      // entry and chips: the page shows its recent-bets list and chip balance from these, with no further reads.
       return {ok:true, spin, win, netChange, hitWinLimit:acc.winLimitHit, winLimitMessage:acc.winLimitHit ? g.winLimitMessage : null,
-        pendingReport: !rep && !preview ? entry : null};
+        entry, chips: acc.balance, pendingReport: !rep && !preview ? entry : null};
     });
     if (result.pendingReport) await recordReportActivity(username, result.pendingReport);
     delete result.pendingReport;
@@ -2254,7 +2255,9 @@ function bjPlayBot_isFirstBust(h) { return bjIsBust(h.cards); }
 // dealer-hole), then instantly resolves the two bot hands since they
 // never depend on the human's choices. The human's bet is escrowed
 // immediately, same as chips leaving your hand onto the table.
-async function startBlackjackRound(username, classCode, betAmount) {
+// dealId: one value per Deal click. If a deal already committed but its reply never reached the page, the
+// student's next click finds that same round and gets it back as a normal new deal, not as a "resumed" round.
+async function startBlackjackRound(username, classCode, betAmount, dealId) {
   // Previously this fetched the class doc up to 3x and the user doc 2x for
   // a single Deal click: once each inside isModuleLockedForStudent() (via
   // getLockedModulesForStudent() -> lifestyleRating()), and again right
@@ -2282,7 +2285,7 @@ async function startBlackjackRound(username, classCode, betAmount) {
   const bj = cls.blackjack;
   if (!bj.enabled) return { ok: false, error: "Your teacher has temporarily turned off Blackjack for this class." };
   if (!user) return { ok: false, error: "User not found." };
-  if (user.blackjackRound) return bjExistingRoundResult(user.blackjackRound);
+  if (bjLiveRound(user.blackjackRound)) return bjExistingRoundResult(user.blackjackRound, dealId);
   if (!(betAmount > 0)) return { ok: false, error: "Enter a bet amount greater than zero." };
   if (betAmount < bj.minBet || betAmount > bj.maxBet) return { ok: false, error: `Bets must be between ${fmtMoney(bj.minBet)} and ${fmtMoney(bj.maxBet)}.` };
 
@@ -2335,7 +2338,7 @@ async function startBlackjackRound(username, classCode, betAmount) {
       hands: [{ cards: humanCards, bet: betAmount, doubled: false, isSplitAces: false, status: "playing" }],
       activeHandIndex: 0, splitCount: 0,
       phase: insuranceOffered ? "insurance" : "playing",
-      createdAt: Date.now()
+      createdAt: Date.now(), dealId: typeof dealId === "string" ? dealId.slice(0, 80) : null
     };
     // A natural human blackjack auto-stands that hand — nothing left to
     // decide on it (only insurance, if offered, is still open).
@@ -2421,8 +2424,10 @@ async function bjCommitRound(username, classCode, round, expected, stake) {
   try {
     const result = await fdb.runTransaction(async t => {
       const user = (await t.get(userRef)).data();
-      if (expected === null && user?.blackjackRound) return bjExistingRoundResult(user.blackjackRound);
-      if (!user || bjVersion(user.blackjackRound) !== expected) throw new Error("ROUND_CHANGED");
+      // A stored round that is already settled never blocks or resumes. A new deal simply replaces it.
+      const stored = bjLiveRound(user?.blackjackRound) ? user.blackjackRound : null;
+      if (expected === null && stored) return bjExistingRoundResult(stored, round.dealId);
+      if (!user || bjVersion(stored) !== expected) throw new Error("ROUND_CHANGED");
       const account = gamblingAccountToday(user);
       if (!expected && user.role !== "teacher" && account.winLimitHit) throw new Error("WIN_LIMIT");
       if (user.role !== "teacher" && account.balance < stake) throw new Error("INSUFFICIENT");
@@ -2451,7 +2456,9 @@ async function bjCommitRound(username, classCode, round, expected, stake) {
       t.update(userRef, update);
       if (!settlement) return { ok: true, round: bjClientView(round) };
       Object.assign(settlement.round, { hitWinLimit: account.winLimitHit, winLimitMessage: account.winLimitHit ? cls.gambling.winLimitMessage : null });
-      return { ok: true, round: bjClientView(settlement.round), netChange: settlement.round.netChange,
+      const view = bjClientView(settlement.round);
+      view.entry = settlement.entry; view.chipBalance = account.balance; // so the page needs no re-read after the hand
+      return { ok: true, round: view, netChange: settlement.round.netChange,
         hitWinLimit: account.winLimitHit, pendingReport: !preview && !reportDone ? settlement.entry : null };
     });
     if (result.pendingReport) await recordReportActivity(username, result.pendingReport);
@@ -2462,7 +2469,7 @@ async function bjCommitRound(username, classCode, round, expected, stake) {
     if (error.message === "WIN_LIMIT") return { ok: false, error: "You have reached today's winning limit." };
     if (error.message === "BET_CHANGED") return { ok: false, error: "Your class settings changed. Refresh the table before dealing." };
     if (error.message === "INSUFFICIENT") return { ok: false, error: "Your gambling account has too little money for that stake." };
-    return { ok: false, error: "The table could not confirm this move. Refresh to see your saved round." };
+    return { ok: false, unconfirmed: true, error: "The table could not confirm this move. Refresh to see your saved round." };
   }
 }
 
@@ -2582,7 +2589,14 @@ function bjClientView(round) {
   };
 }
 
-function bjExistingRoundResult(round) {
+// A round only counts while it is still being played. Settled rounds are cleared when they finish.
+function bjLiveRound(round) {
+  return !!round && round.phase !== "done";
+}
+
+function bjExistingRoundResult(round, dealId) {
+  // The same click already dealt this round (its first reply was lost): hand it back as a normal deal.
+  if (dealId && round.dealId === dealId && (round.revision || 0) <= 1) return { ok: true, round: bjClientView(round) };
   return { ok: false, existingRound: bjClientView(round), error: "You already have a Blackjack round in progress." };
 }
 
@@ -2590,7 +2604,7 @@ function bjExistingRoundResult(round) {
 // refresh) without losing the already-escrowed bet.
 async function getBlackjackRound(username) {
   const user = await getUser(username, { fresh: true }); // a stale copy would resume a finished round
-  if (!user || !user.blackjackRound) return null;
+  if (!user || !bjLiveRound(user.blackjackRound)) return null;
   return bjClientView(user.blackjackRound);
 }
 

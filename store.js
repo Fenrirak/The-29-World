@@ -35,9 +35,9 @@ const SORT_MODES = [
   { id: "sold-desc", label: "Best sellers" }
 ];
 const GRIP_SVG = '<svg width="14" height="18" viewBox="0 0 14 18" fill="currentColor" aria-hidden="true"><circle cx="4" cy="3" r="1.6"/><circle cx="10" cy="3" r="1.6"/><circle cx="4" cy="9" r="1.6"/><circle cx="10" cy="9" r="1.6"/><circle cx="4" cy="15" r="1.6"/><circle cx="10" cy="15" r="1.6"/></svg>';
-const UP_SVG = '<svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 9l4-4 4 4"/></svg>';
-const DOWN_SVG = '<svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5l4 4 4-4"/></svg>';
-const SORT_SVG = '<svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 16V4M3 7l3-3 3 3M14 4v12M11 13l3 3 3-3"/></svg>';
+const UP_SVG = '<svg width="14" height="14" viewBox="0 0 14 14" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M3 9l4-4 4 4Z"/></svg>';
+const DOWN_SVG = '<svg width="14" height="14" viewBox="0 0 14 14" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M3 5l4 4 4-4Z"/></svg>';
+const SORT_SVG = '<svg width="20" height="20" viewBox="0 0 20 20" fill="currentColor" stroke="currentColor" stroke-width="1" stroke-linejoin="round" aria-hidden="true"><path d="M6 3 2.5 7.5h2.3V17h2.4V7.5h2.3ZM14 17l3.5-4.5h-2.3V3h-2.4v9.5h-2.3Z"/></svg>';
 
 // Pure sort (stable: ties keep the custom order). Never mutates `items`.
 function sortStoreItems(items, mode) {
@@ -418,7 +418,7 @@ async function sellItem(id) {
 // Open/closed is remembered per student. Tiles can jump to the item in the store or sell one back
 // (which also covers items the teacher has since taken off the shelf).
 let INV_OPEN = null;
-const INV_CHEV_SVG = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>';
+const INV_CHEV_SVG = '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M7 9.5l5 5 5-5Z"/></svg>';
 const invKey = () => "anw_inv_open_" + CURRENT.username + "_" + CURRENT.classCode;
 
 function invRows(me, cls) {

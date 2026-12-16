@@ -865,7 +865,7 @@ function notifShowCrisis(event, onClose) {
         border: 1px solid var(--line);
         color: var(--ink);
       }
-      .crisis-alert::backdrop { background: rgba(31, 43, 68, .55); }
+      .crisis-alert::backdrop { background: var(--modal-scrim,rgba(31,43,68,.55)); }
       .crisis-alert .crisis-alert-impact { display: block; background: var(--surface-2); }
       .crisis-alert-impact h3 { margin: 0 0 4px; font-size: var(--fs-sm); }
       .crisis-alert-impact dl { margin: 0; }

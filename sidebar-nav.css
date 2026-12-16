@@ -327,7 +327,7 @@ html.sidebar-nav .sb-hamburger.has-unread::after{
 
   html.sidebar-nav .sb-backdrop{
     position: fixed; inset: 0;
-    background: rgba(15,20,32,.5);
+    background: var(--modal-scrim);
     z-index: 125;
     opacity: 0;
     pointer-events: none;
