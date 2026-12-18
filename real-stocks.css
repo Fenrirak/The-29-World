@@ -1,6 +1,6 @@
 .dividend-panel {
   margin: 1rem 0; padding: 1rem 1.15rem; border: 1px solid var(--line);
-  border-inline-start: 4px solid var(--gold-dark); border-radius: var(--r-2);
+  border-radius: var(--r-2);
   background: var(--card);
 }
 .dividend-heading, .dividend-actions { display: flex; align-items: center; justify-content: space-between; gap: .75rem; flex-wrap: wrap; }
