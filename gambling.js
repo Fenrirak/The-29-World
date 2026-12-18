@@ -513,8 +513,12 @@ function refreshGamblingAccountCardIfVisible() {
 }
 
 let gamblingAccountRefreshSequence = 0;
+// The write count (see _anwOnWriteSettled in data-core.js) as it stood when the card was last read and painted, so
+// init() can skip a repeat read when nothing has been written since. null = not painted yet.
+let gamblingAccountCardWriteSeq = null;
 async function refreshGamblingAccountCard() {
   const sequence = ++gamblingAccountRefreshSequence;
+  const writesBefore = window._t29WriteSeq || 0; // taken before the read, so a write landing mid-read still counts as a change
   // Defensive by design, not just at the render() call site: this now adds
   // a real network round-trip (a fresh user-doc read) into render() and
   // every Blackjack action, none of which used to touch the network for
@@ -525,7 +529,7 @@ async function refreshGamblingAccountCard() {
   // last showed, instead of the whole tab failing to render.
   try {
     const view = await getGamblingAccountView(CURRENT.username, CURRENT.classCode);
-    if (sequence === gamblingAccountRefreshSequence) renderGamblingAccountCard(view);
+    if (sequence === gamblingAccountRefreshSequence) { renderGamblingAccountCard(view); gamblingAccountCardWriteSeq = writesBefore; }
   } catch (e) {
     console.warn("Gambling account card failed to refresh:", e);
   }
@@ -1167,6 +1171,21 @@ function bjCardValueClient(rank) {
 
 /* ---- Deal / turn animation ---- */
 
+// The two cards a bot was actually DEALT. The server sends every bot's FINAL
+// hands (bots are resolved in one shot), so once a bot has split, hands[0] is
+// [c1, <card drawn after the split>] and the second dealt card (c2) has moved
+// to the front of hands[1]. Reading hands[0].cards[1] shows a card the bot
+// hasn't drawn yet, i.e. the table looks already split before its turn.
+function bjBotDealtPair(bot) {
+  const h = bot.hands;
+  return h.length > 1 ? [h[0].cards[0], h[1].cards[0]] : [h[0].cards[0], h[0].cards[1]];
+}
+
+// What a bot looks like before its turn: only its dealt pair, no total yet.
+function bjBotDealtView(bot) {
+  return { name: bot.name, hands: [{ cards: bjBotDealtPair(bot), total: null, bust: false, doubled: false }] };
+}
+
 // Deals the very first two cards to everyone in real table order — seat 1,
 // seat 2, seat 3, dealer's up-card, then seat 1, 2, 3 again, then the
 // dealer's hidden hole card — one card at a time with a short pause, so
@@ -1178,7 +1197,8 @@ async function bjAnimateInitialDeal(round, token) {
   // skipped), so it stays idempotent and re-clears here as well.
   bjClearTableDisplay(round);
 
-  const seatCardOf = (seat, idx) => (seat === round.humanSeat ? round.hands[0].cards[idx] : round.bots[seat].hands[0].cards[idx]);
+  // A bot gets its *dealt* pair, not its final hands[0] (see bjBotDealtPair).
+  const seatCardOf = (seat, idx) => (seat === round.humanSeat ? round.hands[0].cards[idx] : bjBotDealtPair(round.bots[seat])[idx]);
   const steps = [
     { seat: 1, idx: 0 }, { seat: 2, idx: 0 }, { seat: 3, idx: 0 }, { seat: "dealer", idx: 0 },
     { seat: 1, idx: 1 }, { seat: 2, idx: 1 }, { seat: 3, idx: 1 }, { seat: "dealer", idx: 1, hidden: true }
@@ -1261,11 +1281,12 @@ async function bjAnimateBotTurn(round, seat, token) {
     await sleep(bjDelay(BJ_CARD_DELAY));
     if (token !== DEAL_TOKEN) return;
     _bjAnimatedCardKeys.delete(`seat${seat}-b0-1`); // slot now gets a new card, so let it fade in
+    const [c1, c2] = bjBotDealtPair(finalBot);
     DISPLAY_BOTS[seat] = {
       name: finalBot.name,
       hands: [
-        { cards: [finalBot.hands[0].cards[0]], total: null, bust: false, doubled: false },
-        { cards: [finalBot.hands[1].cards[0]], total: null, bust: false, doubled: false }
+        { cards: [c1], total: null, bust: false, doubled: false },
+        { cards: [c2], total: null, bust: false, doubled: false }
       ]
     };
     renderBlackjackRound(bjBuildDisplayRound());
@@ -1312,7 +1333,17 @@ async function bjAnimateDealerTurn(round, token) {
 function bjShowRoundStatic(round) {
   DEAL_TOKEN++; // make sure no stale animation loop can interfere
   CURRENT_ROUND = round;
-  DISPLAY_BOTS = round.bots;
+  // Bots that haven't had their turn yet (everyone while insurance is pending,
+  // otherwise the seats after the human) show only the pair they were dealt,
+  // exactly like a live deal. The server's bots are already fully resolved, so
+  // showing them as-is would reveal their splits/hits before their turn.
+  const botHasPlayed = seat => round.phase === "done" || (round.phase === "playing" && seat < round.humanSeat);
+  DISPLAY_BOTS = {};
+  Object.keys(round.bots || {}).forEach(k => {
+    const seat = Number(k), bot = round.bots[k];
+    if (!bot || seat === round.humanSeat) return;
+    DISPLAY_BOTS[seat] = botHasPlayed(seat) ? bot : bjBotDealtView(bot);
+  });
   DISPLAY_DEALER = round.dealer;
   DISPLAY_HUMAN_HANDS = null;
   ACTIVE_SEAT = (round.phase === "playing" || round.phase === "insurance") ? round.humanSeat : null;
@@ -1504,7 +1535,9 @@ function switchMode(mode, auto) {
   document.getElementById("teacherBlackjackSettings").classList.toggle("hidden", mode !== "blackjack");
   document.getElementById("teacherAccountSettings").classList.toggle("hidden", mode !== "account");
   placePerfControl(mode);
-  if (mode === "account" && !IS_TEACHER) refreshGamblingAccountCard();
+  // init() re-asserts the Account tab right after render() has already read and painted the card, so that repeat read
+  // (user + class doc) is skipped unless a write has settled since. A tab the student clicks (auto is falsy) always re-reads.
+  if (mode === "account" && !IS_TEACHER && !(auto && gamblingAccountCardWriteSeq === (window._t29WriteSeq || 0))) refreshGamblingAccountCard();
 }
 
 // The Effects-quality slider is one element that moves to sit just above the
