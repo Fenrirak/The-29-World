@@ -603,6 +603,11 @@ async function catchUpMarketDividends(cls) {
   }
 }
 
+// Students stop seeing a finished dividend from the day after its payment date.
+function dividendOver(pay, zone = "Pacific/Auckland") {
+  return !IS_TEACHER && trustedNow().toLocaleDateString("sv-SE", {timeZone: zone}) > pay;
+}
+
 function issuerCard(co, cls, owned, units) {
   const item = cls.issuerBook?.[co.id];
   const plan = cls.dividendPlans?.[co.id];
@@ -620,6 +625,8 @@ function issuerCard(co, cls, owned, units) {
   const link = `<a href="${source[1]}" target="_blank" rel="noopener noreferrer">${source[0]}</a>`;
   const title = spec.kind === "etf" ? "Fund distribution" : "Issuer dividend";
   if (!event) return `<details class="dividend-panel issuer-dividend" data-dividend-co="${co.id}"><summary class="dividend-heading"><strong>${title}</strong></summary><p>${checked ? "No cash declaration on file as of " + realDate(checked) + "." : "Awaiting the first exchange update."}</p>${link}</details>`;
+  // It comes back when the issuer publishes another declaration.
+  if (dividendOver(event.pay, event.zone)) return "";
   const recorded = now >= dividendCutoff(event.ex,event.zone);
   const register = cls.dividendRegisters?.[co.id];
   const mine = register ? register[CURRENT.username] || 0 : owned;
@@ -641,9 +648,11 @@ function dividendCard(co, cls, owned, units) {
   const unit = units === "units" ? "unit" : "share";
   if (!plan) {
     const last = co.lastDividend;
-    return (last ? `<p class="muted-small">Last dividend · ${dividendRate(last.cents)} per ${unit} on ${realDate(last.pay)}</p>` : "") +
+    return (last && !dividendOver(last.pay) ? `<p class="muted-small">Last dividend · ${dividendRate(last.cents)} per ${unit} on ${realDate(last.pay)}</p>` : "") +
       (IS_TEACHER ? '<button class="btn small secondary declare-dividend">Declare dividend</button>' : "");
   }
+  // One-off or stopped: nothing more is coming. Repeating dividends stay visible.
+  if (!plan.interval && dividendOver(plan.pay)) return "";
   const recorded = nzDateKey() >= plan.ex;
   const register = cls.dividendRegisters?.[co.id];
   const mine = register ? register[CURRENT.username] || 0 : owned;
