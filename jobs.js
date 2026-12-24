@@ -84,7 +84,7 @@ async function render() {
     renderTeacherView(cls, students);
   } else {
     const me = await getUserCached(CURRENT.username);
-    renderStudentView(me, cls);
+    renderStudentView(me, cls, await jobPlacesTaken(cls));
   }
 }
 
@@ -357,6 +357,7 @@ function renderJobsGrid(cls, students) {
 function buildJobCard(j, jobStudents) {
   const tiers = j.tiers || [];
   const loanAmount = jobStudentLoanAmount(j);
+  const max = jobMaxStudents(j), taken = jobStudents.length;
   const autoLabel = j.autoPromoteWeeks > 0
     ? `Auto-promotes every <strong>${j.autoPromoteWeeks}</strong> week${j.autoPromoteWeeks === 1 ? "" : "s"}`
     : `Auto-promote: <span class="muted-small">off</span>`;
@@ -370,6 +371,7 @@ function buildJobCard(j, jobStudents) {
         <div class="job-family-auto muted-small">${autoLabel}</div>
         <div class="job-family-log"><span class="badge navy">${JOB_LOG_TYPES[jobLogType(j)]}</span><span class="muted-small">${escapeHtml(jobLogSummary(j))}</span></div>
         ${loanAmount ? `<p class="job-loan-tag"><span class="badge gold">Student loan required</span><span class="muted-small">${fmtMoney(loanAmount)} for training</span></p>` : ""}
+        ${max ? `<p class="job-loan-tag">${taken >= max ? `<span class="badge coral">Full</span>` : ""}<span class="muted-small">${taken} of ${max} places filled${taken > max ? ". Nobody is removed, but no one else can join." : ""}</span></p>` : ""}
       </div>
       <div class="job-family-actions">
         <button class="btn small secondary" onclick="openEditModal('${j.id}')">Edit</button>
@@ -414,6 +416,28 @@ function initAddForm() {
   ADD_LOG = newLogState(null);
   renderLogBox("add");
   renderJobLoanField("add");
+}
+
+/* ── Student limit and Loans check (both job forms) ─────────────────── */
+function readJobMax(prefix) {
+  const input = document.getElementById(prefix + "JobMax");
+  try { return cleanJobMax(input.validity.badInput ? "x" : input.value); }
+  catch (e) { input.focus(); throw e; }
+}
+
+// A job can still charge a training loan while the Loans page is hidden from students.
+async function confirmLoanJobWhileLoansOff(amount) {
+  if (!amount || !moduleIsOff(await getClass(CLASS_CODE), "loan")) return true;
+  return t29Confirm(`Loans is switched off\n\nStudents who get this job will still borrow ${fmtMoney(amount)} and repay it from their pay, but they can't open the Loans page to see what they owe or pay extra.\n\nYou can fix this later by switching Loans back on (at the top of the Loans page). Continue?`,
+    { confirmText: "Continue", cancelText: "Cancel" });
+}
+
+// Students holding each job. Classmates are only read when some job has a limit.
+async function jobPlacesTaken(cls) {
+  const taken = {};
+  if (!(cls.jobs || []).some(jobMaxStudents)) return taken;
+  (await getClassStudents(CLASS_CODE, cls)).forEach(s => { if (s.jobId) taken[s.jobId] = (taken[s.jobId] || 0) + 1; });
+  return taken;
 }
 
 function renderJobLoanField(prefix, amount = 0) {
@@ -533,18 +557,21 @@ async function submitAddJob() {
 
   const validTiers = ADD_TIERS.filter(t => t.name.trim());
   if (validTiers.length === 0) { msg.textContent = "Name at least one tier."; rows[0]?.querySelector(".tier-name-input").focus(); return; }
-  let logData, loanAmount;
+  let logData, loanAmount, maxStudents;
   try {
+    maxStudents = readJobMax("add");
     loanAmount = readJobLoanField("add");
     logData = readLogForm("add");
   } catch (e) { msg.textContent = e.message; return; }
 
   btn.disabled = true;
-  btn.textContent = "Adding…";
   try {
-    await addJob(CLASS_CODE, title, validTiers, weeks, logData.logType, logData.log, loanAmount);
+    if (!await confirmLoanJobWhileLoansOff(loanAmount)) return;
+    btn.textContent = "Adding…";
+    await addJob(CLASS_CODE, title, validTiers, weeks, logData.logType, logData.log, loanAmount, maxStudents);
     document.getElementById("addJobTitle").value     = "";
     document.getElementById("addJobAutoWeeks").value = "0";
+    document.getElementById("addJobMax").value       = "";
     initAddForm();
     document.getElementById("addJobSuccess").classList.remove("hidden");
     setTimeout(() => document.getElementById("addJobSuccess").classList.add("hidden"), 3000);
@@ -566,6 +593,7 @@ function openEditModal(jobId) {
 
   document.getElementById("editJobTitle").value     = j.title;
   document.getElementById("editJobAutoWeeks").value = j.autoPromoteWeeks || 0;
+  document.getElementById("editJobMax").value       = jobMaxStudents(j) || "";
   renderEditTiers();
   EDIT_LOG = newLogState(j);
   renderLogBox("edit");
@@ -613,16 +641,20 @@ async function saveEditJob() {
     description: t.description || ""
   }));
   if (validTiers.length === 0) { showEditMsg("Need at least one named tier.", "error"); return; }
-  let logData, loanAmount;
+  let logData, loanAmount, maxStudents;
   try {
+    maxStudents = readJobMax("edit");
     loanAmount = readJobLoanField("edit");
     logData = readLogForm("edit");
   } catch (e) { showEditMsg(e.message, "error"); return; }
 
+  const jobId = EDIT_JOB_ID;
+  const addsLoan = !jobStudentLoanAmount(JOBS_CACHE.find(j => j.id === jobId));
   btn.disabled    = true;
-  btn.textContent = "Saving…";
   try {
-    await updateJob(CLASS_CODE, EDIT_JOB_ID, { title, tiers: validTiers, autoPromoteWeeks: weeks, logType: logData.logType, log: logData.log, studentLoanAmount: loanAmount });
+    if (addsLoan && !await confirmLoanJobWhileLoansOff(loanAmount)) return;
+    btn.textContent = "Saving…";
+    await updateJob(CLASS_CODE, jobId, { title, tiers: validTiers, autoPromoteWeeks: weeks, logType: logData.logType, log: logData.log, studentLoanAmount: loanAmount, maxStudents });
     closeEditModal();
     void render().catch(console.error);
   } catch (e) {
@@ -739,6 +771,8 @@ function renderApplications(cls, students) {
     const j   = (cls.jobs || []).find(jj => jj.id === a.jobId);
     const s   = students.find(ss => ss.username === a.studentUser);
     const needsNewTerms = j && s && s.jobId !== j.id && jobStudentLoanRequired(j, s) !== (a.studentLoanAmount || 0);
+    const max = j ? jobMaxStudents(j) : 0;
+    const full = !!max && s?.jobId !== j.id && students.filter(x => x.jobId === j.id).length >= max;
     const row = document.createElement("div");
     row.className = "auto-row";
     row.innerHTML = `
@@ -747,12 +781,13 @@ function renderApplications(cls, students) {
         ${j && j.tiers && j.tiers.length ? `<div class="muted-small">Starting at: ${escapeHtml(j.tiers[0].name)}: ${fmtMoney(j.tiers[0].wage)}/pay day</div>` : ""}
         ${a.studentLoanAmount ? `<div class="muted-small">Agreed student loan: ${fmtMoney(a.studentLoanAmount)}</div>` : ""}
         ${needsNewTerms ? '<div class="error-msg">Loan terms changed. The student can apply again.</div>' : ""}
+        ${full ? `<div class="error-msg">This job is full (limit: ${max}). Raise the limit or move someone out to approve.</div>` : ""}
         <div class="muted-small">${a.coverLetter ? `"${escapeHtml(a.coverLetter)}"` : "No cover letter."}</div>
         ${appCvDetails(a)}
         <div class="job-decision-error" role="status"></div>
       </div>
       <div class="row-flex" style="gap:8px;">
-        <button class="btn small mint" onclick="approveApp('${a.id}', this)" ${needsNewTerms ? "disabled" : ""}>Approve</button>
+        <button class="btn small mint" onclick="approveApp('${a.id}', this)" ${needsNewTerms || full ? "disabled" : ""}>Approve</button>
         <button class="btn small coral" onclick="declineApp('${a.id}')">Decline</button>
       </div>
     `;
@@ -820,13 +855,13 @@ async function declineApp(appId) {
 /* ══════════════════════════════════════════════════════════════════════
    STUDENT VIEW
 ══════════════════════════════════════════════════════════════════════ */
-async function renderStudentView(me, cls) {
-  STUDENT_CTX = { me, cls };
+async function renderStudentView(me, cls, taken = {}) {
+  STUDENT_CTX = { me, cls, taken };
   renderMyJob(me, cls);
   renderJobLog(me, cls);
   renderWageTax(cls);
   renderPayslips(me, cls);
-  renderJobBoard(me, cls);
+  renderJobBoard(me, cls, taken);
   renderMyApplications(me, cls);
   renderCareers(me, cls);
 }
@@ -998,7 +1033,7 @@ function renderPayslips(me, cls) {
 }
 
 /* ── Job board ──────────────────────────────────────────────────────── */
-function renderJobBoard(me, cls) {
+function renderJobBoard(me, cls, taken = {}) {
   const grid = document.getElementById("jobBoardGrid");
   grid.innerHTML = "";
   const jobs = (cls.jobs || []).filter(j => j.tiers && j.tiers.length);
@@ -1010,7 +1045,7 @@ function renderJobBoard(me, cls) {
   const note = document.getElementById("jobBoardNote");
   if (note) note.innerHTML = !jobs.length || cvState === "loading" ? ""
     : cvState === "ready"
-      ? `<div class="cv-gate ok"><span class="muted-small">Your saved CV is sent with every application. ${autoJobs ? "Jobs are approved automatically, so you start as soon as you apply." : "Your teacher reviews each application and your CV."}</span></div>`
+      ? `<div class="cv-gate ok"><span class="muted-small">Your saved CV is sent with every application. ${autoJobs ? `Jobs are approved automatically, so you start as soon as you apply${jobs.some(jobMaxStudents) ? ", unless the job is full" : ""}.` : "Your teacher reviews each application and your CV."}</span></div>`
       : `<div class="cv-gate"><span><strong>Save your CV to apply.</strong> <span class="muted-small">It's sent with each job application.</span></span><button type="button" class="btn small gold" onclick="t29Jump('cvCard')">Go to CV builder</button></div>`;
 
   jobs.forEach(j => {
@@ -1020,6 +1055,7 @@ function renderJobBoard(me, cls) {
     const tiers     = j.tiers || [];
     const loanAmount = jobStudentLoanRequired(j, me);
     const loanTermsChanged = myApp && (myApp.studentLoanAmount || 0) !== loanAmount;
+    const max = jobMaxStudents(j), filled = taken[j.id] || 0;
     const applyBtn  = (kind, label) => cvState === "ready"
       ? `<button class="btn small ${kind}" onclick="applyForJob('${j.id}')">${label}</button>`
       : cvState === "missing"
@@ -1052,6 +1088,7 @@ function renderJobBoard(me, cls) {
       </div>
       ${j.autoPromoteWeeks > 0 ? `<p class="muted-small" style="margin:10px 0 0;">Auto-promotes every ${j.autoPromoteWeeks} week${j.autoPromoteWeeks === 1 ? "" : "s"}</p>` : ""}
       <p class="muted-small" style="margin:10px 0 0;">${escapeHtml(jobLogSummary(j))}</p>
+      ${max ? `<p class="job-loan-tag">${filled >= max ? `<span class="badge coral">Full</span>` : ""}<span class="muted-small">${filled} of ${max} places filled${filled >= max && !isMine ? ". You can still apply." : ""}</span></p>` : ""}
       <div class="job-board-footer">
         ${isMine
           ? `<span class="muted-small">You work here. Starting pay: ${fmtMoney(tiers[0] ? tiers[0].wage : 0)}/pay day</span>`
@@ -1073,21 +1110,25 @@ function renderJobBoard(me, cls) {
 let APPLYING_JOB = null;
 // careers.js calls this when the student's saved CV has loaded or changed.
 function onCareerCvChange() {
-  if (STUDENT_CTX) renderJobBoard(STUDENT_CTX.me, STUDENT_CTX.cls);
+  if (STUDENT_CTX) renderJobBoard(STUDENT_CTX.me, STUDENT_CTX.cls, STUDENT_CTX.taken);
 }
 function applyForJob(jobId) {
   const cv = careerSavedCv();
   if (!cv) { t29Jump("cvCard"); return; }
   const j = JOBS_CACHE.find(jj => jj.id === jobId);
   if (!j?.tiers?.length || !STUDENT_CTX) return;
-  const { me, cls } = STUDENT_CTX;
+  const { me, cls, taken } = STUDENT_CTX;
   const auto = approvalModeFor(cls, "job") === "auto";
+  const full = !!jobMaxStudents(j) && (taken[j.id] || 0) >= jobMaxStudents(j);
+  const startsNow = auto && !full;
   const amount = jobStudentLoanRequired(j, me);
   const blocked = amount ? jobStudentLoanLimit(cls, me, amount) : "";
   APPLYING_JOB = { id: jobId, auto, amount };
   document.getElementById("applyJobName").textContent = j.title;
   document.getElementById("applyStartingTier").textContent = `Starting tier: ${j.tiers[0].name} (${fmtMoney(j.tiers[0].wage)} gross per pay day)`;
-  document.getElementById("applyModeNote").textContent = auto
+  document.getElementById("applyModeNote").textContent = full
+    ? "This job is full right now. You can still apply, and your teacher can approve it when a place opens."
+    : auto
     ? "Your teacher approves jobs automatically, so you start as soon as you apply."
     : "Your teacher will review your application and CV, and you'll be told their decision.";
   document.getElementById("applyCvBody").innerHTML = careerCvHtml(cv);
@@ -1098,12 +1139,12 @@ function applyForJob(jobId) {
       loan.kind === "student" && loan.status === "active" ? sum + loan.owed : sum, amount);
     const estimate = Math.min(totalDebt, studentLoanDeduction(cls, j.tiers[0].wage));
     loanNote.innerHTML = `<strong>${fmtMoney(amount)} student loan · 0% interest</strong>
-      <p class="muted-small">${auto ? "The loan opens when you start." : "The loan opens only if your teacher approves."} It pays for your training directly. Your cash balance stays the same.</p>
+      <p class="muted-small">${startsNow ? "The loan opens when you start." : "The loan opens only if your teacher approves."} It pays for your training directly. Your cash balance stays the same.</p>
       <p class="muted-small">Pay day puts 12% of gross wages above ${fmtMoney(studentLoanThreshold(cls))} towards your student loans, even if you change jobs. At full starting pay, the estimated deduction is ${fmtMoney(estimate)} per pay day.</p>
       ${blocked ? `<p class="error-msg">${escapeHtml(blocked)} <a href="loan">View your loans</a></p>` : ""}`;
   }
   const submit = document.getElementById("submitApplyBtn");
-  submit.textContent = amount ? (auto ? "Borrow and start job" : "Agree to borrow and apply") : (auto ? "Apply and start job" : "Submit application");
+  submit.textContent = amount ? (startsNow ? "Borrow and start job" : "Agree to borrow and apply") : (startsNow ? "Apply and start job" : "Submit application");
   submit.disabled = !!blocked;
   document.getElementById("cancelApplyBtn").textContent = "Cancel";
   document.getElementById("applyLetter").value = "";
@@ -1141,6 +1182,7 @@ async function submitApplication() {
     const res = await applyForJob_data(CLASS_CODE, offer.id, CURRENT.username, letter, cv, offer);
     sent = true;
     msg.textContent = res.auto ? "You got the job!" + (res.borrowed ? ` Your ${fmtMoney(res.borrowed)} student loan is in Loans.` : "")
+      : res.full ? "Application sent. This job is full right now, so your teacher can approve it when a place opens."
       : "Application sent with your CV.";
     msg.className   = "success-msg";
     cancel.textContent = "Done";
@@ -1187,19 +1229,21 @@ async function applyForJob_data(classCode, jobId, studentUser, letter, cv, offer
     if (pending && (pending.studentLoanAmount || 0) === amount) {
       throw new Error("You already have a pending application for this job.");
     }
-    const hire = auto ? jobHire(cls, job, me, studentUser, amount) : null;
+    // A full job still takes the application; it waits for the teacher.
+    const full = await jobIsFullFor(cls, classCode, job, studentUser);
+    const hire = auto && !full ? jobHire(cls, job, me, studentUser, amount) : null;
     if (pending) pending.status = "superseded";
     apps.push({ id: appId, jobId, studentUser, coverLetter: letter, cvAttached: true, studentLoanAmount: amount,
-      status: auto ? "approved" : "pending", auto, date: nowStr() });
+      status: hire ? "approved" : "pending", auto: !!hire, date: nowStr() });
     t.set(careerSubmissionRef(classCode, appId), { classCode, studentUser, jobId, cv, submittedAt: nowStr() });
     if (hire?.loanEntry) _autoAppendTxns(cls, [hire.loanEntry], t, classRef);
     t.update(classRef, { jobApplications: apps, ...(hire?.loanEntry ? { txns: cls.txns } : {}) });
     if (hire?.update) t.update(userRef, hire.update);
-    return { auto, jobTitle: job.title, loanEntry: hire?.loanEntry };
+    return { auto: !!hire, full, jobTitle: job.title, loanEntry: hire?.loanEntry };
   });
   // Tell the teacher only when there is something for them to approve (best-effort; the application is already saved).
   if (!result.auto) await t29NotifyTeacher(classCode, "job", "req", result.jobTitle);
-  return { auto: result.auto, borrowed: result.loanEntry?.amount || 0 };
+  return { auto: result.auto, full: result.full, borrowed: result.loanEntry?.amount || 0 };
 }
 
 /* ── My applications (student) ─────────────────────────────────────── */

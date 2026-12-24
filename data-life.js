@@ -48,11 +48,45 @@ function jobStudentLoanLimit(cls, student, amount) {
   return "";
 }
 
+/* A teacher can cap how many students hold a job at once. 0 or nothing saved = no cap.
+   Applications are never capped, only holding the job. */
+function jobMaxStudents(job) {
+  const max = Math.floor(Number(job?.maxStudents));
+  return Number.isFinite(max) && max > 0 ? max : 0;
+}
+
+function cleanJobMax(value) {
+  if (value === undefined || value === null || String(value).trim() === "" || value === 0) return 0;
+  const max = Number(value);
+  if (!Number.isInteger(max) || max < 1 || max > 999) {
+    throw new Error("Enter a whole number of students (1 or more), or leave it blank for no limit.");
+  }
+  return max;
+}
+
+// Counted fresh from the students' own records on every hiring attempt. Applying and approving also
+// write the class document, so two hires at the same moment collide and one of them counts again.
+async function jobIsFullFor(cls, classCode, job, username) {
+  const max = jobMaxStudents(job);
+  if (!max) return false;
+  const others = await Promise.all((cls.students || []).filter(u => u !== username).map(u =>
+    getUser(u, { fresh: true }).catch(e => {
+      if (e.code === "permission-denied") return null; // protected legacy profile or stale roster entry
+      throw e;
+    })));
+  return others.filter(s => s && s.role === "student" && s.classCode === classCode && s.jobId === job.id).length >= max;
+}
+
+function jobFullMessage(job) {
+  return `${job.title} is full (limit: ${jobMaxStudents(job)}). Raise the limit or take someone off the job first.`;
+}
+
 // Both hiring paths use the current job and student documents in the same transaction.
-function jobHire(cls, job, student, username, agreedAmount) {
+function jobHire(cls, job, student, username, agreedAmount, full = false) {
   const tier = job?.tiers?.[0];
   if (!tier) throw new Error("That job isn't open anymore.");
   if (student.jobId === job.id) return { update: null, loanEntry: null };
+  if (full) throw new Error(jobFullMessage(job));
   const amount = jobStudentLoanRequired(job, student);
   if (agreedAmount !== amount) throw new Error("The job's loan terms changed. The student needs to apply again.");
   const update = { jobId: job.id, jobTierId: tier.id, jobTierSince: nzDateKey(), pendingPromotion: null };
@@ -73,10 +107,11 @@ function jobHire(cls, job, student, username, agreedAmount) {
   return { update, loanEntry };
 }
 
-async function addJob(classCode, title, tiers, autoPromoteWeeks, logType, log, studentLoanAmount = 0) {
+async function addJob(classCode, title, tiers, autoPromoteWeeks, logType, log, studentLoanAmount = 0, maxStudents = 0) {
   const classRef = classesCol().doc(classCode);
   const clean = cleanJobLog(logType, log);
   const loanAmount = cleanJobStudentLoan(studentLoanAmount);
+  const max = cleanJobMax(maxStudents);
   await fdb.runTransaction(async (t) => {
     const snap = await t.get(classRef);
     if (!snap.exists) throw new Error("Class not found.");
@@ -89,7 +124,7 @@ async function addJob(classCode, title, tiers, autoPromoteWeeks, logType, log, s
         wage: Math.max(0, Number(tier.wage) || 0), description: sanitizeUserText(tier.description, 200)
       })),
       autoPromoteWeeks: Math.max(0, Number(autoPromoteWeeks) || 0),
-      logType: clean.type, log: clean.log, studentLoanAmount: loanAmount
+      logType: clean.type, log: clean.log, studentLoanAmount: loanAmount, maxStudents: max
     });
     t.update(classRef, { jobs });
   });
@@ -117,6 +152,7 @@ async function updateJob(classCode, jobId, updates) {
     job.autoPromoteWeeks = Math.max(0, Number(updates.autoPromoteWeeks) || 0);
     if (updates.logType !== undefined) { const c = cleanJobLog(updates.logType, updates.log); job.logType = c.type; job.log = c.log; }
     if (updates.studentLoanAmount !== undefined) job.studentLoanAmount = cleanJobStudentLoan(updates.studentLoanAmount);
+    if (updates.maxStudents !== undefined) job.maxStudents = cleanJobMax(updates.maxStudents);
     t.update(classRef, { jobs: cls.jobs });
     after = { title: job.title, autoPromoteWeeks: job.autoPromoteWeeks, tiers: (job.tiers || []).map(x => ({ id: x.id, name: x.name, wage: x.wage })) };
   });
@@ -194,6 +230,7 @@ async function assignJob(studentUser, jobId, classCode) {
     if (job && jobStudentLoanRequired(job, stu)) {
       throw new Error("Ask the student to apply from Jobs so they can agree to the loan.");
     }
+    if (job && await jobIsFullFor(cls, cc, job, studentUser)) throw new Error(jobFullMessage(job));
     const tierId = job?.tiers[0].id || null;
     t.update(ref, { jobId: jobId || null, jobTierId: tierId, jobTierSince: tierId ? nzDateKey() : null, pendingPromotion: null });
     return { cc, job, oldJob: jobs.find(j => j.id === stu.jobId) };
@@ -239,7 +276,8 @@ async function approveApplication(classCode, appId) {
     const userRef = usersCol().doc(app.studentUser);
     const user = (await t.get(userRef)).data();
     if (!user || user.role !== "student" || user.classCode !== classCode || user.cvDeletionPending) throw new Error("The student is no longer in this class.");
-    const { update, loanEntry } = jobHire(cls, job, user, app.studentUser, app.studentLoanAmount || 0);
+    const full = !!job && await jobIsFullFor(cls, classCode, job, app.studentUser);
+    const { update, loanEntry } = jobHire(cls, job, user, app.studentUser, app.studentLoanAmount || 0, full);
     app.status = "approved";
     if (loanEntry) _autoAppendTxns(cls, [loanEntry], t, classRef);
     t.update(classRef, { jobApplications: cls.jobApplications, ...(loanEntry ? { txns: cls.txns } : {}) });

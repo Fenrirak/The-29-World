@@ -331,7 +331,7 @@ async function render() {
     tr.dataset.search = ((s.name || "") + " " + (s.username || "")).toLowerCase();
     tr.innerHTML = `
       <td><div class="stack-val student-id-cell">${avatarBadge(s)}<div class="student-id-text">${escapeHtml(s.name)}<span class="presence-dot" data-user="${escapeHtml(s.username)}" title="Offline"></span><div class="muted-small">@${escapeHtml(s.username)}</div></div></div></td>
-      <td><div class="stack-val">${jobSelectHtml(cls, s)}${s.jobId ? (() => { const _j = (cls.jobs || []).find(jj => jj.id === s.jobId); const _t = _j ? getStudentTier(_j, s) : null; return `<div class="muted-small">${_t ? `<span class="tier-micro-badge">${escapeHtml(_t.name)}</span> ` : ""}${_j && jobLogType(_j) !== "tasks" ? (a => `Logged ${a.done}/${a.expected}`)(wageAttendance(cls, s)) : isJobTaskApprovedThisWeek(s, cls) ? `Task ✓` : `Task ✗`}</div>`; })() : ""}</div></td>
+      <td><div class="stack-val">${jobSelectHtml(cls, s, students)}${s.jobId ? (() => { const _j = (cls.jobs || []).find(jj => jj.id === s.jobId); const _t = _j ? getStudentTier(_j, s) : null; return `<div class="muted-small">${_t ? `<span class="tier-micro-badge">${escapeHtml(_t.name)}</span> ` : ""}${_j && jobLogType(_j) !== "tasks" ? (a => `Logged ${a.done}/${a.expected}`)(wageAttendance(cls, s)) : isJobTaskApprovedThisWeek(s, cls) ? `Task ✓` : `Task ✗`}</div>`; })() : ""}</div></td>
       <td><div class="stack-val"><strong>${fmtMoney(s.balance)}</strong></div></td>
       <td><div class="stack-val">${lifestyleByUser[s.username]}${lifestyleBandByUser[s.username] ? `<div class="muted-small">${lifestyleBandByUser[s.username]}</div>` : ""}</div></td>
       <td><div class="stack-val">${fmtMoney(netByUser[s.username] || 0)}</div></td>
@@ -431,12 +431,13 @@ async function render() {
   });
 }
 
-function jobSelectHtml(cls, student) {
+function jobSelectHtml(cls, student, students) {
   let opts = `<option value="">No job</option>`;
   (cls.jobs || []).forEach(j => {
     const current = student.jobId === j.id;
     const needsLoan = !current && jobStudentLoanRequired(j, student) > 0;
-    opts += `<option value="${escapeHtml(j.id)}" ${current ? "selected" : ""} ${needsLoan ? "disabled" : ""}>${escapeHtml(j.title)}${needsLoan ? " (student applies)" : ""}</option>`;
+    const full = !current && jobMaxStudents(j) > 0 && students.filter(s => s.jobId === j.id).length >= jobMaxStudents(j);
+    opts += `<option value="${escapeHtml(j.id)}" ${current ? "selected" : ""} ${needsLoan || full ? "disabled" : ""}>${escapeHtml(j.title)}${full ? " (full)" : needsLoan ? " (student applies)" : ""}</option>`;
   });
   return `<select aria-label="Job for ${escapeHtml(student.name || student.username)}" onchange="onAssignJob('${escapeJsAttr(student.username)}', this.value)">${opts}</select>`;
 }

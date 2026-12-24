@@ -4978,13 +4978,21 @@ const T29_MODULE_OFF_DETAILS = {
   gambling: "Students can still cash out their existing gambling balance by opening the Gambling page directly. They cannot buy in or place bets."
 };
 
-function confirmModuleSwitchOff(key) {
+async function confirmModuleSwitchOff(key, classCode) {
   const name = T29_MODULES[key];
   const access = key === "gambling"
     ? "Gambling will disappear from students' menus. Their balances and activity history will be kept."
     : `${name} will be hidden from students until you switch it back on. Their existing data will be kept.`;
   const detail = T29_MODULE_OFF_DETAILS[key] || "Any scheduled activity that runs outside this page can still continue.";
-  return t29Confirm(`Switch off ${name} for this class?\n\n${access}\n\n${detail}`, {
+  // Loans off while jobs still charge a training loan: name them, so the teacher can decide.
+  let warning = "";
+  if (key === "loan" && classCode) {
+    const jobs = ((await getClass(classCode))?.jobs || []).filter(j => jobStudentLoanAmount(j));
+    if (jobs.length) {
+      warning = `Warning: ${jobs.length === 1 ? "1 job still requires" : jobs.length + " jobs still require"} a student loan (${jobs.map(j => j.title).join(", ")}). Students can still get ${jobs.length === 1 ? "it" : "them"} and borrow, and repayments still come out of their pay, but they can't open the Loans page to see what they owe or pay extra.\n\n`;
+    }
+  }
+  return t29Confirm(`Switch off ${name} for this class?\n\n${warning}${access}\n\n${detail}${warning ? "\n\nYou can reverse this later by switching Loans back on here. Continue?" : ""}`, {
     confirmText: "Switch off", cancelText: "Keep on", danger: true
   });
 }
@@ -5025,7 +5033,7 @@ async function mountModuleSwitch(u) {
     cb.checked = !on;
     cb.disabled = true;
     try {
-      if (!on && !await confirmModuleSwitchOff(key)) return;
+      if (!on && !await confirmModuleSwitchOff(key, u.classCode)) return;
       await setModuleEnabled(u.classCode, key, on);
       paintTeacherModuleSwitch(key, on);
       const g = document.getElementById("gEnabled");

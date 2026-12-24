@@ -258,6 +258,13 @@ if(k.indexOf('role-teacher')>-1){var l=nav.querySelector('a[data-module="budget"
         weeks &nbsp;<span class="muted-small">(0 = off. You promote manually)</span>
       </label>
 
+      <label for="addJobMax" style="margin-top:14px;">
+        Maximum students
+        <input id="addJobMax" data-enter="addJobBtn" type="number" min="1" max="999" step="1" placeholder="No limit"
+          style="width:110px;display:inline-block;margin:0 6px;vertical-align:middle;">
+        <span class="muted-small">(blank = no limit)</span>
+      </label>
+
       <div id="addLogBox"></div>
       <div id="addJobLoanBox"></div>
 
@@ -448,6 +455,13 @@ if(k.indexOf('role-teacher')>-1){var l=nav.querySelector('a[data-module="budget"
       weeks &nbsp;<span class="muted-small">(0 = off. You promote manually)</span>
     </label>
 
+    <label for="editJobMax" style="margin-top:14px;">
+      Maximum students
+      <input id="editJobMax" data-enter="saveEditBtn" type="number" min="1" max="999" step="1" placeholder="No limit"
+        style="width:110px;display:inline-block;margin:0 6px;vertical-align:middle;">
+      <span class="muted-small">(blank = no limit)</span>
+    </label>
+
     <div id="editLogBox"></div>
     <div id="editJobLoanBox"></div>
 
@@ -512,9 +526,9 @@ if(k.indexOf('role-teacher')>-1){var l=nav.querySelector('a[data-module="budget"
 <script defer src="settings-menu.js?v=9cabe981"></script>
 <script defer src="shortcuts.js?v=02d9fca3"></script>
 <script defer src="offline.js?v=6c8c80d0"></script>
-<script defer src="data-core.js?v=73cc9812"></script>
+<script defer src="data-core.js?v=9dfc3291"></script>
 <script defer src="data-money.js?v=1a6dfcb2"></script>
-<script defer src="data-life.js?v=58e32f08"></script>
+<script defer src="data-life.js?v=7431aa8e"></script>
 <script defer src="data-property.js?v=ab910f16"></script>
 <script defer src="data-markets.js?v=b60a19b6"></script>
 <script defer src="base-template.js?v=b32e5a64"></script>
@@ -523,7 +537,7 @@ if(k.indexOf('role-teacher')>-1){var l=nav.querySelector('a[data-module="budget"
 <script defer src="avatar.js?v=3315b905"></script>
 <script defer src="notifications.js?v=950d803b"></script>
 <script defer src="careers.js?v=b82b046d"></script>
-<script defer src="jobs.js?v=ac7f0b5a"></script>
+<script defer src="jobs.js?v=1da2d823"></script>
 <script>document.addEventListener('DOMContentLoaded', () => { if (typeof initAddForm === 'function') initAddForm(); });</script>
 <script defer src="policy-config.js?v=129ffd82"></script>
 <script defer src="policy-notice.js?v=150f589a"></script>
