@@ -1854,7 +1854,7 @@ function reportFieldsForLedger(user, username, recent, entries) {
   try {
     const accounting = reportAccountingView({ ...user, username }, recent);
     for (const entry of entries) reportAccountingApply(accounting, entry, username);
-    accounting.seen = accounting.seen.slice(-(MAX_STORED_TXNS + 20));
+    accounting.seen = accounting.seen.slice(-(MAX_STORED_TXNS + 60));
     accounting.corrected = accounting.corrected.filter(id => accounting.seen.includes(id));
     return { reportAccounting: accounting };
   } catch (e) {
@@ -1876,7 +1876,7 @@ function reportFieldsForTxn(userData, username, entry) {
     if (!reportClassifications(entry, username).length) return null;
     const accounting = reportAccountingView(Object.assign({ username }, userData), []);
     reportAccountingApply(accounting, entry, username);
-    accounting.seen = accounting.seen.slice(-(MAX_STORED_TXNS + 20));
+    accounting.seen = accounting.seen.slice(-(MAX_STORED_TXNS + 60));
     return { reportAccounting: accounting };
   } catch (e) { return null; }
 }

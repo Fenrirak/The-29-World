@@ -152,7 +152,8 @@ async function render() {
   // to each independently call getClassStudents(), which batches one
   // Firestore read PER STUDENT, so every render() (including after every
   // send/deposit/withdraw/automation action) read the whole class twice.
-  const allStudents = await getClassStudents(me.classCode, cls);
+  // Students only need names here, so theirs can come from the short-lived copy.
+  const allStudents = await (IS_TEACHER ? getClassStudents : getClassStudentsForDisplay)(me.classCode, cls);
 
   // Credit card: the stat tile up top, and the card section (see creditcard.js).
   const showCardStat = !IS_TEACHER && cardsActive(me).length > 0;

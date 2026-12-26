@@ -2153,8 +2153,11 @@ function appendBudgetLedger(t, classRef, cls, entries, now = typeof trustedNow =
   const oldest = budgetTsMs(old[old.length - 1]);
   const complete = old.length < limit || (Number.isFinite(oldest) && budgetDateFormatter.format(oldest) < week)
     || (previous?.week === week && previous.complete === true);
+  // Entries past the limit wait on the class record until there are 40, so each history record holds a
+  // full batch. One record per transaction made every history load cost hundreds of reads.
+  const keep = merged.length - Math.floor((merged.length - limit) / 40) * 40; // only full batches leave
   const rows = [];
-  for (const entry of merged.slice(limit)) {
+  for (const entry of merged.slice(keep)) {
     const ms = budgetTsMs(entry);
     if (!Number.isFinite(ms) || !budgetLedgerTypes.has(entry.type) || budgetLedgerMonday(ms) !== week) continue;
     const row = { id: reportEntryKey(entry) };
@@ -2165,16 +2168,19 @@ function appendBudgetLedger(t, classRef, cls, entries, now = typeof trustedNow =
     rows.push(row);
   }
   const marker = { week, complete, last: previous?.week === week ? previous.last || null : null, blocks: [] };
+  // The security rules require every record saved in one commit to stay listed, even across several calls.
+  const saved = t.ledgerBlocks || (t.ledgerBlocks = []);
   for (let i = 0; i < rows.length; i += 40) {
     const ref = classRef.firestore.collection("budgetHistory").doc();
     const previousBlock = marker.last;
-    marker.blocks.push(ref.id);
+    saved.push(ref.id);
     marker.last = ref.id;
     t.set(ref, { classCode: classRef.id, run: cls.createdAt || 0, week,
       previous: previousBlock, expiresAt: budgetLedgerExpiry(week), rows: rows.slice(i, i + 40) });
   }
-  const kept = merged.slice(0, limit);
-  if (old[0]?.budgetHistory && entries.length < limit) {
+  marker.blocks = saved.slice();
+  const kept = merged.slice(0, keep);
+  if (old[0]?.budgetHistory && entries.length < keep) {
     kept[entries.length] = { ...old[0] };
     delete kept[entries.length].budgetHistory;
   }
@@ -3345,7 +3351,7 @@ function reportAccountingView(student, txns, monthKey = nzMonthKey(), historyLim
   }
   // The ledger is newest first. Apply in commit order and retain recent IDs.
   for (const t of recent.slice().reverse()) reportAccountingApply(accounting, t, student.username);
-  accounting.seen = accounting.seen.slice(-(historyLimit + 20));
+  accounting.seen = accounting.seen.slice(-(historyLimit + 60)); // the log can run 39 over (appendBudgetLedger)
   accounting.corrected = accounting.corrected.filter(id => accounting.seen.includes(id));
   return accounting;
 }
@@ -3917,7 +3923,7 @@ async function recordReportActivity(username, txn) {
       const recent = cs.exists ? cs.data().txns || [] : [];
       const accounting = reportAccountingView(Object.assign({ username }, u), recent);
       reportAccountingApply(accounting, txn, username);
-      accounting.seen = accounting.seen.slice(-(MAX_STORED_TXNS + 20));
+      accounting.seen = accounting.seen.slice(-(MAX_STORED_TXNS + 60));
       if (JSON.stringify(accounting) !== JSON.stringify(u.reportAccounting))
         t.update(userRef, { reportAccounting: accounting });
     });

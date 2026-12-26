@@ -559,6 +559,23 @@ async function getClassStudents(code, precomputedCls) {
   return users.filter(Boolean);
 }
 
+// The class list costs one read per classmate. Student pages that only SHOW it (ranking, classmates,
+// names, payee list) keep a copy in this tab for 5 minutes, so moving between pages doesn't download
+// it again. Display only: never use it to work out or move money.
+async function getClassStudentsForDisplay(code, cls) {
+  const key = JSON.stringify([T29_SESSION_USERNAME, code, cls?.students || []]); // joins/leaves refresh at once
+  try {
+    const saved = JSON.parse(sessionStorage.getItem("t29-roster"));
+    const age = Date.now() - saved.at;
+    if (saved.key === key && age >= 0 && age < 5 * 60000) return saved.list;
+  } catch (e) { /* nothing saved, or storage is blocked */ }
+  const list = await getClassStudents(code, cls);
+  try {
+    sessionStorage.setItem("t29-roster", JSON.stringify({ key, at: Date.now(), list: list.map(({ password, ...s }) => s) }));
+  } catch (e) { /* storage full or blocked: read again next time */ }
+  return list;
+}
+
 /* ---------------- Lightweight per-page read cache ----------------
    getUserCached()/getClassCached() below let page-level render/init code
    reuse a doc it already fetched a moment ago instead of re-hitting
@@ -917,6 +934,7 @@ function clearSession(storage = _readSessionValue(sessionStorage) ? sessionStora
   if (expected !== undefined && _readSessionValue(storage) !== expected) return;
   try { storage.removeItem(SESSION_KEY); } catch { /* site storage is unavailable */ }
   try { localStorage.removeItem("t29-role"); } catch (e) { /* ignore */ }
+  try { sessionStorage.removeItem("t29-roster"); } catch (e) { /* ignore */ }
 }
 
 /* ---------------- Daily time limit (teacher-settable, per student) ----

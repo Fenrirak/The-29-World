@@ -191,20 +191,11 @@ async function init() {
 }
 
 // The ranking and classmates table need everyone's account, which costs one Firestore read per
-// classmate. They used to be re-read on every redraw (every 30s). Classmates' balances only matter
-// at a glance, so the list is kept for a few minutes; this student's own row is always the live one.
-const ROSTER_TTL_MS = 5 * 60000;
+// classmate, so a copy is kept for a few minutes. This student's own row is always the live one.
 const STUDENT_CLASS_TTL_MS = 2 * 60000;
-let ROSTER_CACHE = { at: 0, code: null, count: -1, list: null };
 async function getRosterForRender(me, cls) {
-  const count = (cls.students || []).length; // someone joining or leaving refreshes it straight away
-  const fresh = ROSTER_CACHE.list && ROSTER_CACHE.code === me.classCode && ROSTER_CACHE.count === count &&
-    (Date.now() - ROSTER_CACHE.at) < ROSTER_TTL_MS;
-  if (!fresh) {
-    const list = await getClassStudents(me.classCode, cls);
-    ROSTER_CACHE = { at: Date.now(), code: me.classCode, count, list };
-  }
-  return ROSTER_CACHE.list.map(s => (s.username === me.username ? Object.assign({}, s, me, { username: s.username }) : s));
+  const list = await getClassStudentsForDisplay(me.classCode, cls);
+  return list.map(s => (s.username === me.username ? Object.assign({}, s, me, { username: s.username }) : s));
 }
 
 async function render() {
